@@ -108,7 +108,9 @@ export function versorgerVorauswahl(
   return new Set(
     tauglich
       .filter((v) => {
-        const schon = new Set((zugestellt[v.typ] ?? []).map((a) => a.toLowerCase()));
+        // Nur eigene Einträge: „constructor“ o. Ä. träfe sonst Object.prototype (QA 30.11.2026)
+        const eigene = Object.prototype.hasOwnProperty.call(zugestellt, v.typ) ? zugestellt[v.typ] : null;
+        const schon = new Set((Array.isArray(eigene) ? eigene : []).map((a) => a.toLowerCase()));
         return !(mailadressen(v.email) ?? []).every((a) => schon.has(a.toLowerCase()));
       })
       .map((v) => v.typ)
@@ -128,6 +130,7 @@ export interface ProtokollMail {
   empfaenger: string[] | null;
   fehler: string | null;
   nutzlast: unknown;
+  erstellt_am?: string | null;
 }
 
 /**
@@ -137,10 +140,16 @@ export interface ProtokollMail {
  * `fehler`, mit den angenommenen Adressen in `nutzlast.zugestellt`. Ohne diese Liste
  * (ältere Zeilen) gilt jede Adresse als zugestellt, die nicht im Fehlertext steht.
  *
- * `laeuftNoch`: Eine Zeile steht noch auf `entwurf` — der Versand ist nicht beendet
- * oder brach ab; ob die Mail ankommt, ist offen.
+ * Zugestellt zählt ohne Zeitgrenze: Hat eine Adresse dieses Protokoll je bekommen, hat sie es.
+ * `laeuftNoch`: Eine Zeile seit `laeuftNochSeit` steht noch auf `entwurf` — der Versand ist
+ * nicht beendet; ob die Mail ankommt, ist offen. Ältere `entwurf`-Zeilen sind abgebrochene
+ * Läufe und zählen nicht (sonst „liefe“ ein Versand für immer).
  */
-export function zustellungLautProtokoll(mails: ProtokollMail[], adressen: string[]): { zugestellt: string[]; laeuftNoch: boolean } {
+export function zustellungLautProtokoll(
+  mails: ProtokollMail[],
+  adressen: string[],
+  laeuftNochSeit?: string
+): { zugestellt: string[]; laeuftNoch: boolean } {
   const gesucht = new Map(adressen.map((a) => [a.toLowerCase(), a]));
   const zugestellt = new Map<string, string>();
   let laeuftNoch = false;
@@ -148,7 +157,7 @@ export function zustellungLautProtokoll(mails: ProtokollMail[], adressen: string
     const empfaenger = (mail.empfaenger ?? []).map((a) => a.toLowerCase());
     if (!empfaenger.some((a) => gesucht.has(a))) continue;
     if (mail.status === "entwurf") {
-      laeuftNoch = true;
+      if (!laeuftNochSeit || (mail.erstellt_am ?? "") >= laeuftNochSeit) laeuftNoch = true;
       continue;
     }
     if (mail.status !== "gesendet") continue;

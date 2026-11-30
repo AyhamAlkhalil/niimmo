@@ -87,6 +87,11 @@ describe("scrollZiel", () => {
     expect(scrollZiel({ oben: 100, unten: 120, scrollTop: 0 }, { oben: 300, unten: 340 })).toBeNull();
   });
 
+  it("unlesbare Maße (NaN) lösen nichts aus", () => {
+    expect(scrollZiel({ oben: 100, unten: 500, scrollTop: NaN }, { oben: 600, unten: 640 })).toBeNull();
+    expect(scrollZiel(behaelter, { oben: NaN, unten: 640 })).toBeNull();
+  });
+
   it("eine Verschiebung unter einem Pixel löst nichts aus", () => {
     expect(scrollZiel(behaelter, { oben: 440, unten: 484.4 })).toBeNull();
   });

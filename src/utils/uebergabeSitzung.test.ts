@@ -67,6 +67,15 @@ describe("offene Übergabe", () => {
     expect(a.m.has(OFFENE_UEBERGABE_SCHLUESSEL)).toBe(false);
   });
 
+  it("aus der Zukunft (Uhr zurückgestellt): nicht mehr, sonst gälte er unbegrenzt", () => {
+    const a = speicher();
+    offeneUebergabeMerken(a, { art: "einzug", vertragIds: [VERTRAG.id], vertraege: [VERTRAG], mieterName: "", phase: "erfassen" }, new Date(JETZT.getTime() + 36 * 3600 * 1000));
+    expect(offeneUebergabeLesen(a, JETZT)).toBeNull();
+    // Wenige Minuten voraus (Abgleich der Uhr) sind in Ordnung
+    offeneUebergabeMerken(a, { art: "einzug", vertragIds: [VERTRAG.id], vertraege: [VERTRAG], mieterName: "", phase: "erfassen" }, new Date(JETZT.getTime() + 60 * 1000));
+    expect(offeneUebergabeLesen(a, JETZT)).not.toBeNull();
+  });
+
   it("beschädigt, fremd oder unvollständig: null statt eines halben Dialogs", () => {
     for (const wert of [
       "{kaputt",

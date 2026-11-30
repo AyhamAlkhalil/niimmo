@@ -55,6 +55,8 @@ export const OFFENE_UEBERGABE_SCHLUESSEL = "niimmo-uebergabe-offen";
  * Morgen das Dashboard öffnet, soll nicht ungefragt in der Übergabe von gestern landen.
  */
 export const WIEDERAUFNAHME_STUNDEN = 12;
+/** So weit darf der Zeitstempel vor der Uhr des Geräts liegen (Sommerzeit, Abgleich der Uhr) */
+const ZUKUNFT_TOLERANZ_MS = 5 * 60 * 1000;
 
 const text = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const objekt = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
@@ -109,6 +111,8 @@ export function offeneUebergabeLesen(ablage: Ablage | null, jetzt: Date = new Da
     (phase === "erfassen" || phase === "versand") &&
     !Number.isNaN(am) &&
     jetzt.getTime() - am <= WIEDERAUFNAHME_STUNDEN * 60 * 60 * 1000 &&
+    // Aus der Zukunft (Uhr zurückgestellt): sonst gälte der Merker unbegrenzt (QA 30.11.2026)
+    am - jetzt.getTime() <= ZUKUNFT_TOLERANZ_MS &&
     vertragIds.length > 0 &&
     vertraege.length === vertragIds.length &&
     vertraege.every((v, i) => v !== null && v.id === vertragIds[i]) &&

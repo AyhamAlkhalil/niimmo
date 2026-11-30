@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef, useCallback, type ReactNode } from "react";
-import { Camera, CloudOff, ImageOff, Loader2, RotateCcw, X } from "lucide-react";
+import { AlertTriangle, Camera, CloudOff, ImageOff, Loader2, RotateCcw, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
 import { dateienHochladen } from "@/utils/uebergabeSpeicherung";
 import { bildLesbar, vorschauBild } from "@/utils/pdfImageUtils";
-import { fotoEntfernen, fotoVormerken, vorschauMerken, vorschauenLesen, wartendeFotos } from "@/lib/uebergabeFotoAblage";
+import { fotoEntfernen, fotoVormerken, vorschauMerken, vorschauNachtragen, vorschauenLesen, wartendeFotos } from "@/lib/uebergabeFotoAblage";
+import { dauerhafterUploadFehler } from "@/utils/fotoUpload";
 
 interface FotoAufnahmeProps {
   inputId: string;
@@ -40,8 +41,12 @@ interface WartendesBild {
   datei: Blob;
   vorschau: Blob | null;
   vorschauUrl: string | null;
-  /** neu: als Nächstes hochladen · laedt: läuft · wartet: gescheitert, wird wiederholt */
-  status: "neu" | "laedt" | "wartet";
+  /**
+   * neu: als Nächstes hochladen · laedt: läuft · wartet: gescheitert (Netz), wird wiederholt ·
+   * abgelehnt: vom Speicher abgelehnt, ein neuer Versuch hilft nicht (Grund in `grund`)
+   */
+  status: "neu" | "laedt" | "wartet" | "abgelehnt";
+  grund?: string;
   /** liegt auf dem Gerät (IndexedDB) und übersteht ein Neuladen */
   gesichert: boolean;
 }
@@ -166,13 +171,21 @@ export const FotoAufnahme = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [photos]);
 
-  const angekommen = (w: WartendesBild) => {
+  const angekommen = (gestartet: WartendesBild) => {
+    let w = gestartet;
     // Dialog inzwischen zu: In der Warteschlange lassen. Beim nächsten Öffnen wird es (erneut, an
     // denselben Pfad) hochgeladen und in den Entwurf übernommen — sonst kennte ihn das Foto nicht.
     if (!istEingehaengt.current) return;
     void fotoEntfernen(w.pfad);
-    // Während des Uploads verworfen: nicht wieder auftauchen lassen
-    if (!wartendRef.current.some((x) => x.pfad === w.pfad)) return;
+    // Während des Uploads verworfen: nicht wieder auftauchen lassen, und die Datei wieder
+    // entfernen — ohne Zeile in `dokumente` läge sie unsichtbar im Speicher (Review 30.11.2026)
+    const aktuell = wartendRef.current.find((x) => x.pfad === w.pfad);
+    if (!aktuell) {
+      void supabase.storage.from("dokumente").remove([w.pfad]).catch(() => undefined);
+      return;
+    }
+    // Die aktuelle Fassung: Das Vorschaubild kann nach dem Start des Uploads dazugekommen sein
+    w = aktuell;
     if (w.vorschau) void vorschauMerken(w.pfad, w.vorschau);
     setWartend(wartendRef.current.filter((x) => x.pfad !== w.pfad));
     // Die Vorschau bleibt als Bild des hochgeladenen Fotos stehen
@@ -198,17 +211,21 @@ export const FotoAufnahme = ({
         const w = wartendRef.current.find((x) => x.status === "neu");
         if (!w) break;
         setWartend(wartendRef.current.map((x) => (x.pfad === w.pfad ? { ...x, status: "laedt" } : x)));
-        const { fehlgeschlagen } = await dateienHochladen(
-          [w.datei as File],
-          () => w.pfad,
-          (pfad, datei) => supabase.storage.from("dokumente").upload(pfad, datei, { upsert: true, contentType: w.datei.type || undefined })
-        );
+        let letzterFehler: unknown = null;
+        const { fehlgeschlagen } = await dateienHochladen([w.datei as File], () => w.pfad, async (pfad, datei) => {
+          const r = await supabase.storage.from("dokumente").upload(pfad, datei, { upsert: true, contentType: w.datei.type || undefined });
+          letzterFehler = r.error;
+          return r;
+        });
         if (fehlgeschlagen === 0) {
           angekommen(w);
           continue;
         }
-        if (!w.gesichert) ungesichert++;
-        if (istEingehaengt.current) setWartend(wartendRef.current.map((x) => (x.pfad === w.pfad ? { ...x, status: "wartet" } : x)));
+        // Lehnt der Speicher die Datei ab, hilft kein neuer Versuch: Grund zeigen statt „wartet auf Verbindung“
+        const grund = dauerhafterUploadFehler(letzterFehler);
+        if (!w.gesichert && !grund) ungesichert++;
+        if (istEingehaengt.current)
+          setWartend(wartendRef.current.map((x) => (x.pfad === w.pfad ? { ...x, status: grund ? "abgelehnt" : "wartet", ...(grund ? { grund } : {}) } : x)));
       }
     } finally {
       arbeitetRef.current = false;
@@ -275,12 +292,14 @@ export const FotoAufnahme = ({
   }, [entwurf, feld]);
 
   const handleCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const auswahl = e.target.files ? Array.from(e.target.files) : [];
-    // Sofort leeren: dasselbe Foto lässt sich so erneut wählen, und eine zweite Auswahl geht in dieselbe Warteschlange
-    e.target.value = "";
+    const input = e.target;
+    const auswahl = input.files ? Array.from(input.files) : [];
     if (auswahl.length === 0) return;
     setFehlerText(null);
     let unlesbar = 0;
+    const neue: WartendesBild[] = [];
+    // 1. Jedes Foto zuerst roh auf dem Gerät sichern — ohne Dekodieren. Bis zum Review am 30.11.2026 kam
+    //    vorher das Vorschaubild; wirft iOS den Tab mitten in einer großen Auswahl, wären die übrigen weg.
     for (let i = 0; i < auswahl.length; i++) {
       const datei = auswahl[i];
       // Nicht lesbare Formate gar nicht erst hochladen — sie fehlten sonst im PDF
@@ -296,19 +315,36 @@ export const FotoAufnahme = ({
         unlesbar++;
         continue;
       }
-      const vorschau = await vorschauBild(datei);
       const gesichert = ablage
-        ? await fotoVormerken({ pfad, entwurf: ablage.entwurf, feld: ablage.feld, datei, name: datei.name, typ: datei.type, erstelltAm: new Date().toISOString(), vorschau })
+        ? await fotoVormerken({ pfad, entwurf: ablage.entwurf, feld: ablage.feld, datei, name: datei.name, typ: datei.type, erstelltAm: new Date().toISOString(), vorschau: null })
         : false;
       if (!istEingehaengt.current) return;
-      setWartend([...wartendRef.current, { pfad, datei, vorschau, vorschauUrl: vorschau ? objektUrl(vorschau) : null, status: "neu", gesichert }]);
-      // Das erste Foto lädt schon, während die übrigen vorbereitet werden
+      const w: WartendesBild = { pfad, datei, vorschau: null, vorschauUrl: null, status: "neu", gesichert };
+      neue.push(w);
+      setWartend([...wartendRef.current, w]);
+      // Das erste Foto lädt schon, während die übrigen gesichert werden
       void abarbeiten();
     }
+    // Erst jetzt leeren: Dasselbe Foto lässt sich so erneut wählen, die Dateien sind gesichert oder in der Warteschlange
+    input.value = "";
     if (unlesbar > 0) {
       setFehlerText(
         `${unlesbar === 1 ? "Ein Foto hat" : `${unlesbar} Fotos haben`} ein Format, das dieser Browser nicht lesen kann (z. B. HEIC). Bitte direkt mit der Kamera aufnehmen oder als JPEG speichern.`
       );
+    }
+    // 2. Vorschaubilder nachtragen — je Foto einmal dekodieren
+    for (const w of neue) {
+      const vorschau = await vorschauBild(w.datei);
+      if (!vorschau || !istEingehaengt.current) continue;
+      const url = objektUrl(vorschau);
+      if (wartendRef.current.some((x) => x.pfad === w.pfad)) {
+        void vorschauNachtragen(w.pfad, vorschau);
+        setWartend(wartendRef.current.map((x) => (x.pfad === w.pfad ? { ...x, vorschau, vorschauUrl: url } : x)));
+      } else if (photosRef.current.includes(w.pfad)) {
+        // Schneller hochgeladen als die Vorschau berechnet war
+        void vorschauMerken(w.pfad, vorschau);
+        setBilder((vorher) => ({ ...vorher, [w.pfad]: url }));
+      }
     }
   };
 
@@ -325,9 +361,10 @@ export const FotoAufnahme = ({
     setWartend(wartendRef.current.filter((w) => w.pfad !== pfad));
   };
 
-  const laeuft = wartend.some((w) => w.status !== "wartet");
+  const laeuft = wartend.some((w) => w.status === "neu" || w.status === "laedt");
+  const abgelehnt = wartend.filter((w) => w.status === "abgelehnt");
   const laeuftText = (() => {
-    const gesamt = wartend.filter((w) => w.status !== "wartet").length;
+    const gesamt = wartend.filter((w) => w.status === "neu" || w.status === "laedt").length;
     return gesamt > 1 ? `Lädt ${gesamt} Fotos…` : "Lädt…";
   })();
 
@@ -390,8 +427,13 @@ export const FotoAufnahme = ({
               ) : (
                 <div className="h-full w-full" />
               )}
-              <span className="absolute inset-0 flex items-center justify-center" title={w.status === "wartet" ? "wartet auf Verbindung" : "wird hochgeladen"}>
-                {w.status === "wartet" ? (
+              <span
+                className="absolute inset-0 flex items-center justify-center"
+                title={w.status === "abgelehnt" ? `nicht hochgeladen: ${w.grund}` : w.status === "wartet" ? "wartet auf Verbindung" : "wird hochgeladen"}
+              >
+                {w.status === "abgelehnt" ? (
+                  <AlertTriangle className="h-5 w-5 rounded bg-background/90 p-0.5 text-destructive" />
+                ) : w.status === "wartet" ? (
                   <CloudOff className="h-5 w-5 rounded bg-background/90 p-0.5 text-warning" />
                 ) : (
                   <Loader2 className="h-5 w-5 animate-spin rounded-full bg-background/90 p-0.5 text-foreground" />
@@ -420,6 +462,15 @@ export const FotoAufnahme = ({
             <RotateCcw className="h-3 w-3" />
             Jetzt versuchen
           </button>
+        </p>
+      )}
+      {abgelehnt.length > 0 && (
+        <p role="alert" className="flex items-start gap-1.5 text-xs text-destructive">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">
+            {abgelehnt.length === 1 ? "1 Foto lässt" : `${abgelehnt.length} Fotos lassen`} sich nicht hochladen ({[...new Set(abgelehnt.map((w) => w.grund))].join("; ")}).
+            Bitte verwerfen (×) und neu aufnehmen — sonst lässt sich das Protokoll nicht speichern.
+          </span>
         </p>
       )}
       {fehlerText && !laeuft && (

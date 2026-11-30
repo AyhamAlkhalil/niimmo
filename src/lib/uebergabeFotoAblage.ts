@@ -17,7 +17,7 @@
  */
 
 const DB_NAME = "niimmo-uebergabe";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const FOTOS = "fotos";
 const VORSCHAUEN = "vorschauen";
 
@@ -48,7 +48,11 @@ function oeffnen(): Promise<IDBDatabase | null> {
       const anfrage = indexedDB.open(DB_NAME, DB_VERSION);
       anfrage.onupgradeneeded = () => {
         const db = anfrage.result;
-        if (!db.objectStoreNames.contains(FOTOS)) db.createObjectStore(FOTOS, { keyPath: "pfad" }).createIndex("entwurf", "entwurf");
+        const tx = anfrage.transaction;
+        const fotos = db.objectStoreNames.contains(FOTOS) ? tx!.objectStore(FOTOS) : db.createObjectStore(FOTOS, { keyPath: "pfad" });
+        if (!fotos.indexNames.contains("entwurf")) fotos.createIndex("entwurf", "entwurf");
+        // Je Fotofeld nur die eigenen lesen — nicht alle Fotos der Übergabe je Feld (Review 30.11.2026)
+        if (!fotos.indexNames.contains("entwurfFeld")) fotos.createIndex("entwurfFeld", ["entwurf", "feld"]);
         if (!db.objectStoreNames.contains(VORSCHAUEN)) db.createObjectStore(VORSCHAUEN, { keyPath: "pfad" });
       };
       anfrage.onsuccess = () => {
@@ -109,11 +113,62 @@ export async function wartendeFotos(entwurf: string, feld: string): Promise<Wart
   const alle = await mitSpeicher<WartendesFoto[]>(
     FOTOS,
     "readonly",
-    (s) => s.index("entwurf").getAll(IDBKeyRange.only(entwurf)),
+    (s) => s.index("entwurfFeld").getAll(IDBKeyRange.only([entwurf, feld])),
     [],
     (r) => (Array.isArray(r) ? (r as WartendesFoto[]) : [])
   );
   return alle.filter((f) => f.feld === feld && f.datei instanceof Blob).sort((a, b) => a.erstelltAm.localeCompare(b.erstelltAm));
+}
+
+/**
+ * Pfad und Fotofeld aller Fotos einer Übergabe, die noch auf dem Gerät liegen — ohne die
+ * Dateien. Für die Sperre vor dem Speichern: Ein Foto, dessen Feld (noch) nicht eingehängt
+ * ist, lädt nicht von selbst weiter und fehlte sonst still im Protokoll (Review 30.11.2026).
+ * `null`, wenn IndexedDB nicht lesbar ist.
+ */
+export async function wartendeEintraege(entwurf: string): Promise<Array<{ pfad: string; feld: string }> | null> {
+  const db = await oeffnen();
+  if (!db) return null;
+  return new Promise((fertig) => {
+    const liste: Array<{ pfad: string; feld: string }> = [];
+    try {
+      const tx = db.transaction(FOTOS, "readonly");
+      const zeiger = tx.objectStore(FOTOS).index("entwurf").openCursor(IDBKeyRange.only(entwurf));
+      zeiger.onsuccess = () => {
+        const c = zeiger.result;
+        if (!c) return;
+        const v = c.value as { pfad?: unknown; feld?: unknown };
+        if (typeof v.pfad === "string" && typeof v.feld === "string") liste.push({ pfad: v.pfad, feld: v.feld });
+        c.continue();
+      };
+      tx.oncomplete = () => fertig(liste);
+      tx.onerror = () => fertig(null);
+      tx.onabort = () => fertig(null);
+    } catch {
+      fertig(null);
+    }
+  });
+}
+
+/** Vorschaubild zu einem wartenden Foto nachtragen (es wird erst nach dem Sichern berechnet). */
+export async function vorschauNachtragen(pfad: string, vorschau: Blob): Promise<void> {
+  const db = await oeffnen();
+  if (!db) return;
+  await new Promise<void>((fertig) => {
+    try {
+      const tx = db.transaction(FOTOS, "readwrite");
+      const s = tx.objectStore(FOTOS);
+      const a = s.get(pfad);
+      a.onsuccess = () => {
+        if (a.result) s.put({ ...(a.result as WartendesFoto), vorschau });
+      };
+      tx.oncomplete = () => fertig();
+      tx.onerror = () => fertig();
+      tx.onabort = () => fertig();
+    } catch {
+      fertig();
+    }
+  });
 }
 
 /** Alle wartenden Fotos einer Übergabe verwerfen (Entwurf verworfen oder gespeichert). */

@@ -72,6 +72,7 @@ export interface Strecke {
  * etwas Luft zu den Kanten.
  */
 export function scrollZiel(behaelter: Strecke & { scrollTop: number }, ziel: Strecke, rand = 16): number | null {
+  if (![behaelter.oben, behaelter.unten, behaelter.scrollTop, ziel.oben, ziel.unten].every(Number.isFinite)) return null;
   const sichtOben = behaelter.oben + rand;
   const sichtUnten = behaelter.unten - rand;
   if (sichtUnten <= sichtOben) return null;

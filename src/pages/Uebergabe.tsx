@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { alleSeiten } from "@/utils/supabaseSeiten";
 import { browserAblage, entwuerfeAuflisten, entwurfLoeschen, type EntwurfEintrag } from "@/utils/uebergabeEntwurf";
 import { offeneUebergabeLesen, offeneUebergabeVergessen, type UebergabeVertragInfo } from "@/utils/uebergabeSitzung";
+import { entwurfFotosVerwerfen } from "@/lib/uebergabeFotoAblage";
 import { letzteProtokolle, type ProtokollZeile } from "@/utils/uebergabeProtokolle";
 import { mietsacheText } from "@/utils/uebergabeAblauf";
 import { toast } from "sonner";
@@ -410,7 +411,11 @@ export const Uebergabe = ({ onBack }: UebergabeProps) => {
               <AlertDialogAction
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 onClick={() => {
-                  if (entwurfEntfernen) entwurfLoeschen(browserAblage(), entwurfEntfernen.schluessel);
+                  if (entwurfEntfernen) {
+                    entwurfLoeschen(browserAblage(), entwurfEntfernen.schluessel);
+                    // Auch Fotos, die zu diesem Entwurf noch auf dem Gerät warten
+                    void entwurfFotosVerwerfen(entwurfEntfernen.schluessel);
+                  }
                   setEntwurfEntfernen(null);
                   setEntwuerfe(entwuerfeAuflisten(browserAblage()));
                 }}

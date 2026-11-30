@@ -4,6 +4,14 @@ import { funktionsFehlertext, zustellungLautProtokoll, type ProtokollMail } from
 
 /** So lange wartet ein Versand auf die Antwort von send-uebergabe-email (je Aufruf). */
 export const VERSAND_ZEITLIMIT_MS = 90_000;
+/** Ein `entwurf` im Mail-Protokoll aus dieser Zeit gilt als „läuft noch“ */
+const LAEUFT_NOCH_FENSTER_MS = 15 * 60_000;
+/**
+ * Abstände der Nachprüfung ohne Antwort (zusammen gut 20 s): Riss die Verbindung gleich nach dem
+ * Absenden ab, legt der Server die Zeile im Mail-Protokoll erst danach an. Ein sofortiges
+ * „nicht zugestellt“ verleitete zu einem zweiten Versand (Review 30.11.2026).
+ */
+const NACHSEHEN_ABSTAENDE_MS = [0, 3_000, 6_000, 12_000];
 
 export interface UebergabeMailAnfrage {
   recipients: Array<{ mieterId: string; email: string; name: string }>;
@@ -37,8 +45,9 @@ export type UebergabeMailErgebnis =
  * VERSAND_ZEITLIMIT_MS, und ohne Antwort wird im Mail-Protokoll nachgesehen.
  */
 export async function uebergabeMailSenden(anfrage: UebergabeMailAnfrage, ersatzText = "Versand fehlgeschlagen"): Promise<UebergabeMailErgebnis> {
-  // Etwas Spielraum für abweichende Uhren zwischen Gerät und Server
-  const beginn = new Date(Date.now() - 2 * 60_000).toISOString();
+  // Für „läuft noch“: Ein Lauf auf `entwurf` aus dieser Zeit kann noch fertig werden. Großzügig wegen
+  // abweichender Uhren zwischen Gerät und Server; was zugestellt ist, zählt ohne Grenze.
+  const beginn = new Date(Date.now() - LAEUFT_NOCH_FENSTER_MS).toISOString();
   const abbruch = new AbortController();
   const zeitgeber = setTimeout(() => abbruch.abort(), VERSAND_ZEITLIMIT_MS);
   let antwort: Awaited<ReturnType<typeof supabase.functions.invoke>>;
@@ -64,18 +73,35 @@ export async function uebergabeMailSenden(anfrage: UebergabeMailAnfrage, ersatzT
   return { art: "offen", ...(await zustellungNachsehen(anfrage.pdfPath, beginn, anfrage.recipients.map((r) => r.email))) };
 }
 
-/** Im Mail-Protokoll nachsehen, wer die Mail zu diesem Protokoll seit `seit` bekommen hat. */
-async function zustellungNachsehen(pdfPfad: string, seit: string, adressen: string[]): Promise<{ zugestellt: string[]; geprueft: boolean; laeuftNoch: boolean }> {
+type Nachgesehen = { zugestellt: string[]; geprueft: boolean; laeuftNoch: boolean };
+
+/**
+ * Im Mail-Protokoll nachsehen, wer die Mail zu diesem Protokoll hat — mehrmals, bis alle sie haben
+ * oder NACHSEHEN_ABSTAENDE_MS vorbei sind.
+ */
+async function zustellungNachsehen(pdfPfad: string, laeuftNochSeit: string, adressen: string[]): Promise<Nachgesehen> {
+  let ergebnis: Nachgesehen = { zugestellt: [], geprueft: false, laeuftNoch: false };
+  for (const abstand of NACHSEHEN_ABSTAENDE_MS) {
+    if (abstand > 0) await new Promise((r) => setTimeout(r, abstand));
+    const jetzt = await einmalNachsehen(pdfPfad, laeuftNochSeit, adressen);
+    // Ein gescheitertes Nachsehen überschreibt kein gelungenes
+    if (jetzt.geprueft || !ergebnis.geprueft) ergebnis = jetzt;
+    if (ergebnis.geprueft && ergebnis.zugestellt.length >= adressen.length) break;
+  }
+  return ergebnis;
+}
+
+async function einmalNachsehen(pdfPfad: string, laeuftNochSeit: string, adressen: string[]): Promise<Nachgesehen> {
   try {
-    const spalten = "status, empfaenger, fehler, nutzlast";
+    const spalten = "status, empfaenger, fehler, nutzlast, erstellt_am";
     // Mit Anhang steht der Pfad in anhang_pfad, ohne (ab 20 MB) in der Nutzlast
     const [mitAnhang, ohneAnhang] = await Promise.all([
-      supabase.from("mails").select(spalten).eq("typ", "uebergabe").eq("anhang_pfad", pdfPfad).gte("erstellt_am", seit).limit(200),
-      supabase.from("mails").select(spalten).eq("typ", "uebergabe").is("anhang_pfad", null).eq("nutzlast->>protokoll_pfad", pdfPfad).gte("erstellt_am", seit).limit(200),
+      supabase.from("mails").select(spalten).eq("typ", "uebergabe").eq("anhang_pfad", pdfPfad).order("erstellt_am", { ascending: false }).limit(200),
+      supabase.from("mails").select(spalten).eq("typ", "uebergabe").is("anhang_pfad", null).eq("nutzlast->>protokoll_pfad", pdfPfad).order("erstellt_am", { ascending: false }).limit(200),
     ]);
     if (mitAnhang.error || ohneAnhang.error) return { zugestellt: [], geprueft: false, laeuftNoch: false };
     const mails = [...(mitAnhang.data ?? []), ...(ohneAnhang.data ?? [])] as ProtokollMail[];
-    return { ...zustellungLautProtokoll(mails, adressen), geprueft: true };
+    return { ...zustellungLautProtokoll(mails, adressen, laeuftNochSeit), geprueft: true };
   } catch {
     return { zugestellt: [], geprueft: false, laeuftNoch: false };
   }

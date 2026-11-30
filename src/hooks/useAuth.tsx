@@ -2,6 +2,8 @@
 import { useState, useEffect, createContext, useContext } from 'react';
 import { User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
+import { browserAblage } from '@/utils/uebergabeEntwurf';
+import { offeneUebergabeVergessen } from '@/utils/uebergabeSitzung';
 
 interface AuthContextType {
   user: User | null;
@@ -49,6 +51,10 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   }, []);
 
   const signOut = async () => {
+    // Auf einem geteilten Gerät soll der Nächste nicht in der offenen Übergabe des Vorgängers landen
+    // (utils/uebergabeSitzung.ts, Review 30.11.2026). Entwürfe bleiben, wie bisher, unter
+    // „Angefangen auf diesem Gerät“.
+    offeneUebergabeVergessen(browserAblage());
     setLoading(true);
     const { error } = await supabase.auth.signOut();
     if (error) {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { MOBILE_BREAKPOINT } from "@/hooks/use-mobile";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -9,7 +9,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSichtbereich } from "@/hooks/useSichtbereich";
 import { offeneUebergabeMerken, offeneUebergabeVergessen, type UebergabeVertragInfo } from "@/utils/uebergabeSitzung";
-import { alteFotosAufraeumen, entwurfFotosVerwerfen, fotoAblageVerfuegbar } from "@/lib/uebergabeFotoAblage";
+import { alteFotosAufraeumen, entwurfFotosVerwerfen, fotoAblageVerfuegbar, wartendeEintraege } from "@/lib/uebergabeFotoAblage";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   AlertDialog,
@@ -359,10 +359,16 @@ export const UebergabeDialog = ({
     const bis = UEBERGABE_SCHRITTE.indexOf(schritt);
     return new Set(UEBERGABE_SCHRITTE.slice(0, bis));
   });
-  const inhaltRef = useRef<HTMLDivElement>(null);
-  // Handy: Vollbild im sichtbaren Ausschnitt, Feld mit Fokus über der Tastatur (hooks/useSichtbereich.ts)
-  const blattRef = useRef<HTMLDivElement>(null);
-  useSichtbereich(blattRef, inhaltRef, isMobile && isOpen);
+  const inhaltRef = useRef<HTMLDivElement | null>(null);
+  // Handy: Vollbild im sichtbaren Ausschnitt, Feld mit Fokus über der Tastatur (hooks/useSichtbereich.ts).
+  // Callback-Refs in State: Das Blatt hängt in einem Portal erst nach dem ersten Rendern ein.
+  const [blattEl, setBlattEl] = useState<HTMLDivElement | null>(null);
+  const [inhaltEl, setInhaltEl] = useState<HTMLDivElement | null>(null);
+  const inhaltRefSetzen = useCallback((el: HTMLDivElement | null) => {
+    inhaltRef.current = el;
+    setInhaltEl(el);
+  }, []);
+  useSichtbereich(blattEl, inhaltEl, isMobile && isOpen);
 
   // Notes photos
   const [notizenPhotos, setNotizenPhotos] = useState<string[]>(geladenerEntwurf?.notizenFotos ?? []);
@@ -494,7 +500,11 @@ export const UebergabeDialog = ({
   const [laufendeUploads, setLaufendeUploads] = useState<Record<string, boolean>>({});
   const uploadMelden = (feld: string) => (aktiv: boolean) =>
     setLaufendeUploads((vorher) => (!!vorher[feld] === aktiv ? vorher : { ...vorher, [feld]: aktiv }));
-  const fotosLaden = Object.values(laufendeUploads).some(Boolean);
+  // Fotos, die noch auf dem Gerät liegen und von keinem eingehängten Feld übernommen sind (Review 30.11.2026):
+  // Nach dem Neuladen liest jedes Fotofeld seine wartenden Fotos erst beim Einhängen, die Zählerfelder erst nach
+  // dem Laden der Zählerarten. Bis dahin zählen sie hier — sonst ließe sich ohne sie speichern.
+  const [geraetFotos, setGeraetFotos] = useState<Array<{ pfad: string; feld: string }>>([]);
+  const fotosLaden = Object.values(laufendeUploads).some(Boolean) || geraetFotos.length > 0;
   // Fotos, deren Upload scheiterte und die auf eine Verbindung warten (FotoAufnahme, seit 30.11.2026)
   const [wartendeFotos, setWartendeFotos] = useState<Record<string, number>>({});
   const wartendMelden = (feld: string) => (anzahl: number) =>
@@ -684,6 +694,18 @@ export const UebergabeDialog = ({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unterschriebenerInhalt, alleFotos, fotosJeFeld, laufendeUploads, vermieterSignature, mieterSignature, isSaved]);
+  // Was noch auf dem Gerät wartet und weder hochgeladen ist noch gerade von seinem Feld bearbeitet wird
+  useEffect(() => {
+    let aktiv = true;
+    void wartendeEintraege(entwurfKey).then((liste) => {
+      if (!aktiv || !liste) return;
+      const offen = liste.filter((e) => !alleFotos.includes(e.pfad) && !laufendeUploads[e.feld]);
+      setGeraetFotos((vorher) => (JSON.stringify(vorher) === JSON.stringify(offen) ? vorher : offen));
+    });
+    return () => {
+      aktiv = false;
+    };
+  }, [entwurfKey, alleFotos, laufendeUploads]);
 
   // Rückbau aus einem früheren, abgebrochenen Speichern beim Öffnen nachholen
   useEffect(() => {
@@ -945,7 +967,7 @@ export const UebergabeDialog = ({
   const resetForm = () => {
     entwurfLoeschen(ablage, entwurfKey);
     // Auch die Fotos, die noch auf dem Gerät auf den Upload warten
-    void entwurfFotosVerwerfen(entwurfKey);
+    void entwurfFotosVerwerfen(entwurfKey).then(() => setGeraetFotos([]));
     setWartendeFotos({});
     setWiederhergestelltAm(null);
     setUebergabeDatum(standardDatum());
@@ -1203,6 +1225,17 @@ export const UebergabeDialog = ({
     try {
       // Noch vor dem ersten Schreibzugriff: Ein Zeitlimit ist hier ein klarer Fehler, kein offener
       // Ausgang (die Meldung enthält bewusst kein „Zeitlimit“, das istNetzfehler als offen wertet)
+      // Zuletzt noch einmal auf dem Gerät nachsehen: Ein Foto, das dort wartet, fehlte sonst still im Protokoll
+      const nochAufGeraet = ((await wartendeEintraege(entwurfKey)) ?? []).filter((e) => !alleFotos.includes(e.pfad));
+      if (nochAufGeraet.length > 0) {
+        setGeraetFotos(nochAufGeraet);
+        melden({
+          art: "fehler",
+          titel: "Fotos noch nicht hochgeladen",
+          text: `${nochAufGeraet.length === 1 ? "1 Foto liegt" : `${nochAufGeraet.length} Fotos liegen`} noch auf diesem Gerät. Sie laden von selbst hoch, sobald Verbindung besteht — danach bitte erneut speichern. Ein Foto lässt sich auch verwerfen (×).`,
+        });
+        return;
+      }
       const { data: { user } } = await mitZeitlimit(supabase.auth.getUser(), 30_000, "Anmeldung prüfen").catch(() => {
         throw new Error("Die Anmeldung ließ sich nicht prüfen, der Server hat nicht geantwortet. Es wurde nichts gespeichert — bitte die Verbindung prüfen und erneut speichern.");
       });
@@ -1851,10 +1884,14 @@ export const UebergabeDialog = ({
       Object.fromEntries(
         contracts.map((c) => {
           const objektId = c.einheit.immobilie_id ?? c.einheit.immobilie.id;
-          return [c.id, uebergabeZaehlerTypen(objektId ? zaehlerKonfig[objektId] : undefined, zaehlerstaendePerContract[c.id], fotoAnzahl[c.id])];
+          // Ein Feld mit Fotos auf dem Gerät bleibt sichtbar — nur dort laden sie weiter
+          const mitGeraetFotos = Object.fromEntries(
+            METER_TYPEN.map((typ) => [typ, (fotoAnzahl[c.id]?.[typ] ?? 0) + geraetFotos.filter((g) => g.feld === `${c.id}-${typ}`).length])
+          ) as Partial<Record<MeterTyp, number>>;
+          return [c.id, uebergabeZaehlerTypen(objektId ? zaehlerKonfig[objektId] : undefined, zaehlerstaendePerContract[c.id], mitGeraetFotos)];
         })
       ) as Record<string, MeterTyp[]>,
-    [contracts, zaehlerKonfig, zaehlerstaendePerContract, fotoAnzahl]
+    [contracts, zaehlerKonfig, zaehlerstaendePerContract, fotoAnzahl, geraetFotos]
   );
 
   const punkte = useMemo(
@@ -2599,6 +2636,8 @@ export const UebergabeDialog = ({
                 if (!(await offenesZuruecknehmen())) return;
                 // Sonst tauchte beim nächsten Öffnen ein älterer Stand als „fortgesetzt“ auf
                 entwurfLoeschen(ablage, entwurfKey);
+                // Ebenso Fotos auf dem Gerät: Sie kämen sonst in die nächste Übergabe dieses Vertrags
+                void entwurfFotosVerwerfen(entwurfKey);
               }
               schliessen();
             }}
@@ -2736,7 +2775,7 @@ export const UebergabeDialog = ({
           {/* Deckt die Seite auch dort ab, wo das Blatt mit dem Ausschnitt nach oben wandert */}
           <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-card" />
           <DialogPrimitive.Content
-            ref={blattRef}
+            ref={setBlattEl}
             data-handy-blatt=""
             // Kein Feld fokussieren: Sonst ginge beim Öffnen (und nach dem Neuladen) die Tastatur auf
             onOpenAutoFocus={(e) => {
@@ -2761,7 +2800,7 @@ export const UebergabeDialog = ({
               </Button>
             </div>
             {schrittleiste && <div data-bei-tastatur-aus="">{schrittleiste}</div>}
-            <div ref={inhaltRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 outline-none quer:py-2">
+            <div ref={inhaltRefSetzen} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 outline-none quer:py-2">
               {inhalt}
             </div>
             {meldungsLeiste}

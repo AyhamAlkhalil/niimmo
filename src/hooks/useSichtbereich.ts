@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect } from "react";
 import { istTextfeld, scrollZiel, sichtbereichMasse, tastaturOffen } from "@/utils/sichtbereich";
 
 /** Dauer der Tastatur-Animation unter iOS mit Reserve: danach noch einmal nachmessen */
@@ -19,10 +19,14 @@ const NACHMESSEN_MS = 450;
  *
  * Die Werte werden direkt am Element gesetzt, nicht über React-State: Ein Neuzeichnen
  * bei jedem Ereignis des Ausschnitts würde während des Tippens das ganze Formular treffen.
+ *
+ * Die Elemente kommen als Werte (über Callback-Refs in State), nicht als RefObject: Das
+ * Blatt liegt in einem Radix-Portal, das erst nach dem ersten Rendern einhängt. Mit Refs lief
+ * der Effekt davor, und Startmaße und ResizeObserver fehlten (Review 30.11.2026).
  */
-export function useSichtbereich(blatt: RefObject<HTMLElement>, behaelter: RefObject<HTMLElement>, aktiv: boolean): void {
+export function useSichtbereich(blatt: HTMLElement | null, behaelter: HTMLElement | null, aktiv: boolean): void {
   useEffect(() => {
-    if (!aktiv || typeof window === "undefined") return;
+    if (!aktiv || !blatt || !behaelter || typeof window === "undefined") return;
     const ausschnitt = window.visualViewport ?? null;
     let bild = 0;
     let nachBild = 0;
@@ -30,16 +34,15 @@ export function useSichtbereich(blatt: RefObject<HTMLElement>, behaelter: RefObj
 
     const fokusFeld = (): HTMLElement | null => {
       const feld = document.activeElement as HTMLElement | null;
-      const b = behaelter.current;
-      if (!feld || !b || !b.contains(feld) || !istTextfeld(feld as HTMLInputElement)) return null;
+      if (!feld || !behaelter.contains(feld) || !istTextfeld(feld as HTMLInputElement)) return null;
       return feld;
     };
 
     const sichtbarMachen = () => {
       nachBild = 0;
-      const b = behaelter.current;
+      const b = behaelter;
       const feld = fokusFeld();
-      if (!b || !feld) return;
+      if (!feld) return;
       const br = b.getBoundingClientRect();
       const fr = feld.getBoundingClientRect();
       // Ausgeblendet (Schritt gewechselt): nichts zu tun
@@ -53,8 +56,7 @@ export function useSichtbereich(blatt: RefObject<HTMLElement>, behaelter: RefObj
 
     const anwenden = () => {
       bild = 0;
-      const el = blatt.current;
-      if (!el) return;
+      const el = blatt;
       const masse = sichtbereichMasse(ausschnitt, window.innerHeight);
       if (masse) {
         el.style.setProperty("--sicht-hoehe", `${masse.hoehe}px`);
@@ -83,7 +85,7 @@ export function useSichtbereich(blatt: RefObject<HTMLElement>, behaelter: RefObj
     document.addEventListener("focusin", beiFokuswechsel);
     document.addEventListener("focusout", beiFokuswechsel);
     const beobachter = typeof ResizeObserver !== "undefined" ? new ResizeObserver(sichtbarPlanen) : null;
-    if (behaelter.current) beobachter?.observe(behaelter.current);
+    beobachter?.observe(behaelter);
     anwenden();
 
     return () => {

@@ -111,6 +111,10 @@ describe("versorgerVorauswahl", () => {
     expect(versorgerVorauswahl(zwei, { strom: ["a@example.org", "b@example.org"] }).has("strom")).toBe(false);
   });
 
+  it("Typnamen wie „constructor“ treffen nicht Object.prototype", () => {
+    expect([...versorgerVorauswahl([{ typ: "constructor", email: "a@example.org" }, { typ: "__proto__", email: "b@example.org" }])]).toEqual(["constructor", "__proto__"]);
+  });
+
   it("Auswahl aus einem alten Entwurf geht vor, soweit die Adresse taugt", () => {
     expect([...versorgerVorauswahl(drei, {}, ["gas"])]).toEqual(["gas"]);
     expect(versorgerVorauswahl([{ typ: "gas", email: "" }], {}, ["gas"]).size).toBe(0);
@@ -129,6 +133,21 @@ describe("zustellungLautProtokoll", () => {
   it("ein Versand auf `entwurf` heißt: läuft noch oder brach ab", () => {
     const r = zustellungLautProtokoll([{ status: "entwurf", empfaenger: ["gas@example.org"], fehler: null, nutzlast: {} }], ["gas@example.org"]);
     expect(r).toEqual({ zugestellt: [], laeuftNoch: true });
+  });
+
+  it("nur ein jüngerer Lauf auf `entwurf` läuft noch — ein alter brach ab", () => {
+    const alt = { status: "entwurf", empfaenger: ["gas@example.org"], fehler: null, nutzlast: {}, erstellt_am: "2026-11-30T09:00:00.000Z" };
+    expect(zustellungLautProtokoll([alt], ["gas@example.org"], "2026-11-30T11:45:00.000Z").laeuftNoch).toBe(false);
+    expect(zustellungLautProtokoll([{ ...alt, erstellt_am: "2026-11-30T11:50:00.000Z" }], ["gas@example.org"], "2026-11-30T11:45:00.000Z").laeuftNoch).toBe(true);
+  });
+
+  it("zugestellt zählt ohne Zeitgrenze — die Adresse hat das Protokoll", () => {
+    const r = zustellungLautProtokoll(
+      [{ status: "gesendet", empfaenger: ["gas@example.org"], fehler: null, nutzlast: { zugestellt: ["gas@example.org"] }, erstellt_am: "2026-11-01T08:00:00.000Z" }],
+      ["gas@example.org"],
+      "2026-11-30T11:45:00.000Z"
+    );
+    expect(r.zugestellt).toEqual(["gas@example.org"]);
   });
 
   it("abgelehnte Adressen zählen nicht", () => {
