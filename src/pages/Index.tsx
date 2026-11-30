@@ -24,7 +24,6 @@ import { MailProtokoll } from "@/components/dashboard/MailProtokoll";
 import { NeuerMietvertragDialog } from "@/components/dashboard/NeuerMietvertragDialog";
 import VermieterStammdatenDialog from "@/components/dashboard/VermieterStammdatenDialog";
 import { useUserRole } from "@/hooks/useUserRole";
-import { useAuth } from "@/hooks/useAuth";
 
 import { useState, useMemo, useCallback, useEffect, lazy, Suspense, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -32,7 +31,6 @@ import { vertragAusAdresse } from "@/utils/vertragsLink";
 import { Loader2, Building2, Box, LayoutGrid } from "lucide-react";
 import { sortPropertiesByName } from "@/utils/contractUtils";
 import { useNavigationState } from "@/hooks/useNavigationState";
-import { DEV_EMAIL } from "@/constants/config";
 import { Fehlergrenze3D } from "@/components/dashboard/ansicht3d/Fehlergrenze3D";
 
 // three.js ist gross; die 3D-Ansicht wird erst geladen, wenn jemand sie oeffnet.
@@ -41,9 +39,7 @@ const Ansicht3D = lazy(ladeAnsicht3D);
 
 const Index = () => {
   const { isAdmin, isHausmeister, isLoading: roleLoading } = useUserRole();
-  const { user } = useAuth();
   const { navState, updateNav } = useNavigationState();
-  const isDev = user?.email === DEV_EMAIL;
 
   // Derive persisted values
   const selectedImmobilie = navState.selectedImmobilie;
@@ -400,8 +396,9 @@ const Index = () => {
   } else if (showMietaufstellung) {
     bereich = 'finanzen';
     inhalt = <MietaufstellungBank onBack={() => setShowMietaufstellung(false)} />;
-  } else if (showDevLog && isDev) {
-    // Dev Activity Log (nur für info@kitdienstleistungen.de)
+  } else if (showDevLog && isAdmin) {
+    // Änderungsprotokoll (activity_logs): seit der Abnahmeprüfung 30.11.2026 (Befund 4.4) für alle Admins statt
+    // nur für das Entwicklerkonto; die Datenbank gibt es jedem Admin frei und sonst niemandem
     bereich = 'system';
     inhalt = <DevActivityLog onBack={() => setShowDevLog(false)} />;
   } else if (showMails && isAdmin) {
@@ -589,7 +586,6 @@ const Index = () => {
         onOeffnen={oeffne}
         onSuche={zurSuche}
         isAdmin={isAdmin}
-        isDev={isDev}
         isHausmeister={isHausmeister}
       />
       <main className="app-inhalt">{inhalt}</main>

@@ -29,6 +29,7 @@ import { MietaenderungBestaetigung } from "@/components/dashboard/rent-increase/
 import { VertragStatusBadge } from "@/components/dashboard/VertragStatusBadge";
 import { Seitenkopf } from "@/components/dashboard/Seitenkopf";
 import { flaecheFuerSumme } from "@/utils/einheitFlaeche";
+import { escapeHtml } from "@/utils/escapeHtml";
 
 interface EditableMietUebersichtProps {
   onBack: () => void;
@@ -86,6 +87,8 @@ const fmtDate = (s: string | null | undefined) => {
 };
 
 // ── Bank-Report HTML-Generator ────────────────────────────────────────────────
+// Jeder Text aus der Datenbank läuft durch escapeHtml (Abnahmeprüfung 30.11.2026, Befund 4.3): Das HTML
+// landet per document.write in einem Fenster derselben Herkunft bzw. als .xls-Datei.
 function buildBankHtml(
   grouped: Array<{ objektId: string; objektName: string; objektAdresse: string; annuitaet: number | null; contracts: ContractRow[] }>,
   /** Gefilterter Teilauszug: keine Objekt-Annuität gegen nur einen Teil der Einheiten rechnen */
@@ -131,15 +134,15 @@ function buildBankHtml(
 
       return `<tr${leerCls}>
         <td class="ctr">${nr}</td>
-        <td>${r.etage || "—"}</td>
-        <td>${r.typ || "—"}</td>
-        <td>${r.isLeerstand ? "<b>LEERSTAND</b>" : r.mieter.map(m => `${m.vorname} ${m.nachname}`).join(", ") || "—"}</td>
+        <td>${escapeHtml(r.etage || "—")}</td>
+        <td>${escapeHtml(r.typ || "—")}</td>
+        <td>${r.isLeerstand ? "<b>LEERSTAND</b>" : escapeHtml(r.mieter.map(m => `${m.vorname} ${m.nachname}`).join(", ") || "—")}</td>
         <td class="num">${fmtNum(r.qm, 0)}</td>
         <td class="num">${r.isLeerstand ? "—" : fmtNum(eurQm, 2)}</td>
         <td class="num">${r.isLeerstand ? "—" : fmtEuro(r.kaltmiete)}</td>
         <td class="num">${r.isLeerstand ? "—" : fmtEuro(r.betriebskosten)}</td>
         <td class="num">${r.isLeerstand ? "—" : fmtEuro(warmPm)}</td>
-        <td>${laufzeit}</td>
+        <td>${escapeHtml(laufzeit)}</td>
         <td class="num">${r.isLeerstand ? "—" : fmtEuro(istPm)}</td>
         <td class="num">${r.isLeerstand ? "—" : fmtEuro(istPm * 12)}</td>
         <td class="num${r.sollMiete == null ? " muted" : ""}">${r.isLeerstand && r.sollMiete == null ? "—" : fmtEuro(sollPm)}</td>
@@ -162,8 +165,8 @@ function buildBankHtml(
     const uSoll = (gSoll - (annuitaet ?? 0)) * 12;
 
     const headerRow = `<tr class="obj-row">
-      <td colspan="2"><b>${g.objektName}</b></td>
-      <td colspan="2" style="font-weight:normal;font-size:8pt">${g.objektAdresse}</td>
+      <td colspan="2"><b>${escapeHtml(g.objektName)}</b></td>
+      <td colspan="2" style="font-weight:normal;font-size:8pt">${escapeHtml(g.objektAdresse)}</td>
       <td class="num"><b>${fmtNum(gQm, 0)} m²</b></td>
       <td></td>
       <td class="num"><b>${fmtEuro(gKm)}</b></td>

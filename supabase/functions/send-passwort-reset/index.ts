@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
+import { normalisiereAdresse, sperreLaeuftNoch } from "../_shared/passwortReset.ts";
 
 /**
  * Passwort zuruecksetzen.
@@ -18,15 +19,19 @@ import nodemailer from "npm:nodemailer@6.9.10";
  *
  * Antwortet immer mit 200, auch bei unbekannter Adresse — sonst liesse sich
  * ueber diesen Endpunkt herausfinden, welche Adressen ein Konto haben.
+ *
+ * Abnahmepruefung 30.11.2026 (Befund 4.5): Die Adresse wird exakt verglichen (eq
+ * statt ilike — dort wirkten % und _ der Eingabe als Platzhalter; die Spalte ist
+ * per CHECK app_benutzer_email_normalisiert klein und ohne Leerzeichen), und die
+ * Wartesperre wird VOR dem Versand atomar gesetzt. Vorher kamen parallele Anfragen
+ * an der erst nach dem Versand gesetzten Sperre vorbei und konnten das Postfach der
+ * Mahnungen in die Drosselung treiben.
  */
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
-
-/** Wartezeit zwischen zwei Mails an dieselbe Adresse. */
-const SPERRE_SEKUNDEN = 120;
 
 const ANTWORT = {
   ok: true,
@@ -48,8 +53,8 @@ serve(async (req) => {
 
   try {
     const { email } = await req.json();
-    const adresse = typeof email === "string" ? email.trim().toLowerCase() : "";
-    if (!adresse || !adresse.includes("@")) {
+    const adresse = normalisiereAdresse(email);
+    if (!adresse) {
       return antworte();
     }
 
@@ -63,18 +68,15 @@ serve(async (req) => {
     const { data: person } = await supabase
       .from("app_benutzer")
       .select("id, anzeigename, letzte_reset_mail, aktiv")
-      .ilike("email", adresse)
+      .eq("email", adresse)
       .maybeSingle();
 
     if (!person || !person.aktiv) {
       return antworte();
     }
 
-    if (person.letzte_reset_mail) {
-      const vergangen = (Date.now() - new Date(person.letzte_reset_mail).getTime()) / 1000;
-      if (vergangen < SPERRE_SEKUNDEN) {
-        return antworte();
-      }
+    if (sperreLaeuftNoch(person.letzte_reset_mail, Date.now())) {
+      return antworte();
     }
 
     const appUrl = (Deno.env.get("APP_URL") ?? "").replace(/\/+$/, "");
@@ -82,20 +84,6 @@ serve(async (req) => {
       console.error("APP_URL ist nicht gesetzt — es kann kein Link gebaut werden.");
       return antworte(500);
     }
-
-    const { data: link, error: linkFehler } = await supabase.auth.admin.generateLink({
-      type: "recovery",
-      email: adresse,
-    });
-
-    if (linkFehler || !link?.properties?.hashed_token) {
-      console.error("Zurücksetz-Link konnte nicht erzeugt werden:", linkFehler?.message);
-      return antworte();
-    }
-
-    // Der Token steht hinter der Raute: So landet er nicht in Server-Protokollen
-    // oder im Verlauf zwischengeschalteter Systeme.
-    const zielUrl = `${appUrl}/passwort-neu#token=${encodeURIComponent(link.properties.hashed_token)}`;
 
     const smtpHost = Deno.env.get("AUTH_SMTP_HOST") || Deno.env.get("MAHNUNG_SMTP_HOST");
     const smtpPort = parseInt(
@@ -116,6 +104,42 @@ serve(async (req) => {
       console.error("SMTP-Konfiguration unvollständig.");
       return antworte(500);
     }
+
+    // Wartesperre atomar VOR Link und Versand: Das UPDATE trifft nur, solange
+    // letzte_reset_mail noch den eben gelesenen Wert hat (vergleichen und setzen in
+    // einem Schritt). Von zwei gleichzeitigen Anfragen bekommt so genau eine die
+    // Zeile zurueck; die andere geht ohne Link und ohne Mail. Vor generateLink, weil
+    // jeder neue Link den vorigen ungueltig macht — sonst verschickte die eine Anfrage
+    // einen Link, den die andere schon entwertet hat. Bewusst ohne or-Filter: PostgREST
+    // wiederholt ihn auf der Rueckgabe eines Updates mit select (Fehler 42703 bzw.
+    // leere Rueckgabe trotz Aenderung).
+    let sperre = supabase
+      .from("app_benutzer")
+      .update({ letzte_reset_mail: new Date().toISOString() })
+      .eq("id", person.id)
+      .eq("aktiv", true);
+    sperre = person.letzte_reset_mail
+      ? sperre.eq("letzte_reset_mail", person.letzte_reset_mail)
+      : sperre.is("letzte_reset_mail", null);
+    const { data: gesperrt, error: sperrFehler } = await sperre.select("id");
+    if (sperrFehler || !gesperrt || gesperrt.length !== 1) {
+      if (sperrFehler) console.error("Wartesperre konnte nicht gesetzt werden:", sperrFehler.message);
+      return antworte();
+    }
+
+    const { data: link, error: linkFehler } = await supabase.auth.admin.generateLink({
+      type: "recovery",
+      email: adresse,
+    });
+
+    if (linkFehler || !link?.properties?.hashed_token) {
+      console.error("Zurücksetz-Link konnte nicht erzeugt werden:", linkFehler?.message);
+      return antworte();
+    }
+
+    // Der Token steht hinter der Raute: So landet er nicht in Server-Protokollen
+    // oder im Verlauf zwischengeschalteter Systeme.
+    const zielUrl = `${appUrl}/passwort-neu#token=${encodeURIComponent(link.properties.hashed_token)}`;
 
     const transporter = nodemailer.createTransport({
       host: smtpHost,
@@ -145,11 +169,6 @@ serve(async (req) => {
         `Wenn Sie das nicht angefordert haben, können Sie diese E-Mail ignorieren — ohne den Link ändert sich nichts.</p>` +
         `</div>`,
     });
-
-    await supabase
-      .from("app_benutzer")
-      .update({ letzte_reset_mail: new Date().toISOString() })
-      .eq("id", person.id);
 
     return antworte();
   } catch (fehler) {

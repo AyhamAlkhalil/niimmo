@@ -7,6 +7,33 @@ import { zaehlerstandAnzeige } from "@/utils/zaehlerstandUtils";
 export type ZaehlerOrt = { einheitId: string } | { immobilieId: string };
 
 /**
+ * Die Datenbank lässt die Datumskorrektur nicht zu: Ohne Admin-Rolle darf nur das Datum der eigenen Ablesungen
+ * geändert werden (Migration 20261130140000, Abnahmeprüfung 30.11.2026, Befund 4.2). Admins trifft das nie.
+ */
+export class AblesungNichtAenderbarFehler extends Error {
+  constructor() {
+    super("Diese Ablesung hat die Verwaltung erfasst – das Datum bitte dort korrigieren lassen.");
+    this.name = "AblesungNichtAenderbarFehler";
+  }
+}
+
+/**
+ * Meldung, wenn das Speichern mehrerer Zählerangaben mittendrin scheitert: woran es scheiterte und was davor schon
+ * gespeichert wurde — ohne Transaktion bleibt das Gespeicherte stehen und darf nicht wie verloren aussehen.
+ */
+export function zaehlerSpeicherFehler(
+  fehler: unknown,
+  wobei: string | null,
+  gespeichert: string[]
+): { titel: string; beschreibung?: string } {
+  const titel =
+    fehler instanceof AblesungNichtAenderbarFehler
+      ? `${wobei ? `${wobei}: ` : ""}${fehler.message}`
+      : `Fehler beim Speichern${wobei ? ` (${wobei})` : ""}`;
+  return { titel, beschreibung: gespeichert.length > 0 ? `Bereits gespeichert: ${gespeichert.join(", ")}.` : undefined };
+}
+
+/**
  * Schreibt eine Ablesung nach `ablesungAktion` (utils/zaehlerAblesung.ts). Den aktuellen Stand an
  * Einheit bzw. Objekt zieht die Datenbank aus der Historie nach (Trigger zaehlerstand_historie_nachziehen,
  * Migration 20261126100000) — keine Maske schreibt ihn mehr selbst.
@@ -53,7 +80,13 @@ export async function ablesungSpeichern(
   if (zeile) {
     const { data, error } = await supabase.from("zaehlerstand_historie").update({ datum: aktion.aufDatum }).eq("id", zeile.id).select("id");
     if (error) throw error;
-    if (!data || data.length === 0) throw new Error("Ablesung wurde nicht geändert");
+    if (!data || data.length === 0) {
+      // RLS lässt das UPDATE still ins Leere laufen. Steht die Zeile noch da, fehlt das Recht — das kann nur ohne
+      // Admin-Rolle sein (fremde Ablesung); sonst wurde sie inzwischen gelöscht.
+      const { data: nochDa } = await supabase.from("zaehlerstand_historie").select("id").eq("id", zeile.id).maybeSingle();
+      if (nochDa) throw new AblesungNichtAenderbarFehler();
+      throw new Error("Ablesung wurde nicht geändert");
+    }
   } else {
     // Ohne passende Zeile (Altbestand): als Ablesung zum neuen Tag eintragen
     await einfuegen(aktion.stand, aktion.aufDatum);

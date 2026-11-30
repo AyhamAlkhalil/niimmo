@@ -42,7 +42,8 @@ interface Eintrag {
   label: string;
   beschreibung: string;
   icon: LucideIcon;
-  nurDev?: boolean;
+  /** Nur für Admins (das Änderungsprotokoll gibt die Datenbank nur ihnen frei, Abnahmeprüfung 30.11.2026) */
+  nurAdmin?: boolean;
 }
 
 const GRUPPEN: { bereich: Exclude<Bereich, "portfolio">; label: string; eintraege: Eintrag[] }[] = [
@@ -73,7 +74,7 @@ const GRUPPEN: { bereich: Exclude<Bereich, "portfolio">; label: string; eintraeg
       { ziel: "blacklist", label: "Blacklist", beschreibung: "Gesperrte Bewerber", icon: ShieldAlert },
       { ziel: "aufgaben", label: "Aufgaben", beschreibung: "Meldungen und Zuständigkeiten", icon: ListChecks },
       { ziel: "mails", label: "Mails", beschreibung: "Versendete Mails ansehen", icon: Mail },
-      { ziel: "devlog", label: "Activity Log", beschreibung: "Aktivitäten im System", icon: Activity, nurDev: true },
+      { ziel: "devlog", label: "Activity Log", beschreibung: "Aktivitäten im System", icon: Activity, nurAdmin: true },
     ],
   },
 ];
@@ -95,16 +96,15 @@ interface HauptnavigationProps {
   onOeffnen: (ziel: Ziel) => void;
   onSuche: () => void;
   isAdmin: boolean;
-  isDev: boolean;
   isHausmeister?: boolean;
 }
 
-export function Hauptnavigation({ aktiv, onOeffnen, onSuche, isAdmin, isDev, isHausmeister = false }: HauptnavigationProps) {
+export function Hauptnavigation({ aktiv, onOeffnen, onSuche, isAdmin, isHausmeister = false }: HauptnavigationProps) {
   const [mobilOffen, setMobilOffen] = useState(false);
   // Nach einer Auswahl wechselt die Ansicht: Dann soll der Fokus nicht als Ring am Menü kleben.
   // Bei Esc oder Klick daneben kehrt er wie gewohnt zum Menüpunkt zurück.
   const ausgewaehlt = useRef(false);
-  const gruppen = GRUPPEN.map((g) => ({ ...g, eintraege: g.eintraege.filter((e) => !e.nurDev || isDev) }));
+  const gruppen = GRUPPEN.map((g) => ({ ...g, eintraege: g.eintraege.filter((e) => !e.nurAdmin || isAdmin) }));
 
   const oeffnenMobil = (ziel: Ziel) => {
     setMobilOffen(false);

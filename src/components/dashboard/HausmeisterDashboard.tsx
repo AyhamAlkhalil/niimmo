@@ -25,7 +25,7 @@ import { einheitenInReihenfolge } from "@/utils/einheitenReihenfolge";
 import { einheitZaehlerarten, hausanschlussZaehlerarten, hausanschlussZweiterZaehler } from "@/utils/zaehlerarten";
 import { parseZaehlerstand } from "@/utils/zaehlerstandUtils";
 import { ablesungAktion, ablesungHinweis } from "@/utils/zaehlerAblesung";
-import { ablesungSpeichern, zaehlerAnsichtenAktualisieren } from "@/lib/zaehlerAblesung";
+import { ablesungSpeichern, zaehlerAnsichtenAktualisieren, zaehlerSpeicherFehler } from "@/lib/zaehlerAblesung";
 
 interface MeterReading {
   einheitId: string;
@@ -34,6 +34,22 @@ interface MeterReading {
   stand: string;
   datum: string;
 }
+
+/** Ergebnis der RPC mieter_kurz_je_einheit (Migration 20261130140000) */
+interface MieterKurz {
+  einheit_id: string;
+  mieter_kurz: string | null;
+}
+
+/**
+ * Kurzname des Mieters je Einheit. Mieter, Verträge und Vertragsparteien liest der Hausmeister (externe Firma)
+ * seit der Abnahmeprüfung 30.11.2026 (Befund 4.2) nicht mehr; die Datenbank gibt nur „Vorname N.“ bzw. den
+ * Firmennamen des laufenden Vertrags heraus. types.ts kennt die RPC erst nach dem nächsten Erzeugen der Typen.
+ */
+const mieterKurzJeEinheit = (einheitIds: string[]) =>
+  (supabase as unknown as {
+    rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: MieterKurz[] | null; error: Error | null }>;
+  }).rpc('mieter_kurz_je_einheit', { p_einheit_ids: einheitIds });
 
 interface PropertyMeterReading {
   immobilieId: string;
@@ -52,7 +68,7 @@ export const HausmeisterDashboard = () => {
   const [savingProperties, setSavingProperties] = useState<Set<string>>(new Set());
 
   // Fetch all properties with their units
-  const { data: immobilien, isLoading } = useQuery({
+  const { data: immobilien, isLoading, isError, refetch } = useQuery({
     queryKey: ['hausmeister-immobilien'],
     queryFn: async () => {
       const { data: props, error: propsError } = await supabase
@@ -104,28 +120,18 @@ export const HausmeisterDashboard = () => {
           if (unitsError) throw unitsError;
 
           const unitIds = units?.map(u => u.id) || [];
-          const { data: contracts } = await supabase
-            .from('mietvertrag')
-            .select(`
-              id,
-              einheit_id,
-              status,
-              mietvertrag_mieter!inner(mieter:mieter_id(vorname, nachname))
-            `)
-            .in('einheit_id', unitIds)
-            .eq('status', 'aktiv');
-
-          const contractMap = new Map(
-            contracts?.map(c => [c.einheit_id, c]) || []
-          );
+          // Die Namen sind nur Orientierung: Scheitert die RPC, bleibt die Zählererfassung möglich (Review 30.11.2026)
+          const { data: kurznamen, error: kurznamenFehler } = await mieterKurzJeEinheit(unitIds);
+          const mieterJeEinheit = new Map((kurznamen ?? []).map((k) => [k.einheit_id, k.mieter_kurz]));
 
           return {
             ...prop,
+            mieterNamenFehlen: !!kurznamenFehler,
             // Reihenfolge und Nummer wie in der Objektübersicht (utils/einheitenReihenfolge.ts)
             einheiten: einheitenInReihenfolge(units ?? []).map((u, index) => ({
               ...u,
               einheitNummer: index + 1,
-              vertrag: contractMap.get(u.id)
+              mieterKurz: mieterJeEinheit.get(u.id) ?? null
             }))
           };
         })
@@ -289,12 +295,23 @@ export const HausmeisterDashboard = () => {
 
     setSavingProperties(prev => new Set(prev).add(immobilieId));
 
+    // Was schon gespeichert ist, falls ein späterer Schritt scheitert (es gibt keine gemeinsame Transaktion)
+    const gespeichert: string[] = [];
+    const erledigt: string[] = [];
+    let schritt: string | null = null;
     try {
       const nummern = Object.fromEntries(plan.filter((p) => p.nummerGeaendert).map((p) => [p.nummerSpalte, p.nummerNeu || null]));
-      if (Object.keys(nummern).length > 0) await updatePropertyMeterMutation.mutateAsync({ immobilieId, updates: nummern });
+      if (Object.keys(nummern).length > 0) {
+        schritt = "Zählernummer";
+        await updatePropertyMeterMutation.mutateAsync({ immobilieId, updates: nummern });
+        gespeichert.push(...plan.filter((p) => p.nummerGeaendert).map((p) => `Zählernummer ${p.label}`));
+      }
       const hinweise: string[] = [];
       for (const p of plan) {
+        schritt = p.label;
         const hinweis = (await ablesungSpeichern({ immobilieId }, p.typ, p.aktion, p.nummerNeu || null)) ?? ablesungHinweis(p.aktion, p.aktuellFuerHinweis);
+        if (p.aktion.art !== 'keine') gespeichert.push(`Stand ${p.label}`);
+        erledigt.push(p.typ);
         if (hinweis) hinweise.push(`${p.label}: ${hinweis}`);
       }
       await zaehlerAnsichtenAktualisieren(queryClient);
@@ -309,8 +326,16 @@ export const HausmeisterDashboard = () => {
 
       if (hinweise.length > 0) toast.info("Hausanschlusszähler gespeichert", { description: hinweise.join(" ") });
       else toast.success("Hausanschlusszähler gespeichert");
-    } catch {
-      toast.error("Fehler beim Speichern");
+    } catch (fehler) {
+      const meldung = zaehlerSpeicherFehler(fehler, schritt, gespeichert);
+      toast.error(meldung.titel, { description: meldung.beschreibung });
+      // Fertige Zähler aus den Eingaben nehmen und das Gespeicherte anzeigen; der gescheiterte bleibt stehen
+      setEditedPropertyReadings(prev => {
+        const next = { ...prev };
+        erledigt.forEach(typ => delete next[`${immobilieId}-${typ}`]);
+        return next;
+      });
+      if (gespeichert.length > 0) void zaehlerAnsichtenAktualisieren(queryClient);
     } finally {
       setSavingProperties(prev => {
         const next = new Set(prev);
@@ -350,12 +375,23 @@ export const HausmeisterDashboard = () => {
 
     setSavingUnits(prev => new Set(prev).add(einheitId));
 
+    // Was schon gespeichert ist, falls ein späterer Schritt scheitert (es gibt keine gemeinsame Transaktion)
+    const gespeichert: string[] = [];
+    const erledigt: string[] = [];
+    let schritt: string | null = null;
     try {
       const nummern = Object.fromEntries(plan.filter((p) => p.nummerGeaendert).map((p) => [`${p.typ}_zaehler`, p.nummerNeu || null]));
-      if (Object.keys(nummern).length > 0) await updateMeterMutation.mutateAsync({ einheitId, updates: nummern });
+      if (Object.keys(nummern).length > 0) {
+        schritt = "Zählernummer";
+        await updateMeterMutation.mutateAsync({ einheitId, updates: nummern });
+        gespeichert.push(...plan.filter((p) => p.nummerGeaendert).map((p) => `Zählernummer ${getMeterLabel(p.typ)}`));
+      }
       const hinweise: string[] = [];
       for (const p of plan) {
+        schritt = getMeterLabel(p.typ);
         const hinweis = (await ablesungSpeichern({ einheitId }, p.typ, p.aktion, p.nummerNeu || null)) ?? ablesungHinweis(p.aktion, p.aktuellFuerHinweis);
+        if (p.aktion.art !== 'keine') gespeichert.push(`Stand ${getMeterLabel(p.typ)}`);
+        erledigt.push(p.typ);
         if (hinweis) hinweise.push(`${getMeterLabel(p.typ)}: ${hinweis}`);
       }
       await zaehlerAnsichtenAktualisieren(queryClient);
@@ -370,8 +406,16 @@ export const HausmeisterDashboard = () => {
 
       if (hinweise.length > 0) toast.info("Zählerstände gespeichert", { description: hinweise.join(" ") });
       else toast.success("Zählerstände gespeichert");
-    } catch {
-      toast.error("Fehler beim Speichern");
+    } catch (fehler) {
+      const meldung = zaehlerSpeicherFehler(fehler, schritt, gespeichert);
+      toast.error(meldung.titel, { description: meldung.beschreibung });
+      // Fertige Zähler aus den Eingaben nehmen und das Gespeicherte anzeigen; der gescheiterte bleibt stehen
+      setEditedReadings(prev => {
+        const next = { ...prev };
+        erledigt.forEach(typ => delete next[`${einheitId}-${typ}`]);
+        return next;
+      });
+      if (gespeichert.length > 0) void zaehlerAnsichtenAktualisieren(queryClient);
     } finally {
       setSavingUnits(prev => {
         const next = new Set(prev);
@@ -427,11 +471,33 @@ export const HausmeisterDashboard = () => {
     );
   }
 
+  // Ein Ladefehler (Objekte, Einheiten) darf nicht wie „keine Objekte“ aussehen (Abnahmeprüfung 30.11.2026);
+  // fehlende Mieternamen sperren die Ansicht dagegen nicht (Hinweis unter dem Seitenkopf)
+  if (isError) {
+    return (
+      <div className="min-h-screen modern-dashboard-bg flex items-center justify-center">
+        <div className="glass-card p-8 rounded-2xl text-center max-w-sm">
+          <p className="font-medium text-destructive">Die Objekte konnten nicht geladen werden.</p>
+          <Button variant="outline" size="sm" className="mt-4" onClick={() => refetch()}>
+            Erneut versuchen
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  const mieterNamenFehlen = immobilien?.some((i) => i.mieterNamenFehlen) ?? false;
+
   return (
     <div className="min-h-screen modern-dashboard-bg">
       <div className="mx-auto max-w-[1400px] px-4 pb-12 sm:px-6 lg:px-10">
         {/* Logo, Version und Benutzer stehen seit 27.10.2026 in der Menüleiste */}
         <Seitenkopf bereich="Zähler & Einheiten" titel="Ihre Objekte" beschreibung="Zählerstände erfassen und Einheiten ansehen" className="mb-6" />
+        {mieterNamenFehlen && (
+          <p className="-mt-3 mb-4 text-xs text-muted-foreground" role="status">
+            Die Mieternamen konnten nicht geladen werden. Zählerstände lassen sich trotzdem erfassen.
+          </p>
+        )}
 
         {/* Properties List */}
         <div className="space-y-3">
@@ -608,9 +674,7 @@ export const HausmeisterDashboard = () => {
                         </TableHeader>
                         <TableBody>
                           {immobilie.einheiten?.map((einheit) => {
-                            const tenantName = einheit.vertrag?.mietvertrag_mieter?.[0]?.mieter
-                              ? `${einheit.vertrag.mietvertrag_mieter[0].mieter.vorname} ${einheit.vertrag.mietvertrag_mieter[0].mieter.nachname?.[0] || ''}.`
-                              : '-';
+                            const tenantName = einheit.mieterKurz || (immobilie.mieterNamenFehlen ? '–' : '-');
 
                             return (
                               <TableRow key={einheit.id} className="text-xs">

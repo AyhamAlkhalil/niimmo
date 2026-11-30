@@ -192,17 +192,24 @@ function buildSummary(action: string, details: Record<string, unknown> | null): 
   }
 }
 
+/** Die Ansicht zeigt die jüngsten Einträge; ältere bleiben in der Datenbank */
+const ANZAHL_EINTRAEGE = 500;
+
+/**
+ * Änderungsprotokoll (activity_logs). Seit der Abnahmeprüfung 30.11.2026 (Befund 4.4) lesen es alle Admins —
+ * vorher nur das Entwicklerkonto, daher noch der Dateiname. Die Datenbank (RLS) gibt es nur Admins frei.
+ */
 export function DevActivityLog({ onBack }: DevActivityLogProps) {
   const [searchTerm, setSearchTerm] = useState("");
 
-  const { data: logs, isLoading, refetch, isFetching } = useQuery({
+  const { data: logs, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ["activity-logs"],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("activity_logs")
         .select("*")
         .order("created_at", { ascending: false })
-        .limit(500);
+        .limit(ANZAHL_EINTRAEGE);
 
       if (error) throw error;
       return data;
@@ -229,28 +236,25 @@ export function DevActivityLog({ onBack }: DevActivityLogProps) {
           bereich="System"
           titel="Aktivitätenlog"
           beschreibung={
-            <>
-              {logs?.length ?? 0} Einträge total
-              {searchTerm && <> · {filtered?.length ?? 0} gefiltert</>}
-            </>
+            logs ? (
+              <>
+                {logs.length === ANZAHL_EINTRAEGE ? `Die neuesten ${ANZAHL_EINTRAEGE} Einträge` : `${logs.length} Einträge`}
+                {searchTerm && <> · {filtered?.length ?? 0} gefiltert</>}
+              </>
+            ) : undefined
           }
           onZurueck={onBack}
           aktionen={
-            <>
-              <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200 text-xs">
-                DEV ONLY
-              </Badge>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => refetch()}
-                disabled={isFetching}
-                className="shrink-0"
-              >
-                <RefreshCw className={`h-4 w-4 mr-1 ${isFetching ? "animate-spin" : ""}`} />
-                Aktualisieren
-              </Button>
-            </>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => refetch()}
+              disabled={isFetching}
+              className="shrink-0"
+            >
+              <RefreshCw className={`h-4 w-4 mr-1 ${isFetching ? "animate-spin" : ""}`} />
+              Aktualisieren
+            </Button>
           }
         >
           {/* Search */}
@@ -268,9 +272,19 @@ export function DevActivityLog({ onBack }: DevActivityLogProps) {
         {/* Log Table */}
         <div className="glass-card mt-8 rounded-xl overflow-hidden">
           {isLoading ? (
-            <div className="p-12 text-center text-gray-500">Lade Logs...</div>
+            <div className="p-12 text-center text-muted-foreground" role="status">Protokoll wird geladen …</div>
+          ) : isError || !logs ? (
+            // Ein Ladefehler darf nicht wie ein leeres Protokoll aussehen
+            <div className="p-12 text-center" role="alert">
+              <p className="font-medium text-destructive">Das Protokoll konnte nicht geladen werden.</p>
+              <Button variant="outline" size="sm" className="mt-4" onClick={() => refetch()} disabled={isFetching}>
+                Erneut versuchen
+              </Button>
+            </div>
+          ) : logs.length === 0 ? (
+            <div className="p-12 text-center text-muted-foreground">Noch keine Einträge im Protokoll.</div>
           ) : !filtered?.length ? (
-            <div className="p-12 text-center text-gray-400">Keine Einträge gefunden.</div>
+            <div className="p-12 text-center text-muted-foreground">Keine Einträge zu „{searchTerm}“.</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
