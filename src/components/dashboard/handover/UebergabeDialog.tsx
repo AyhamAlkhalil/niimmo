@@ -5,8 +5,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from "@/components/ui/drawer";
+import { useSichtbereich } from "@/hooks/useSichtbereich";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   AlertDialog,
@@ -123,6 +124,8 @@ type MeterTyp = ZaehlerTyp;
 const METER_LABELS = ZAEHLER_BEZEICHNUNG;
 
 /** Rückfragen scrollen, wenn sie höher als der Bildschirm sind (iPhone SE quer: 320 px) */
+/** So lange warten die Zählerfelder höchstens auf Zählerarten, Nummern und Vergleichsstände */
+const ZAEHLER_WARTEZEIT_MS = 6000;
 const ABFRAGE_KLASSE = "max-h-[calc(100dvh-1rem)] overflow-y-auto";
 
 interface ContractInfo {
@@ -269,16 +272,30 @@ export const UebergabeDialog = ({
   // wenn das Laden scheitert — fragt die Übergabe wie bisher alle vier Zähler ab; es fehlt also nie ein Feld.
   const [zaehlerKonfig, setZaehlerKonfig] = useState<Record<string, ObjektZaehlerKonfiguration>>({});
   const objektIdsSchluessel = [...new Set(contracts.map((c) => c.einheit.immobilie_id ?? c.einheit.immobilie.id).filter((id): id is string => !!id))].sort().join(",");
+  // Die Zählerfelder erscheinen erst, wenn feststeht, welche es gibt (30.11.2026). Vorher standen
+  // alle vier da, und kam die Antwort, während jemand schon tippte, fielen Felder über dem aktiven
+  // weg — es sprang um eine ganze Karte nach oben. Nach ZAEHLER_WARTEZEIT_MS ohne Antwort gelten wie
+  // bisher alle vier; eine spätere Antwort ändert die Felder dann nicht mehr.
+  const [zaehlerKonfigFertig, setZaehlerKonfigFertig] = useState(!objektIdsSchluessel);
+  const zaehlerOhneKonfigRef = useRef(false);
   useEffect(() => {
     if (!objektIdsSchluessel) return;
     let aktiv = true;
-    void supabase
-      .from("immobilien")
-      .select("id, zaehlerarten_einheiten")
-      .in("id", objektIdsSchluessel.split(","))
+    Promise.resolve(
+      supabase
+        .from("immobilien")
+        .select("id, zaehlerarten_einheiten")
+        .in("id", objektIdsSchluessel.split(","))
+    )
       .then(({ data, error }) => {
-        if (!aktiv || error || !Array.isArray(data)) return;
-        setZaehlerKonfig(Object.fromEntries(data.map((o) => [o.id, o])));
+        if (!aktiv || zaehlerOhneKonfigRef.current) return;
+        if (!error && Array.isArray(data)) setZaehlerKonfig(Object.fromEntries(data.map((o) => [o.id, o])));
+      })
+      .catch(() => {
+        // Wie ein Ladefehler: alle vier Zähler abfragen
+      })
+      .finally(() => {
+        if (aktiv) setZaehlerKonfigFertig(true);
       });
     return () => {
       aktiv = false;
@@ -345,6 +362,9 @@ export const UebergabeDialog = ({
     return new Set(UEBERGABE_SCHRITTE.slice(0, bis));
   });
   const inhaltRef = useRef<HTMLDivElement>(null);
+  // Handy: Vollbild im sichtbaren Ausschnitt, Feld mit Fokus über der Tastatur (hooks/useSichtbereich.ts)
+  const blattRef = useRef<HTMLDivElement>(null);
+  useSichtbereich(blattRef, inhaltRef, isMobile && isOpen);
 
   // Notes photos
   const [notizenPhotos, setNotizenPhotos] = useState<string[]>(geladenerEntwurf?.notizenFotos ?? []);
@@ -446,6 +466,19 @@ export const UebergabeDialog = ({
   // Zählernummern, Einzugsstände und Ablesungen für den Vergleich
   const [vertragsZaehler, setVertragsZaehler] = useState<Record<string, VertragsZaehler>>({});
   const [ablesungen, setAblesungen] = useState<Ablesung[]>([]);
+  // Nummern und Vergleichsstände geladen (oder gescheitert) — sonst füllten sie die Felder unter dem Finger
+  const [zaehlerDatenFertig, setZaehlerDatenFertig] = useState(false);
+  const [zaehlerWartezeitUm, setZaehlerWartezeitUm] = useState(false);
+  const zaehlerKonfigFertigRef = useRef(zaehlerKonfigFertig);
+  zaehlerKonfigFertigRef.current = zaehlerKonfigFertig;
+  useEffect(() => {
+    const t = setTimeout(() => {
+      zaehlerOhneKonfigRef.current = !zaehlerKonfigFertigRef.current;
+      setZaehlerWartezeitUm(true);
+    }, ZAEHLER_WARTEZEIT_MS);
+    return () => clearTimeout(t);
+  }, []);
+  const zaehlerBereit = (zaehlerKonfigFertig && zaehlerDatenFertig) || zaehlerWartezeitUm;
 
   // Abfrage vor dem Schließen, solange ungespeicherte Eingaben da sind
   const [schliessenFragen, setSchliessenFragen] = useState(false);
@@ -750,7 +783,8 @@ export const UebergabeDialog = ({
     };
     ladeZaehler()
       .then(() => fehlerSetzen("zaehler", false))
-      .catch(() => fehlerSetzen("zaehler", true));
+      .catch(() => fehlerSetzen("zaehler", true))
+      .finally(() => setZaehlerDatenFertig(true));
   }, [vertragIds, contracts, ladeVersuch]);
 
   // Cleanup blob URL
@@ -1809,41 +1843,6 @@ export const UebergabeDialog = ({
           </button>
         </div>
       )}
-
-      {!entwurfGesichert && ungespeicherteEingaben && (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive bg-destructive/10 p-3 text-sm text-destructive">
-          <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
-          <div>
-            <p className="font-medium">Entwurf kann auf diesem Gerät nicht gesichert werden</p>
-            <p className="mt-0.5 text-xs">Der Browser lässt kein Zwischenspeichern zu. Den Dialog bitte erst nach „Protokoll speichern“ schließen.</p>
-          </div>
-        </div>
-      )}
-
-      {(ladeFehler.mieter || ladeFehler.versorger || ladeFehler.zaehler) && (
-        <div className="flex items-start gap-2 rounded-lg border border-destructive bg-destructive/10 p-3 text-sm text-destructive">
-          <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0" />
-          <div className="flex-1">
-            <p className="font-medium">
-              {[ladeFehler.mieter && "Mieterdaten", ladeFehler.versorger && "Versorgerdaten", ladeFehler.zaehler && "Zählerdaten"]
-                .filter(Boolean)
-                .join(", ")
-                .replace(/, ([^,]*)$/, " und $1")}{" "}
-              konnten nicht geladen werden
-            </p>
-            <p className="mt-0.5 text-xs">
-              {ladeFehler.mieter ? "Ohne sie fehlen die Mailadressen und der Mailversand. " : ""}
-              {ladeFehler.versorger ? "Ohne sie fehlt die Versorger-Benachrichtigung. " : ""}
-              {ladeFehler.zaehler ? "Ohne sie fehlen Zählernummern und Vergleichswerte, auch im Protokoll. " : ""}
-              Das Protokoll selbst lässt sich trotzdem erfassen.
-            </p>
-            <Button variant="outline" size="sm" className="mt-2 h-8" onClick={() => setLadeVersuch((v) => v + 1)}>
-              <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
-              Erneut laden
-            </Button>
-          </div>
-        </div>
-      )}
     </>
   );
 
@@ -1931,7 +1930,13 @@ export const UebergabeDialog = ({
       <p className="text-sm text-muted-foreground">
         Stand ablesen und den Zähler fotografieren — das Foto kommt mit ins Protokoll.
       </p>
-      {contracts.map((contract) => (
+      {!zaehlerBereit && (
+        <p className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground" role="status">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Zähler werden geladen …
+        </p>
+      )}
+      {zaehlerBereit && contracts.map((contract) => (
         <section key={contract.id} className="space-y-3">
           {contracts.length > 1 && (
             <h3 className="flex items-center gap-2 text-sm font-medium">
@@ -2246,9 +2251,46 @@ export const UebergabeDialog = ({
   );
 
   // ============ MELDUNGEN ============
+  // Ladefehler und „nicht sicherbar“ stehen seit dem 30.11.2026 hier unten statt über dem Formular:
+  // Sie kommen erst nach einer Weile (Antwort des Servers, erste Eingabe), und oben schoben sie das
+  // Formular mitten im Tippen nach unten. Hier verkleinern sie nur den Inhalt, das aktive Feld hält
+  // useSichtbereich im Blick.
+  const ladeFehlerText = [ladeFehler.mieter && "Mieterdaten", ladeFehler.versorger && "Versorgerdaten", ladeFehler.zaehler && "Zählerdaten"]
+    .filter(Boolean)
+    .join(", ")
+    .replace(/, ([^,]*)$/, " und $1");
+  const ladeFehlerHinweis = !isSaved && ladeFehlerText !== "";
+  const nichtGesichertHinweis = !isSaved && !entwurfGesichert && ungespeicherteEingaben;
   const meldungsLeiste =
-    (ausgangUnklar && !isSaved) || meldung ? (
+    (ausgangUnklar && !isSaved) || meldung || ladeFehlerHinweis || nichtGesichertHinweis ? (
       <div className="space-y-2 border-t bg-background px-4 py-2 sm:px-6 quer:py-1">
+        {nichtGesichertHinweis && (
+          <div role="alert" className="flex items-start gap-2 rounded-md border border-destructive bg-destructive/10 px-3 py-2 text-sm text-destructive quer:py-1 quer:text-xs">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <p className="min-w-0 flex-1">
+              <span className="font-medium">Entwurf kann auf diesem Gerät nicht gesichert werden.</span>{" "}
+              Der Browser lässt kein Zwischenspeichern zu. Den Dialog bitte erst nach „Protokoll speichern“ schließen.
+            </p>
+          </div>
+        )}
+        {ladeFehlerHinweis && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm quer:py-1 quer:text-xs">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" />
+            <p className="min-w-0 flex-1">
+              <span className="font-medium">{ladeFehlerText} nicht geladen.</span>{" "}
+              <span className="text-muted-foreground">
+                {ladeFehler.mieter ? "Ohne sie fehlen Mailadressen und Mailversand. " : ""}
+                {ladeFehler.versorger ? "Ohne sie fehlt die Versorger-Benachrichtigung. " : ""}
+                {ladeFehler.zaehler ? "Ohne sie fehlen Zählernummern und Vergleichswerte. " : ""}
+                Erfassen geht trotzdem.
+              </span>
+            </p>
+            <Button variant="outline" size="sm" className="h-9" onClick={() => setLadeVersuch((v) => v + 1)}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Erneut laden
+            </Button>
+          </div>
+        )}
         {ausgangUnklar && !isSaved && (
           <div role="alert" className="flex flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm quer:py-1 quer:text-xs">
             <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
@@ -2517,7 +2559,7 @@ export const UebergabeDialog = ({
 
   const fotoAbfrage = (
     <AlertDialog open={fotoFrage > 0} onOpenChange={(offen) => !offen && setFotoFrage(0)}>
-      <AlertDialogContent className={ABFRAGE_KLASSE} onCloseAutoFocus={fokusZurueck}>
+      <AlertDialogContent className={cn(ABFRAGE_KLASSE, "sm:max-w-xl")} onCloseAutoFocus={fokusZurueck}>
         <AlertDialogHeader>
           <AlertDialogTitle>{fotoFrage === 1 ? "1 Foto fehlt im Protokoll" : `${fotoFrage} Fotos fehlen im Protokoll`}</AlertDialogTitle>
           <AlertDialogDescription>
@@ -2526,10 +2568,12 @@ export const UebergabeDialog = ({
             Dokumentenbereich des Vertrags werden die Fotos trotzdem eingetragen.
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>Abbrechen</AlertDialogCancel>
+        {/* Umbrechen statt überstehen: Drei Knöpfe nebeneinander waren breiter als das Fenster, „Erneut
+            versuchen“ lag halb außerhalb (iPhone quer und Desktop, bis 30.11.2026) */}
+        <AlertDialogFooter className="sm:flex-wrap sm:gap-2 sm:space-x-0">
+          <AlertDialogCancel className="mt-0">Abbrechen</AlertDialogCancel>
           <AlertDialogAction
-            className="mt-2 sm:mt-0 border border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground"
+            className="border border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground"
             onClick={() => {
               setFotoFrage(0);
               handleSubmit(true);
@@ -2574,36 +2618,60 @@ export const UebergabeDialog = ({
 
   if (isMobile) {
     return (
-      // dismissible={false}: kein Schließen durch Wischen oder Tippen daneben.
-      // Bei einem langen Formular reichte ein Zug nach unten am oberen Rand, und
-      // alles war weg. Geschlossen wird nur über das X im Kopf oder „Fertig“.
-      <Drawer open={isOpen} dismissible={false}>
+      // Eigenes Vollbild statt des vaul-Drawers (30.11.2026): vaul setzte bei offener Tastatur selbst
+      // Höhe und Abstand nach unten und kippte dabei beim Wechsel zwischen Text- und Zifferntastatur;
+      // zusammen mit der Verschiebung durch Safari verschwand das aktive Feld (utils/sichtbereich.ts).
+      // Das Blatt folgt jetzt dem sichtbaren Ausschnitt (useSichtbereich). Geschlossen wird wie bisher
+      // nur über das X oder „Fertig“ — kein Wischen, kein Tippen daneben; Escape fragt nach.
+      <DialogPrimitive.Root open={isOpen} onOpenChange={(offen) => !offen && schliessenAnfragen()}>
         {abfragen}
-        {/* quer: volle Höhe, Griff (ohne Funktion, dismissible=false) ausgeblendet,
-            Kopf, Schrittleiste und Fußleiste je in einer Zeile */}
-        <DrawerContent className="flex h-[96vh] max-h-[96vh] flex-col supports-[height:100dvh]:h-[96dvh] supports-[height:100dvh]:max-h-[96dvh] quer:h-[100vh] quer:max-h-[100vh] quer:supports-[height:100dvh]:h-[100dvh] quer:supports-[height:100dvh]:max-h-[100dvh] quer:rounded-none quer:[&>div:first-child]:hidden">
-          <DrawerHeader className="flex items-start gap-2 px-4 pb-2 pt-3 text-left quer:items-center quer:py-1">
-            {symbol}
-            <div className="min-w-0 flex-1 quer:flex quer:items-baseline quer:gap-3">
-              <DrawerTitle className="text-base quer:shrink-0">{dialogTitle}</DrawerTitle>
-              <DrawerDescription className="truncate text-xs">{untertitel}</DrawerDescription>
+        <DialogPrimitive.Portal>
+          {/* Deckt die Seite auch dort ab, wo das Blatt mit dem Ausschnitt nach oben wandert */}
+          <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-card" />
+          <DialogPrimitive.Content
+            ref={blattRef}
+            data-handy-blatt=""
+            // Kein Feld fokussieren: Sonst ginge beim Öffnen (und nach dem Neuladen) die Tastatur auf
+            onOpenAutoFocus={(e) => {
+              e.preventDefault();
+              inhaltRef.current?.focus({ preventScroll: true });
+            }}
+            onPointerDownOutside={(e) => e.preventDefault()}
+            onInteractOutside={(e) => e.preventDefault()}
+            className="fixed inset-x-0 z-50 flex flex-col bg-card outline-none"
+            style={{ top: "var(--sicht-oben, 0px)", height: "var(--sicht-hoehe, 100dvh)" }}
+          >
+            {/* quer: Kopf, Schrittleiste und Fußleiste je in einer Zeile */}
+            <div className="flex items-start gap-2 border-b px-4 pb-2 pt-3 text-left quer:items-center quer:py-1">
+              {symbol}
+              <div className="min-w-0 flex-1 quer:flex quer:items-baseline quer:gap-3">
+                <DialogTitle className="text-base quer:shrink-0">{dialogTitle}</DialogTitle>
+                <DialogDescription className="truncate text-xs">{untertitel}</DialogDescription>
+              </div>
+              {menue}
+              <Button variant="ghost" size="icon" onClick={schliessenAnfragen} aria-label="Übergabe schließen" className="h-9 w-9 shrink-0">
+                <X className="h-5 w-5" />
+              </Button>
             </div>
-            {menue}
-            <Button variant="ghost" size="icon" onClick={schliessenAnfragen} aria-label="Übergabe schließen" className="h-9 w-9 shrink-0">
-              <X className="h-5 w-5" />
-            </Button>
-          </DrawerHeader>
-          {schrittleiste}
-          <div ref={inhaltRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto px-4 py-4 outline-none quer:py-2" style={{ WebkitOverflowScrolling: "touch" } as React.CSSProperties}>
-            {inhalt}
-          </div>
-          {meldungsLeiste}
-          <div className="space-y-2 border-t bg-background px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 quer:flex quer:items-center quer:gap-3 quer:space-y-0 quer:pt-1.5 quer:pb-[max(0.375rem,env(safe-area-inset-bottom))]">
-            {statusZeile && <div className="flex justify-center quer:min-w-0 quer:flex-1 quer:justify-start">{statusZeile}</div>}
-            <div className={cn("grid gap-2 quer:flex quer:shrink-0", !isSaved && vorheriger ? "grid-cols-[auto_1fr]" : "grid-cols-1", !statusZeile && "quer:ml-auto")}>{knoepfe}</div>
-          </div>
-        </DrawerContent>
-      </Drawer>
+            {schrittleiste && <div data-bei-tastatur-aus="">{schrittleiste}</div>}
+            <div ref={inhaltRef} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 outline-none quer:py-2">
+              {inhalt}
+            </div>
+            {meldungsLeiste}
+            <div
+              data-fussleiste=""
+              className="space-y-2 border-t bg-background px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 quer:flex quer:items-center quer:gap-3 quer:space-y-0 quer:pt-1.5 quer:pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+            >
+              {statusZeile && (
+                <div data-bei-tastatur-aus="" className="flex justify-center quer:min-w-0 quer:flex-1 quer:justify-start">
+                  {statusZeile}
+                </div>
+              )}
+              <div className={cn("grid gap-2 quer:flex quer:shrink-0", !isSaved && vorheriger ? "grid-cols-[auto_1fr]" : "grid-cols-1", !statusZeile && "quer:ml-auto")}>{knoepfe}</div>
+            </div>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
     );
   }
 
