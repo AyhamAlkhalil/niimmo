@@ -9,7 +9,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSichtbereich } from "@/hooks/useSichtbereich";
 import { offeneUebergabeMerken, offeneUebergabeVergessen, type UebergabeVertragInfo } from "@/utils/uebergabeSitzung";
-import { alteFotosAufraeumen, entwurfFotosVerwerfen, fotoAblageVerfuegbar, wartendeEintraege } from "@/lib/uebergabeFotoAblage";
+import { alteFotosAufraeumen, entwurfFotosVerwerfen, fotoAblageVerfuegbar, fotoEntfernen, wartendeEintraege } from "@/lib/uebergabeFotoAblage";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   AlertDialog,
@@ -1226,13 +1226,20 @@ export const UebergabeDialog = ({
       // Noch vor dem ersten Schreibzugriff: Ein Zeitlimit ist hier ein klarer Fehler, kein offener
       // Ausgang (die Meldung enthält bewusst kein „Zeitlimit“, das istNetzfehler als offen wertet)
       // Zuletzt noch einmal auf dem Gerät nachsehen: Ein Foto, das dort wartet, fehlte sonst still im Protokoll
-      const nochAufGeraet = ((await wartendeEintraege(entwurfKey)) ?? []).filter((e) => !alleFotos.includes(e.pfad));
+      const aufGeraet = await wartendeEintraege(entwurfKey);
+      if (aufGeraet === null && fotoAblageOk) {
+        // Der Speicher ging vorhin und ist jetzt nicht lesbar: lieber nicht speichern als Fotos verlieren
+        melden({ art: "fehler", titel: "Fotos nicht prüfbar", text: "Der Fotospeicher dieses Geräts ist gerade nicht lesbar. Bitte die Seite neu laden — die Übergabe öffnet sich wieder — und erneut speichern." });
+        return;
+      }
+      const nochAufGeraet = (aufGeraet ?? []).filter((e) => !alleFotos.includes(e.pfad));
+      setGeraetFotos((vorher) => (vorher.length === 0 && nochAufGeraet.length === 0 ? vorher : nochAufGeraet));
       if (nochAufGeraet.length > 0) {
-        setGeraetFotos(nochAufGeraet);
         melden({
           art: "fehler",
           titel: "Fotos noch nicht hochgeladen",
-          text: `${nochAufGeraet.length === 1 ? "1 Foto liegt" : `${nochAufGeraet.length} Fotos liegen`} noch auf diesem Gerät. Sie laden von selbst hoch, sobald Verbindung besteht — danach bitte erneut speichern. Ein Foto lässt sich auch verwerfen (×).`,
+          // Hierher kommt nur, was kein Feld übernommen hat — die übrigen sperren das Speichern schon vorher
+          text: `${nochAufGeraet.length === 1 ? "1 Foto liegt" : `${nochAufGeraet.length} Fotos liegen`} noch auf diesem Gerät. In der Vorschau lässt ${nochAufGeraet.length === 1 ? "es" : "sie"} sich per „Neu laden und hochladen“ übernehmen oder verwerfen — danach bitte erneut speichern.`,
         });
         return;
       }
@@ -2232,6 +2239,33 @@ export const UebergabeDialog = ({
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {speichernGesperrt ? (
           <p className="py-8 text-center text-sm text-muted-foreground">Die Vorschau entsteht, sobald kein roter Punkt mehr offen ist.</p>
+        ) : geraetFotos.length > 0 && fotosWarten === 0 && !Object.values(laufendeUploads).some(Boolean) ? (
+          // Fotos auf dem Gerät, die kein Feld übernommen hat (z. B. aus einem zweiten Tab): Ohne Ausweg
+          // bliebe das Speichern gesperrt (Review 30.11.2026)
+          <div className="flex flex-col items-center gap-3 py-8 text-center text-sm" role="status">
+            <p className="flex items-start gap-2 text-warning">
+              <CloudOff className="mt-0.5 h-4 w-4 shrink-0" />
+              {geraetFotos.length === 1 ? "1 Foto liegt noch auf diesem Gerät und ist" : `${geraetFotos.length} Fotos liegen noch auf diesem Gerät und sind`} nicht hochgeladen.
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="outline" size="sm" className="h-10" onClick={() => window.location.reload()}>
+                <RotateCcw className="h-4 w-4" />
+                Neu laden und hochladen
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-10 text-destructive"
+                onClick={() => {
+                  const pfade = geraetFotos.map((g) => g.pfad);
+                  void Promise.all(pfade.map((p) => fotoEntfernen(p))).then(() => setGeraetFotos([]));
+                }}
+              >
+                <Trash2 className="h-4 w-4" />
+                Verwerfen
+              </Button>
+            </div>
+          </div>
         ) : fotosLaden ? (
           <p className="flex items-center justify-center gap-2 py-8 text-center text-sm text-muted-foreground">
             {fotosWarten > 0 ? <CloudOff className="h-4 w-4 shrink-0 text-warning" /> : <Loader2 className="h-4 w-4 shrink-0 animate-spin" />}

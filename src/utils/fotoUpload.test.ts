@@ -11,10 +11,19 @@ describe("dauerhafterUploadFehler", () => {
     expect(dauerhafterUploadFehler(null)).toBeNull();
   });
 
-  it("Ablehnung durch den Speicher: Grund nennen, nicht endlos wiederholen", () => {
+  it("abgelaufenes Token (Storage: HTTP 400, statusCode 403): neu versuchen, nicht verwerfen lassen", () => {
+    expect(dauerhafterUploadFehler({ status: 400, statusCode: "403", message: "jwt expired" })).toBeNull();
+    expect(dauerhafterUploadFehler({ status: 400, statusCode: "403", message: '"exp" claim timestamp check failed' })).toBeNull();
+    expect(dauerhafterUploadFehler({ status: 401, message: "Invalid JWT" })).toBeNull();
+    // Unklare Ablehnung: lieber erneut versuchen, als ein Foto verwerfen zu lassen
+    expect(dauerhafterUploadFehler({ status: 400, message: "Bad Request" })).toBeNull();
+  });
+
+  it("eindeutige Ablehnung durch den Speicher: Grund nennen, nicht endlos wiederholen", () => {
     expect(dauerhafterUploadFehler({ status: 413, message: "Payload too large" })).toBe("Datei zu groß für den Speicher");
-    expect(dauerhafterUploadFehler({ statusCode: "403", message: "new row violates row-level security policy" })).toBe("keine Berechtigung (bitte neu anmelden)");
-    expect(dauerhafterUploadFehler({ status: 400, message: "Invalid key: zaehlerfotos/ä.jpg" })).toBe("vom Speicher abgelehnt: Invalid key: zaehlerfotos/ä.jpg");
-    expect(dauerhafterUploadFehler({ status: 400 })).toBe("vom Speicher abgelehnt: Fehler 400");
+    expect(dauerhafterUploadFehler({ status: 400, statusCode: "413", message: "The object exceeded the maximum allowed size" })).toBe("Datei zu groß für den Speicher");
+    expect(dauerhafterUploadFehler({ status: 400, message: "mime type image/heic is not supported" })).toBe("Dateiformat wird nicht angenommen");
+    expect(dauerhafterUploadFehler({ status: 400, message: "Invalid key: zaehlerfotos/ä.jpg" })).toBe("ungültiger Dateipfad");
+    expect(dauerhafterUploadFehler({ status: 400, statusCode: "403", message: "new row violates row-level security policy" })).toBe("keine Berechtigung für den Speicher (ggf. neu anmelden)");
   });
 });

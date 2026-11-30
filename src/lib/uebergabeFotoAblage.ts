@@ -42,7 +42,19 @@ let dbVersprechen: Promise<IDBDatabase | null> | null = null;
 
 function oeffnen(): Promise<IDBDatabase | null> {
   if (dbVersprechen) return dbVersprechen;
-  dbVersprechen = new Promise<IDBDatabase | null>((fertig) => {
+  dbVersprechen = new Promise<IDBDatabase | null>((fertigRoh) => {
+    // Einmal entscheiden; eine Verbindung, die erst nach der Entscheidung kommt, wieder schließen
+    let entschieden = false;
+    let wartezeit: ReturnType<typeof setTimeout> | undefined;
+    const fertig = (db: IDBDatabase | null) => {
+      clearTimeout(wartezeit);
+      if (entschieden) {
+        db?.close();
+        return;
+      }
+      entschieden = true;
+      fertigRoh(db);
+    };
     try {
       if (typeof indexedDB === "undefined") return fertig(null);
       const anfrage = indexedDB.open(DB_NAME, DB_VERSION);
@@ -65,7 +77,10 @@ function oeffnen(): Promise<IDBDatabase | null> {
         fertig(db);
       };
       anfrage.onerror = () => fertig(null);
-      anfrage.onblocked = () => fertig(null);
+      // Ein anderer Tab hält die alte Fassung offen: kurz warten, ob er sie freigibt (onversionchange)
+      anfrage.onblocked = () => {
+        wartezeit = setTimeout(() => fertig(null), 3000);
+      };
     } catch {
       fertig(null);
     }

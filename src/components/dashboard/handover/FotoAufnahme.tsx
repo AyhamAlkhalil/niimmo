@@ -181,7 +181,8 @@ export const FotoAufnahme = ({
     // entfernen — ohne Zeile in `dokumente` läge sie unsichtbar im Speicher (Review 30.11.2026)
     const aktuell = wartendRef.current.find((x) => x.pfad === w.pfad);
     if (!aktuell) {
-      void supabase.storage.from("dokumente").remove([w.pfad]).catch(() => undefined);
+      // Nur, wenn der Pfad nicht schon als Foto im Entwurf steht (dann gehört die Datei dorthin)
+      if (!photosRef.current.includes(w.pfad)) void supabase.storage.from("dokumente").remove([w.pfad]).catch(() => undefined);
       return;
     }
     // Die aktuelle Fassung: Das Vorschaubild kann nach dem Start des Uploads dazugekommen sein
@@ -239,24 +240,29 @@ export const FotoAufnahme = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bezeichnung]);
 
-  /** Gescheiterte noch einmal versuchen */
-  const nochmal = useCallback(() => {
-    if (!wartendRef.current.some((w) => w.status === "wartet")) return;
-    setWartend(wartendRef.current.map((w) => (w.status === "wartet" ? { ...w, status: "neu" } : w)));
-    void abarbeiten();
-  }, [abarbeiten]);
+  /** Gescheiterte noch einmal versuchen; von Hand (`auchAbgelehnte`) auch die vom Speicher abgelehnten */
+  const nochmal = useCallback(
+    (auchAbgelehnte = false) => {
+      const erneut = (w: WartendesBild) => w.status === "wartet" || (auchAbgelehnte && w.status === "abgelehnt");
+      if (!wartendRef.current.some(erneut)) return;
+      setWartend(wartendRef.current.map((w) => (erneut(w) ? { ...w, status: "neu", grund: undefined } : w)));
+      void abarbeiten();
+    },
+    [abarbeiten]
+  );
 
   // Von selbst weiter: Verbindung zurück, zurück im Browser, alle WIEDERHOLEN_MS
   useEffect(() => {
     if (anzahlWartet === 0) return;
+    const vonSelbst = () => nochmal();
     const sichtbar = () => {
       if (document.visibilityState === "visible") nochmal();
     };
-    window.addEventListener("online", nochmal);
+    window.addEventListener("online", vonSelbst);
     document.addEventListener("visibilitychange", sichtbar);
-    const takt = setInterval(nochmal, WIEDERHOLEN_MS);
+    const takt = setInterval(vonSelbst, WIEDERHOLEN_MS);
     return () => {
-      window.removeEventListener("online", nochmal);
+      window.removeEventListener("online", vonSelbst);
       document.removeEventListener("visibilitychange", sichtbar);
       clearInterval(takt);
     };
@@ -458,19 +464,23 @@ export const FotoAufnahme = ({
           <span className="min-w-0 flex-1">
             {anzahlWartet === 1 ? "1 Foto wartet" : `${anzahlWartet} Fotos warten`} auf Verbindung — wird automatisch hochgeladen.
           </span>
-          <button type="button" onClick={nochmal} disabled={laeuft} className="inline-flex h-8 items-center gap-1 rounded-md border px-2 font-medium text-foreground hover:bg-muted disabled:opacity-50">
+          <button type="button" onClick={() => nochmal()} disabled={laeuft} className="inline-flex h-8 items-center gap-1 rounded-md border px-2 font-medium text-foreground hover:bg-muted disabled:opacity-50">
             <RotateCcw className="h-3 w-3" />
             Jetzt versuchen
           </button>
         </p>
       )}
       {abgelehnt.length > 0 && (
-        <p role="alert" className="flex items-start gap-1.5 text-xs text-destructive">
+        <p role="alert" className="flex flex-wrap items-start gap-x-2 gap-y-1 text-xs text-destructive">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 flex-1">
             {abgelehnt.length === 1 ? "1 Foto lässt" : `${abgelehnt.length} Fotos lassen`} sich nicht hochladen ({[...new Set(abgelehnt.map((w) => w.grund))].join("; ")}).
             Bitte verwerfen (×) und neu aufnehmen — sonst lässt sich das Protokoll nicht speichern.
           </span>
+          <button type="button" onClick={() => nochmal(true)} disabled={laeuft} className="inline-flex h-8 items-center gap-1 rounded-md border px-2 font-medium text-foreground hover:bg-muted disabled:opacity-50">
+            <RotateCcw className="h-3 w-3" />
+            Erneut versuchen
+          </button>
         </p>
       )}
       {fehlerText && !laeuft && (
