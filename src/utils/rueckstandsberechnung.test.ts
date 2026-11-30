@@ -10,6 +10,7 @@ import {
   leseForderungsbetrag,
   nurFaelligeForderungen,
 } from './rueckstandsberechnung';
+import { leseEuroBetrag } from './euroBetrag';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -372,23 +373,49 @@ describe('leseForderungsbetrag (Forderung bearbeiten)', () => {
   });
 
   it('macht aus einem leeren oder unlesbaren Feld keine Forderung über 0 €', () => {
-    // 27.10.2026: parseFloat('') || 0 speicherte still 0
+    // 27.10.2026: parseFloat('') || 0 speicherte still 0. Leer ist null, unlesbar undefined (Feldhinweis, 30.11.2026)
     expect(leseForderungsbetrag('')).toBeNull();
     expect(leseForderungsbetrag('  ')).toBeNull();
-    expect(leseForderungsbetrag('abc')).toBeNull();
-    expect(leseForderungsbetrag('1.000,00')).toBeNull();
+    expect(leseForderungsbetrag('abc')).toBeUndefined();
+    expect(leseForderungsbetrag('1,2,3')).toBeUndefined();
+    expect(leseForderungsbetrag('--5')).toBeUndefined();
   });
 
   it('liefert für -0 eine 0 und für übergroße Ziffernfolgen nichts', () => {
     // QA 27.10.2026
     expect(Object.is(leseForderungsbetrag('-0'), 0)).toBe(true);
-    expect(leseForderungsbetrag('9'.repeat(400))).toBeNull();
+    expect(leseForderungsbetrag('9'.repeat(400))).toBeUndefined();
   });
 
-  it('wird von der Vertragsansicht benutzt', () => {
+  it('liest „1.200“ nie still als 1,20 € und deutsche Schreibweisen richtig (Abnahmeprüfung 30.11.2026, 3.4)', () => {
+    expect(leseForderungsbetrag('1.200')).toBeUndefined();
+    expect(leseForderungsbetrag('-1.200')).toBeUndefined();
+    expect(leseForderungsbetrag('1.200,50')).toBe(1200.5);
+    expect(leseForderungsbetrag('-1.200,50')).toBe(-1200.5);
+    expect(leseForderungsbetrag('1.000,00')).toBe(1000);
+    expect(leseForderungsbetrag('1.234.567')).toBe(1234567);
+    expect(leseForderungsbetrag('0.500')).toBe(0.5);
+    expect(leseForderungsbetrag('698.26')).toBe(698.26);
+  });
+
+  it('liest positive Beträge genau wie leseEuroBetrag (gleiche Regel ohne Import im Rechenkern)', () => {
+    for (const text of ['600', '612,5', '1200.50', '1.200,50', '1.200', '01.200', '1000.000', '0.500', '1.234.567', '.5', 'abc', '1e3', '12,345', '7,50']) {
+      const euro = leseEuroBetrag(text);
+      const forderung = leseForderungsbetrag(text);
+      if (euro === undefined || euro === null) expect(forderung, text).toBe(euro);
+      else expect(forderung, text).toBe(Math.round(euro * 100) / 100);
+    }
+  });
+
+  it('wird von der Vertragsansicht und von „Forderung erstellen“ benutzt, mit Feldhinweis', () => {
     const quelle = readFileSync('src/components/dashboard/mietvertrag-details/MietvertragTimelineView.tsx', 'utf-8');
     expect(quelle).not.toMatch(/sollbetrag = parseFloat\(newValue\) \|\| 0/);
     expect(quelle).toMatch(/leseForderungsbetrag\(newValue\)/);
+    expect(quelle).toMatch(/if \(betrag === undefined\) \{\s*toast\(\{ title: "Nicht gespeichert", description: EURO_BETRAG_HINWEIS/);
+    const anlegen = readFileSync('src/components/dashboard/CreateForderungModal.tsx', 'utf-8');
+    expect(anlegen).not.toContain('parseFloat(');
+    expect(anlegen).toContain('const betrag = leseForderungsbetrag(sollbetrag);');
+    expect(anlegen).toContain('{EURO_BETRAG_HINWEIS}');
   });
 });
 

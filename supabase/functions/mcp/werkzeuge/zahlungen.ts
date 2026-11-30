@@ -273,15 +273,25 @@ const zahlungMonatAendern: Werkzeug = {
 const forderungAnlegen: Werkzeug = {
   name: 'forderung_anlegen',
   titel: 'Forderung anlegen',
+  // Typ „Sonstige“ seit 30.11.2026 (Abnahmeprüfung 1.4, Prüfregel mietforderungen_typ_check): Schadensersatz oder
+  // Reparatur ließen sich nur als „Miete“ anlegen und zählten für Mahnung und fristlose Kündigung als Mietrückstand.
   beschreibung:
-    'Legt eine Forderung im Mietkonto an, z. B. eine Nachforderung (typ Miete) oder eine Betriebskostennachzahlung bzw. ' +
-    'ein BKA-Guthaben (typ BKA, negativ). Monatsmieten legt die nächtliche Sollstellung selbst an; eine von Hand angelegte ' +
-    'Monatsmiete für einen künftigen Monat ersetzt die automatische. Betrag darf nicht 0 sein.',
+    'Legt eine Forderung im Mietkonto an. typ Miete nur für eine Monatsmiete oder eine Mietnachforderung (z. B. nach ' +
+    'Mieterhöhung oder eine geminderte Monatsmiete); sie zählt als Miete, auch für Mahnung und fristlose Kündigung. ' +
+    'typ BKA für eine Betriebskostennachzahlung bzw. ein BKA-Guthaben (negativ). typ Sonstige für alles andere, z. B. ' +
+    'Schadensersatz, Reparaturkosten oder Gebühren: zählt zum fälligen Rückstand, aber nie als Miete. Monatsmieten legt ' +
+    'die nächtliche Sollstellung selbst an; legt man eine Monatsmiete (typ Miete) für einen Monat an, den die Sollstellung ' +
+    'noch nicht angelegt hat, trägt die Datenbank den Monat als sollgestellt ein — die automatische Sollstellung legt ' +
+    'dann keine zweite an. Betrag darf nicht 0 sein.',
   eingabe: objekt({
     mietvertrag_id: ID('ID des Mietvertrags'),
     monat: MONAT_FELD('Sollmonat JJJJ-MM (2025 bis Folgejahr)'),
     betrag: BETRAG('Betrag in Euro; negativ für Gutschrift'),
-    typ: { type: 'string', enum: ['Miete', 'BKA'], description: 'Miete oder BKA (Betriebskostenabrechnung)' },
+    typ: {
+      type: 'string',
+      enum: ['Miete', 'BKA', 'Sonstige'],
+      description: 'Miete (Monatsmiete/Mietnachforderung), BKA (Betriebskostenabrechnung) oder Sonstige (z. B. Schadensersatz, keine Miete)',
+    },
   }, ['mietvertrag_id', 'monat', 'betrag', 'typ']),
   rollen: NUR_ADMIN,
   schreibt: true,

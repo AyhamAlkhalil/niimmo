@@ -76,9 +76,10 @@ export function kontostand(
     vorauszahlung: k.vorauszahlung,
     bka_zahlung_ohne_forderung: k.bkaOhneForderung,
     rueckstand_seit: rueckstandSeit(faelligBisHeute, zahlungen, k.rueckstand),
-    rueckstand_in_monatsmieten: rueckstandInMonatsmieten(mietrueckstand(faelligBisHeute, k.rueckstand), monatsmiete),
-    // Vertragsansicht (MietvertragDetailsModal): fällige Forderungen mit Monat
-    offene_posten: offenePosten(nurFaelligeForderungen(forderungen.filter((f) => f.sollmonat), stichtag), rueckstand),
+    // Offene Posten und Mietanteil nach der Monatszuordnung wie Mahndialog und send-mahnung (Abnahmeprüfung
+    // 30.11.2026, 1.3): Ein bezahlter Monat steht nie als offen da, eine sonstige Forderung nie als Miete
+    rueckstand_in_monatsmieten: rueckstandInMonatsmieten(mietrueckstand(faelligBisHeute, k.rueckstand, zahlungen), monatsmiete),
+    offene_posten: offenePosten(nurFaelligeForderungen(forderungen.filter((f) => f.sollmonat), stichtag), rueckstand, zahlungen),
   };
 }
 

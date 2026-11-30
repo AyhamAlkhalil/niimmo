@@ -17,6 +17,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Loader2, AlertTriangle, Download, Mail, Mailbox, Send, ArrowLeft, FileText, Eye, RefreshCw, Plus, Trash2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useUnterzeichnerWahl } from "@/hooks/useUnterzeichnerWahl";
+import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { UnterzeichnerAuswahl } from "./UnterzeichnerAuswahl";
 import { supabase } from "@/integrations/supabase/client";
 import { generateMahnungPdf, mahnungAbsaetze, POSTEN_PRAEFIX, type MahnungPdfData } from "@/utils/mahnungPdfGenerator";
@@ -24,9 +25,11 @@ import { berechneAlleVerzugszinsen, getVerzugszinssatz, verzugspostenAusRuecksta
 import { useBasiszinsPerioden } from "@/hooks/useBasiszinsPerioden";
 import { schriftstueckPfad } from "@/utils/storagePfad";
 import { edgeFehlertext } from "@/utils/edgeFehler";
-import { fristloseKuendigungFelder, raeumungsfristInTagen } from "@/utils/contractUtils";
+import { fristloseKuendigungFelder } from "@/utils/contractUtils";
 import { leseKautionsbetrag } from "@/utils/vertragKaution";
-import { kuendigungsrueckstandErreicht, monatText, rueckstandInMonatsmieten, type OffenerPosten } from "@/utils/rueckstandSeit";
+import { kuendigungsSperrgrund, monatText, pruefeKuendigungsrueckstand, rueckstandInMonatsmieten, type OffenerPosten } from "@/utils/rueckstandSeit";
+import type { KontoForderung, KontoZahlung, SollVertrag } from "@/utils/rueckstandsberechnung";
+import { mahnfolgeAusgeglichen } from "@/utils/mahnfolge";
 import { leseAnzahlSchreiben, leseMahnungBetraege, mahnkostenGesamtText, mahnungBetragsMeldung } from "@/utils/mahnungEingaben";
 import { empfaengerDerAuswahl, mailadressenDerMieter, vorausgewaehlteEmpfaenger } from "@/utils/kuendigungsbestaetigung";
 import {
@@ -36,10 +39,12 @@ import {
   deutschAusIso,
   fristVorgaben,
   istAblehnung,
+  mailversandErlaubt,
   MAX_EMPFAENGER,
   POST_ZUGANG_TAGE,
   postversandFehler,
   sendungsnummerFehler,
+  STUFE3_SCHRIFTFORM_HINWEIS,
   tageZwischen,
   versandStandAusVormerkung,
   vorgabeVersandart,
@@ -56,6 +61,67 @@ const ANZAHL_MELDUNG = 'Die Anzahl der Schreiben muss eine ganze Zahl ab 0 sein.
 
 // mahnung_versand (Migration 20261028143000) steht erst nach dem Neuerzeugen in types.ts — bis dahin ohne Tabellentyp
 const mahnungVersandTabelle = () => (supabase as unknown as SupabaseClient).from('mahnung_versand');
+
+/** Mietkonto, wie send-mahnung es für die Stufe-3-Prüfung liest (kuendigungsrueckstand), dazu der Stand der Mahnfolge */
+interface MahnungKonto {
+  vertrag: SollVertrag & { mahnstufe?: number | null; letzte_mahnung_am?: string | null };
+  forderungen: KontoForderung[];
+  zahlungen: KontoZahlung[];
+  /** Berliner Kalendertag der letzten gebuchten Mahnung (letzte_mahnung_am bzw. jüngster Versand), sonst null */
+  letzteMahnungAm: string | null;
+}
+
+/** Alle Zeilen in Seiten zu 1000 — PostgREST liefert still höchstens 1000 (CLAUDE.md Regel 7) */
+async function alleSeiten<T>(seite: (von: number, bis: number) => PromiseLike<{ data: T[] | null; error: unknown }>): Promise<T[]> {
+  const zeilen: T[] = [];
+  for (let von = 0; ; von += 1000) {
+    const { data, error } = await seite(von, von + 999);
+    if (error) throw error;
+    zeilen.push(...(data ?? []));
+    if (!data || data.length < 1000) return zeilen;
+  }
+}
+
+/**
+ * Lädt alle Forderungen und Zahlungen des Vertrags (30.11.2026). Der Dialog prüft Stufe 3 und bildet die offenen Posten
+ * damit genau wie send-mahnung (pruefeKuendigungsrueckstand) — bis dahin bekam er nur die nach § 366 Abs. 2 BGB
+ * jüngsten Forderungen als offene Posten und konnte bezahlte Monate nicht erkennen (Abnahmeprüfung 30.11.2026, 1.3).
+ */
+async function ladeMahnungKonto(vertragsId: string): Promise<MahnungKonto> {
+  const { data: vertrag, error } = await supabase
+    .from('mietvertrag')
+    .select('status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, mahnstufe, letzte_mahnung_am')
+    .eq('id', vertragsId)
+    .single();
+  if (error) throw error;
+  const [forderungen, zahlungen, versand] = await Promise.all([
+    alleSeiten<KontoForderung>((von, bis) => supabase
+      .from('mietforderungen')
+      .select('sollmonat, sollbetrag, faelligkeitsdatum, typ, ruecklastschrift_am')
+      .eq('mietvertrag_id', vertragsId)
+      .order('sollmonat', { ascending: true })
+      .order('id', { ascending: true })
+      .range(von, bis)),
+    alleSeiten<KontoZahlung>((von, bis) => supabase
+      .from('zahlungen')
+      .select('betrag, buchungsdatum, kategorie, zugeordneter_monat')
+      .eq('mietvertrag_id', vertragsId)
+      .order('id', { ascending: true })
+      .range(von, bis)),
+    mahnungVersandTabelle()
+      .select('versendet_am')
+      .eq('mietvertrag_id', vertragsId)
+      .eq('status', 'versendet')
+      .order('versendet_am', { ascending: false })
+      .limit(1),
+  ]);
+  if (versand.error) throw versand.error;
+  const tage = [
+    vertrag.letzte_mahnung_am ? berlinerKalendertag(new Date(vertrag.letzte_mahnung_am)) : null,
+    ((versand.data ?? [])[0] as { versendet_am?: string | null } | undefined)?.versendet_am?.slice(0, 10) ?? null,
+  ].filter((t): t is string => !!t).sort();
+  return { vertrag, forderungen, zahlungen, letzteMahnungAm: tage[tage.length - 1] ?? null };
+}
 
 interface MahnungErstellungModalProps {
   isOpen: boolean;
@@ -85,8 +151,8 @@ interface MahnungErstellungModalProps {
     }>;
   } | null;
   rueckstand?: number;
-  /** Die offenen Posten hinter dem Rückstand (offenePosten), ältester zuerst */
-  offenePosten?: OffenerPosten[];
+  // Die offenen Posten kamen bis zum 30.11.2026 als Prop (§ 366 Abs. 2 BGB: die jüngsten). Seither lädt der Dialog das
+  // Mietkonto selbst und bildet sie nach der Monatszuordnung wie send-mahnung (ladeMahnungKonto).
 }
 
 const KEINE_POSTEN: OffenerPosten[] = [];
@@ -96,7 +162,6 @@ export function MahnungErstellungModal({
   onClose,
   contractData,
   rueckstand = 0,
-  offenePosten = KEINE_POSTEN,
 }: MahnungErstellungModalProps) {
   const { toast } = useToast();
   const { perioden, fromDB } = useBasiszinsPerioden();
@@ -147,7 +212,13 @@ export function MahnungErstellungModal({
   const [vormerkungLaedt, setVormerkungLaedt] = useState(false);
 
   // Mahnung data
-  const mahnstufe = (contractData?.mahnstufe || 0) + 1;
+  // „Neue Mahnfolge beginnen“ setzt die Stufe am Vertrag auf 0 (30.11.2026); bis die Vertragsansicht neu geladen hat,
+  // gilt hier schon die neue Folge
+  const [stufeZurueckgesetzt, setStufeZurueckgesetzt] = useState(false);
+  const [folgeFortsetzen, setFolgeFortsetzen] = useState(false);
+  const [setztZurueck, setSetztZurueck] = useState(false);
+  const gespeicherteStufe = stufeZurueckgesetzt ? 0 : (contractData?.mahnstufe || 0);
+  const mahnstufe = gespeicherteStufe + 1;
   const adressen = useMemo(() => mailadressenDerMieter(contractData?.mieter ?? []), [contractData?.mieter]);
   const versandEmpfaenger = useMemo(() => empfaengerDerAuswahl(ausgewaehlt, adressen), [ausgewaehlt, adressen]);
   // Leer = alle Mieter neutral beim Namen; „Herr“ als Vorgabe sprach jede Mieterin falsch an
@@ -200,8 +271,10 @@ export function MahnungErstellungModal({
       setGesamtRueckstand(rueckstand.toFixed(2));
       setEmailCc('');
 
-      // Ohne Mailadresse bleibt nur die Post; die Fristvorgaben enthalten dann die Postlaufzeit
-      const vorgabe = vorgabeVersandart(mailadressenDerMieter(contractData.mieter ?? []));
+      setStufeZurueckgesetzt(false);
+      setFolgeFortsetzen(false);
+      // Ohne Mailadresse und für Stufe 3 (Schriftform) bleibt nur die Post; die Fristvorgaben enthalten dann die Postlaufzeit
+      const vorgabe = vorgabeVersandart(mailadressenDerMieter(contractData.mieter ?? []), (contractData.mahnstufe || 0) + 1);
       setVersandart(vorgabe);
       setAusgewaehlt(vorausgewaehlteEmpfaenger(contractData.mieter ?? []));
       setAufgabeAm(berlinerKalendertag());
@@ -247,24 +320,59 @@ export function MahnungErstellungModal({
   );
   const betragsMeldung = mahnungBetragsMeldung(betraege.ungueltig);
 
-  // Monatsmieten im Rückstand nur aus dem Mietanteil (ohne BKA-Nachzahlung und Gebühren) wie die Rückstandsliste,
-  // höchstens der eingetragene Rückstand; abgerundet auf eine Stelle (rueckstandInMonatsmieten). Bis zum 29.10.2026
-  // ein freies Feld, beim Öffnen aus dem Gesamtrückstand gesetzt: 500 € Miete + 600 € BKA standen als
-  // „2,2 Monatsmieten“ im Kündigungsschreiben (Prüfung 29.10.2026)
+  // Mietkonto des Vertrags, wie send-mahnung es liest: offene Posten, Stufe-3-Prüfung und Mahnfolge (30.11.2026)
+  const vertragsId = contractData?.mietvertrag_id;
+  const { data: konto, isLoading: kontoLaedt, isError: kontoFehler } = useQuery({
+    queryKey: ['mahnung-konto', vertragsId],
+    enabled: isOpen && !!vertragsId,
+    staleTime: 0,
+    // Jedes Öffnen lädt frisch (kein alter Stand aus dem Zwischenspeicher), und ein Fensterwechsel lässt die
+    // Vorschau nicht neu entstehen
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    queryFn: () => ladeMahnungKonto(vertragsId as string),
+  });
+  const kontoBereit = !!konto && !kontoFehler;
+
+  // Offene Posten und Stufe-3-Prüfung (Abnahmeprüfung 30.11.2026, 1.3): pruefeKuendigungsrueckstand mit denselben Daten
+  // wie send-mahnung, höchstens der eingetragene Rückstand. Die Posten folgen der Monatszuordnung (ein bezahlter Monat
+  // steht nie als offen im Schreiben), die Kündigung braucht Variante a oder b des § 543 Abs. 2 Satz 1 Nr. 3 BGB.
+  // Monatsmieten im Rückstand nur aus der offenen Miete (ohne BKA-Nachzahlung, Gebühren und sonstige Forderungen),
+  // abgerundet auf eine Stelle (rueckstandInMonatsmieten). Bis zum 29.10.2026 standen 500 € Miete + 600 € BKA als
+  // „2,2 Monatsmieten“ im Kündigungsschreiben, bis zum 30.11.2026 genügte „mehr als eine Monatsmiete“.
   const monatsmieteDesVertrags = (contractData?.current_kaltmiete || 0) + (contractData?.current_betriebskosten || 0);
   const zinsAufschlag = verzugszinsAufschlag(contractData?.einheitentyp);
-  const mietanteil = Math.min(
-    betraege.werte.rueckstand,
-    offenePosten.filter((p) => p.art === 'Miete').reduce((s, p) => s + p.betrag, 0)
+  const rueckstandEingetragen = betraege.ungueltig.includes('rueckstand') ? null : betraege.werte.rueckstand;
+  const pruefung = useMemo(
+    () => (kontoBereit && konto
+      ? pruefeKuendigungsrueckstand(konto.vertrag, konto.forderungen, konto.zahlungen, new Date(), rueckstandEingetragen)
+      : null),
+    [kontoBereit, konto, rueckstandEingetragen]
   );
+  const mietanteil = pruefung?.mietrueckstand ?? 0;
   const anzahlMonatsmieten = String(rueckstandInMonatsmieten(mietanteil, monatsmieteDesVertrags) ?? 0);
-  // Fristlos nach § 543 Abs. 2 Nr. 3, § 569 Abs. 3 Nr. 1 BGB erst, wenn der Mietrückstand eine Monatsmiete
-  // übersteigt (zwei Termine mit mehr als einer Monatsmiete oder zwei Monatsmieten über mehr als zwei Termine).
-  // Bis zum 29.10.2026 kündigte Stufe 3 auch bei 0,3 Monatsmieten (Prüfung 29.10.2026).
-  // Dieselbe Regel prüft send-mahnung seit dem 30.10.2026 mit den Daten der Datenbank nach
-  const fristlosGesperrt = mahnstufe >= 3 && !kuendigungsrueckstandErreicht(mietanteil, monatsmieteDesVertrags);
-  // Die offenen Posten passen nur zum ungeänderten Rückstand; wer ihn von Hand ändert, bekommt keine Aufzählung
-  const postenImSchreiben = Math.abs(betraege.werte.rueckstand - rueckstand) < 0.005 ? offenePosten : KEINE_POSTEN;
+  const sperrgrund = mahnstufe < 3
+    ? null
+    : !pruefung
+      ? (kontoFehler ? 'Das Mietkonto konnte nicht geladen werden; die fristlose Kündigung lässt sich nicht prüfen.' : null)
+      : kuendigungsSperrgrund(pruefung);
+  // Gesperrt auch, solange das Mietkonto lädt
+  const fristlosGesperrt = mahnstufe >= 3 && (!pruefung || !pruefung.erreicht);
+  // Die Posten summieren sich zum eingetragenen Rückstand, solange er nicht über dem des Mietkontos liegt
+  const postenImSchreiben = pruefung && rueckstandEingetragen !== null && Math.abs(rueckstandEingetragen - pruefung.rueckstand) < 0.005
+    ? pruefung.posten
+    : KEINE_POSTEN;
+
+  // Mahnfolge ausgeglichen (Abnahmeprüfung 30.11.2026, 1.7): Bei Stufe > 0 bietet der Dialog an, eine neue Folge zu
+  // beginnen; fortgesetzt wird nur auf ausdrückliche Wahl. Sonst stünden „Trotz meiner Mahnung …“ und die Mahnkosten
+  // der früheren Schreiben in einem Brief zu einem neuen Rückstand.
+  const folge = useMemo(
+    () => (kontoBereit && konto && gespeicherteStufe > 0
+      ? mahnfolgeAusgeglichen({ vertrag: konto.vertrag, forderungen: konto.forderungen, zahlungen: konto.zahlungen, letzteMahnungAm: konto.letzteMahnungAm })
+      : null),
+    [kontoBereit, konto, gespeicherteStufe]
+  );
+  const folgeEntscheidungOffen = !!folge?.ausgeglichen && !folgeFortsetzen;
   const postenZeilen = useMemo(() => postenImSchreiben.map((p) => ({
     monat: p.monat ? `${monatText(p.monat)}${p.art === 'Miete' ? '' : ` – ${p.art}`}` : 'Sonstige Forderungen',
     betrag: p.betrag,
@@ -283,10 +391,13 @@ export function MahnungErstellungModal({
       offeneForderungen: postenZeilen,
       gesamtRueckstand: betraege.werte.rueckstand,
       anzahlMonatsmieten: parseFloat(anzahlMonatsmieten) || 0,
+      mietrueckstand: pruefung ? mietanteil : undefined,
+      kuendigungsgrund: pruefung?.variante ?? undefined,
+      kuendigungsgrundAm: pruefung?.entstandenAm ? deutschAusIso(pruefung.entstandenAm) : undefined,
     })
       .map((absatz) => (absatz.startsWith(POSTEN_PRAEFIX) ? `  ${absatz.slice(POSTEN_PRAEFIX.length)}` : absatz))
       .join('\n');
-  }, [contractData, mahnstufe, betraege, anzahlMonatsmieten, postenZeilen]);
+  }, [contractData, mahnstufe, betraege, anzahlMonatsmieten, postenZeilen, pruefung, mietanteil]);
 
   // Build PDF data from state
   const buildPdfData = useCallback((): MahnungPdfData | null => {
@@ -326,6 +437,9 @@ export function MahnungErstellungModal({
       offeneForderungen: postenZeilen,
       gesamtRueckstand: betraege.werte.rueckstand,
       anzahlMonatsmieten: parseFloat(anzahlMonatsmieten) || 0,
+      mietrueckstand: pruefung ? mietanteil : undefined,
+      kuendigungsgrund: pruefung?.variante ?? undefined,
+      kuendigungsgrundAm: pruefung?.entstandenAm ? deutschAusIso(pruefung.entstandenAm) : undefined,
       verzugszinsenDetails,
       verzugszinsenGesamt: betraege.werte.verzugszinsen,
       mahnkostenProSchreiben: betraege.werte.mahnkostenProSchreiben,
@@ -341,7 +455,7 @@ export function MahnungErstellungModal({
       unterzeichner,
     };
   }, [contractData, unterzeichner, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung,
-      betraege, anzahlMonatsmieten, verzugszinsenDetails, postenZeilen,
+      betraege, anzahlMonatsmieten, verzugszinsenDetails, postenZeilen, pruefung, mietanteil,
       anzahlMahnschreiben, mahnkostenGesamt,
       zahlungsfristTage, raeumungsfristTage, uebergabeDatum, mahnstufe, useFreitext, freitext]);
 
@@ -412,7 +526,6 @@ export function MahnungErstellungModal({
   // Gespeichert, aber noch nicht versandt (28.10.2026): send-mahnung merkt jedes Schreiben beim
   // Speichern vor. Passt eine Vormerkung zur nächsten Stufe und ist sie nicht veraltet, bietet der
   // Dialog an, sie jetzt zu versenden — ein gedrucktes, aber nicht gebuchtes Schreiben ging sonst verloren.
-  const vertragsId = contractData?.mietvertrag_id;
   const { data: angebot = null, isError: angebotFehler } = useQuery({
     queryKey: ['mahnung-vormerkungen', vertragsId, mahnstufe, rueckstand],
     enabled: isOpen && !!vertragsId,
@@ -464,6 +577,51 @@ export function MahnungErstellungModal({
   // Mailversand ohne Beleg: Freigeben oder Nachbuchen nur nach ausdrücklicher Bestätigung (Review 28.10.2026)
   const [showConfirmFreigabe, setShowConfirmFreigabe] = useState(false);
   const [showConfirmVersendet, setShowConfirmVersendet] = useState(false);
+
+  // Rückfrage vor dem Schließen (Abnahmeprüfung 30.11.2026): Escape oder ein Klick daneben verwarf bis dahin alle
+  // Eingaben ohne Nachfrage. Während Speichern, Versand oder Klären schließt der Dialog nicht.
+  const { versucheSchliessen, eingabeErfassen, markiereGeaendert, zuruecksetzen, rueckfrageDialog } = useSchliessenMitRueckfrage({
+    offen: isOpen,
+    onClose,
+    sperre: isSubmitting || isSendingEmail || klaertGerade || setztZurueck,
+  });
+
+  // „Neue Mahnfolge beginnen“ (Abnahmeprüfung 30.11.2026, 1.7): Stufe von Hand auf 0, wie in der Vertragsansicht
+  // (useMietvertragMutations) — senken ist immer erlaubt, steigen nur durch Versand. Nur, wenn die Stufe noch die
+  // geladene ist; ein unklarer Versand muss vorher geklärt sein.
+  const neueMahnfolgeBeginnen = async () => {
+    if (!contractData || unklar) return;
+    setSetztZurueck(true);
+    try {
+      const { data: gesetzt, error } = await supabase
+        .from('mietvertrag')
+        .update({ mahnstufe: 0 })
+        .eq('id', contractData.mietvertrag_id)
+        .eq('mahnstufe', gespeicherteStufe)
+        .select('id');
+      if (error) throw error;
+      if (!gesetzt || gesetzt.length === 0) {
+        toast({ title: "Nicht zurückgesetzt", description: "Die Mahnstufe hat sich inzwischen geändert. Bitte den Dialog neu öffnen.", variant: "destructive" });
+        return;
+      }
+      setStufeZurueckgesetzt(true);
+      setFolgeFortsetzen(false);
+      setAngebotVerworfen(false);
+      // Erste Mahnung der neuen Folge: ein Schreiben, Mail wieder möglich
+      const vorgabe = vorgabeVersandart(adressen, 1);
+      setVersandart(vorgabe);
+      setAnzahlMahnschreiben('1');
+      setZahlungsfristTage(fristVorgaben(vorgabe).zahlungsfristTage);
+      setRaeumungsfristTage(fristVorgaben(vorgabe).raeumungsfristTage);
+      queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', contractData.mietvertrag_id] });
+      queryClient.invalidateQueries({ queryKey: ['rueckstaende'] });
+      toast({ title: "Neue Mahnfolge", description: `Die Mahnstufe steht auf 0 (vorher ${gespeicherteStufe}). Das nächste Schreiben ist eine erste Mahnung.` });
+    } catch (err) {
+      toast({ title: "Fehler", description: err instanceof Error ? err.message : 'Die Mahnstufe konnte nicht zurückgesetzt werden.', variant: "destructive" });
+    } finally {
+      setSetztZurueck(false);
+    }
+  };
 
   const versandKlaeren = async (bestaetigung: 'nicht_versendet' | 'versendet' | null) => {
     if (!contractData || !unklar) return;
@@ -535,6 +693,8 @@ export function MahnungErstellungModal({
       setGespeichert(versandStandAusVormerkung(angebot));
       setSchreibtag(berlinerKalendertag(new Date(angebot.erstellt_am)));
       setAufgabeAm(berlinerKalendertag());
+      // Stufe 3 nur schriftlich (30.11.2026)
+      if (!mailversandErlaubt(mahnstufe)) setVersandart('post');
       setStep('versand');
     } catch (err) {
       toast({
@@ -654,11 +814,16 @@ export function MahnungErstellungModal({
 
       setGespeichert({ pfad: filePath, daten, fristIso, kuendigung });
       setSchreibtag(berlinerKalendertag());
+      // Das Schreiben ist abgelegt und vorgemerkt; beim Schließen geht nichts mehr verloren
+      zuruecksetzen();
+      if (!mailversandErlaubt(mahnstufe)) setVersandart('post');
       queryClient.invalidateQueries({ queryKey: ['mahnung-vormerkungen', contractData.mietvertrag_id] });
 
       toast({
         title: "Mahnung gespeichert",
-        description: "Das Schreiben liegt unter Dokumente und kann jetzt per E-Mail oder per Post versendet werden.",
+        description: mailversandErlaubt(mahnstufe)
+          ? "Das Schreiben liegt unter Dokumente und kann jetzt per E-Mail oder per Post versendet werden."
+          : `Das Schreiben liegt unter Dokumente. ${STUFE3_SCHRIFTFORM_HINWEIS}`,
       });
 
       setAufgabeAm(berlinerKalendertag());
@@ -689,13 +854,18 @@ export function MahnungErstellungModal({
     // Formular — sonst nannte die Mail andere Werte als das angehängte PDF (28.10.2026)
     const stand = gespeichert;
     if (!contractData || versandEmpfaenger.length === 0 || !stand) return;
+    // Stufe 3 kündigt fristlos und braucht die Schriftform (30.11.2026); send-mahnung lehnt die Mail ebenso ab
+    if (!mailversandErlaubt(mahnstufe)) {
+      toast({ title: "Nur per Post oder Bote", description: STUFE3_SCHRIFTFORM_HINWEIS, variant: "destructive" });
+      return;
+    }
     // Frist und Räumungsende stammen vom Tag des Speicherns. Sind sie inzwischen vorbei, passt das
     // Schreiben nicht mehr — neu speichern statt eine abgelaufene Frist zu versenden
     const heuteIso = berlinerKalendertag();
-    if (stand.fristIso < heuteIso || (stand.kuendigung && stand.kuendigung.ende_datum < heuteIso)) {
+    if (stand.fristIso < heuteIso) {
       toast({
         title: "Schreiben veraltet",
-        description: "Zahlungsfrist oder Räumungsende im gespeicherten Schreiben liegen schon in der Vergangenheit. Bitte zurückgehen, das Schreiben neu speichern und dann senden.",
+        description: "Die Zahlungsfrist im gespeicherten Schreiben liegt schon in der Vergangenheit. Bitte zurückgehen, das Schreiben neu speichern und dann senden.",
         variant: "destructive",
       });
       return;
@@ -706,11 +876,6 @@ export function MahnungErstellungModal({
       const recipientName = contractData.mieter?.map(m => `${m.vorname} ${m.nachname}`).join(' & ') || 'Mieter';
       // Komma, Semikolon oder Leerzeichen trennen; send-mahnung prüft jede Adresse (27.10.2026)
       const ccEmails = emailCc ? emailCc.split(/[,;\s]+/).map(e => e.trim()).filter(Boolean) : [];
-      // Stufe 3: Status und Vertragsende gehen mit, send-mahnung setzt sie im selben Update wie die
-      // Stufe (28.10.2026). Bis dahin setzte sie nur der Browser nach der Antwort — ging die verloren,
-      // blieb der Vertrag aktiv, und ein neuer Versuch bekam 409. Beide Felder auf das Räumungsende
-      // des gespeicherten Schreibens.
-      const kuendigung = stand.kuendigung ?? undefined;
 
       const { data: versand, error } = await supabase.functions.invoke('send-mahnung', {
         body: {
@@ -733,7 +898,6 @@ export function MahnungErstellungModal({
           immobilieAdresse: contractData.immobilie_adresse || 'N/A',
           pdfPath: stand.pfad,
           mietvertragId: contractData.mietvertrag_id,
-          kuendigung,
         }
       });
 
@@ -744,38 +908,11 @@ export function MahnungErstellungModal({
       const probleme: string[] = [];
       if (versand?.warnung) probleme.push(versand.warnung);
 
-      // Ab Stufe 3 enthaelt das Schreiben eine fristlose Kuendigung nach
-      // §§ 543 Abs. 2 Nr. 3, 569 Abs. 3 Nr. 1 BGB. Bis zum 06.09.2026 blieb der
-      // Vertrag danach 'aktiv': Die Sollstellung lief weiter, das Dashboard
-      // zaehlte die Einheit als vermietet, und keine Auswertung kannte den
-      // Vorgang. Wer kuendigt, muss den Vertrag auch beenden.
-      if (kuendigung && versand?.kuendigungGesetzt === true) {
-        queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', contractData.mietvertrag_id] });
-        queryClient.invalidateQueries({ queryKey: ['rueckstaende'] });
-      } else if (kuendigung) {
-        // Nur wenn die Function den Status nicht bestätigt (ältere Fassung, Stufe nicht gespeichert):
-        // wie bisher im Browser nachziehen — dieselben Werte, also unschädlich doppelt
-        // Nur einen laufenden Vertrag — ein beendeter bleibt beendet (Review 28.10.2026)
-        const { data: gesetzt, error: statusError } = await supabase
-          .from('mietvertrag')
-          .update({
-            ...kuendigung,
-            aktualisiert_am: new Date().toISOString(),
-          })
-          .eq('id', contractData.mietvertrag_id)
-          .in('status', ['aktiv', 'gekuendigt'])
-          .select('id');
-
-        if (statusError) {
-          probleme.push(`Vertragsstatus nicht gesetzt: Das Kuendigungsschreiben ist raus, der Vertrag steht aber weiter auf aktiv (${statusError.message}). Bitte den Status von Hand auf "gekuendigt" setzen.`);
-        } else if (!gesetzt || gesetzt.length === 0) {
-          probleme.push('Vertragsstatus nicht gesetzt: Der Vertrag ist weder aktiv noch gekündigt. Bitte Status und Vertragsende am Vertrag prüfen.');
-        } else {
-          queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', contractData.mietvertrag_id] });
-          queryClient.invalidateQueries({ queryKey: ['rueckstaende'] });
-        }
-      }
-
+      // Die fristlose Kündigung (Stufe 3) geht seit dem 30.11.2026 nicht mehr per Mail (Schriftform, § 568 Abs. 1
+      // BGB): Den Vertragsstatus setzt send-mahnung bei der Postbuchung. Der Ersatzweg im Browser, der nach einer
+      // Mail der Stufe 3 den Status selbst setzte („Vertragsstatus nicht gesetzt“), ist damit entfallen.
+      queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', contractData.mietvertrag_id] });
+      queryClient.invalidateQueries({ queryKey: ['rueckstaende'] });
       queryClient.invalidateQueries({ queryKey: ['mahnung-vormerkungen', contractData.mietvertrag_id] });
       queryClient.invalidateQueries({ queryKey: ['mahnung-versand', contractData.mietvertrag_id] });
 
@@ -792,9 +929,7 @@ export function MahnungErstellungModal({
           // Wiederholung (Doppelklick, zweiter Tab): send-mahnung versendet nicht doppelt (28.10.2026)
           description: versand?.bereitsVersendet
             ? 'Dieses Schreiben war bereits versendet; es ging keine zweite Mail raus.'
-            : mahnstufe >= 3
-              ? `Mahnung Stufe ${mahnstufe} mit fristloser Kündigung wurde an ${anAdressen} versendet. Der Vertrag steht jetzt auf "gekündigt".`
-              : `Mahnung Stufe ${mahnstufe} wurde an ${anAdressen} versendet.`,
+            : `Mahnung Stufe ${mahnstufe} wurde an ${anAdressen} versendet.`,
         });
       }
       onClose();
@@ -849,7 +984,7 @@ export function MahnungErstellungModal({
           description: buchung?.bereitsVersendet
             ? `Dieser Postversand war bereits gebucht (Zugang voraussichtlich ${zugang}).`
             : stand.kuendigung
-            ? `Mahnung Stufe ${mahnstufe} mit fristloser Kündigung ist als per Post versandt gebucht (Zugang voraussichtlich ${zugang}). Der Vertrag steht jetzt auf "gekündigt".`
+            ? `Mahnung Stufe ${mahnstufe} mit fristloser Kündigung ist als per Post versandt gebucht (Zugang voraussichtlich ${zugang}). Der Vertrag steht jetzt auf „gekündigt“, Räumungsfrist bis ${deutschAusIso(stand.kuendigung.ende_datum)}. Das Vertragsende bitte erst mit der Rückgabe der Wohnung eintragen; bis dahin läuft die Miete als Nutzungsentschädigung weiter (§ 546a BGB).`
             : `Mahnung Stufe ${mahnstufe} ist als per Post versandt gebucht (Zugang voraussichtlich ${zugang}).`,
         });
       }
@@ -917,7 +1052,8 @@ export function MahnungErstellungModal({
     : gesamtkosten;
   // Solange ein Versand unklar ist, lehnt send-mahnung neue Vormerkungen ab — erst klären (Review 28.10.2026)
   // Auch gesperrt, solange nicht geprüft ist, ob ein Versand unklar ist (lädt oder Fehler)
-  const speichernGesperrt = isSubmitting || fristlosGesperrt || parsedRueckstand <= 0 || betraege.ungueltig.length > 0 || anzahlUngueltig || !vorschauAktuell || unklar !== null || !unklarGeprueft;
+  // Ohne geladenes Mietkonto keine offenen Posten und keine Stufe-3-Prüfung; bei ausgeglichener Mahnfolge erst wählen (30.11.2026)
+  const speichernGesperrt = isSubmitting || fristlosGesperrt || parsedRueckstand <= 0 || betraege.ungueltig.length > 0 || anzahlUngueltig || !vorschauAktuell || unklar !== null || !unklarGeprueft || !kontoBereit || folgeEntscheidungOffen || setztZurueck;
 
   const getMahnstufeColor = (stufe: number) => {
     if (stufe === 1) return "bg-yellow-100 text-yellow-800 border-yellow-300";
@@ -926,8 +1062,8 @@ export function MahnungErstellungModal({
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="max-w-[95vw] w-[1400px] max-h-[95vh] h-[90vh] overflow-hidden flex flex-col p-0">
+    <Dialog open={isOpen} onOpenChange={(offen) => !offen && versucheSchliessen()}>
+      <DialogContent className="max-w-[95vw] w-[1400px] max-h-[95vh] h-[90vh] overflow-hidden flex flex-col p-0" {...eingabeErfassen}>
         {step === 'edit' ? (
           <>
             {/* Header */}
@@ -976,9 +1112,9 @@ export function MahnungErstellungModal({
                           Zahlungsfrist {deutschAusIso(angebot.zahlungsfrist.slice(0, 10))}.
                         </p>
                         <div className="flex flex-wrap gap-2">
-                          <Button size="sm" onClick={vormerkungVersenden} disabled={vormerkungLaedt || fristlosGesperrt}>
+                          <Button size="sm" onClick={vormerkungVersenden} disabled={vormerkungLaedt || fristlosGesperrt || folgeEntscheidungOffen}>
                             {vormerkungLaedt ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Send className="h-4 w-4 mr-1.5" />}
-                            Jetzt versenden (E-Mail oder Post)
+                            {mailversandErlaubt(mahnstufe) ? 'Jetzt versenden (E-Mail oder Post)' : 'Jetzt als per Post oder Bote zugestellt buchen'}
                           </Button>
                           <Button size="sm" variant="outline" onClick={() => setAngebotVerworfen(true)} disabled={vormerkungLaedt}>
                             Neues Schreiben erstellen
@@ -1038,6 +1174,40 @@ export function MahnungErstellungModal({
                       Gespeicherte, noch nicht versandte Schreiben konnten nicht geprüft werden.
                     </p>
                   )}
+                  {kontoLaedt && (
+                    <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />Mietkonto wird geladen …
+                    </p>
+                  )}
+                  {kontoFehler && (
+                    <p className="text-xs text-destructive" role="alert">
+                      Das Mietkonto konnte nicht geladen werden. Ohne die offenen Posten lässt sich kein Schreiben speichern;
+                      bitte den Dialog neu öffnen.
+                    </p>
+                  )}
+                  {/* Mahnfolge ausgeglichen: neue Folge beginnen oder ausdrücklich fortsetzen (30.11.2026) */}
+                  {folge?.ausgeglichen && !folgeFortsetzen && (
+                    <Alert>
+                      <RefreshCw className="h-4 w-4" />
+                      <AlertDescription className="text-sm space-y-3">
+                        <p>
+                          <strong>Die letzte Mahnfolge ist ausgeglichen</strong>
+                          {folge.ausgeglichenAm ? ` (Rückstand am ${deutschAusIso(folge.ausgeglichenAm)} vollständig bezahlt)` : ''}.
+                          Der Vertrag steht noch auf Mahnstufe {gespeicherteStufe}. Ein neuer Rückstand beginnt eine neue
+                          Mahnfolge mit einer ersten Mahnung — sonst nennt das Schreiben frühere Mahnungen und deren Kosten.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button size="sm" onClick={neueMahnfolgeBeginnen} disabled={setztZurueck || unklar !== null}>
+                            {setztZurueck ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <RefreshCw className="h-4 w-4 mr-1.5" />}
+                            Neue Mahnfolge beginnen (Stufe auf 0)
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => setFolgeFortsetzen(true)} disabled={setztZurueck}>
+                            Bisherige Folge fortsetzen (Stufe {mahnstufe})
+                          </Button>
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  )}
 
                   {/* Vertragsdaten */}
                   <div>
@@ -1057,6 +1227,7 @@ export function MahnungErstellungModal({
                   {/* Unterzeichner */}
                   <div>
                     <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Unterzeichner</h3>
+                    {/* Die Wahl des Unterzeichners allein löst keine Rückfrage aus (unterzeichner.test.ts verlangt diese Form) */}
                     <UnterzeichnerAuswahl wert={unterzeichnerId} onChange={setUnterzeichnerId} />
                   </div>
 
@@ -1068,7 +1239,7 @@ export function MahnungErstellungModal({
                     <div className="space-y-3">
                       <div>
                         <Label className="text-xs">Anrede</Label>
-                        <Select value={anrede} onValueChange={setAnrede}>
+                        <Select value={anrede} onValueChange={(wert) => { markiereGeaendert(); setAnrede(wert); }}>
                           <SelectTrigger className="mt-1 h-9">
                             <SelectValue />
                           </SelectTrigger>
@@ -1119,11 +1290,18 @@ export function MahnungErstellungModal({
                           className="mt-1 h-9 bg-muted/40"
                         />
                       </div>
-                      {fristlosGesperrt && (
-                        <p className="text-xs text-destructive" role="alert">
-                          Keine fristlose Kündigung möglich: Der Mietrückstand ({mietanteil.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €) übersteigt
-                          eine Monatsmiete ({monatsmieteDesVertrags.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €) nicht
-                          (§ 543 Abs. 2 Nr. 3, § 569 Abs. 3 Nr. 1 BGB). Betriebskostennachzahlungen und Gebühren zählen dafür nicht.
+                      {/* Gleicher Satz wie in send-mahnung (kuendigungsSperrgrund), 30.11.2026 */}
+                      {sperrgrund && (
+                        <p className="text-xs text-destructive" role="alert">{sperrgrund}</p>
+                      )}
+                      {mahnstufe >= 3 && pruefung?.erreicht && (
+                        <p className="text-xs text-muted-foreground">
+                          Offene Miete {mietanteil.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €.
+                          Kündigungsgrund entstanden am {pruefung.entstandenAm ? deutschAusIso(pruefung.entstandenAm) : '—'}:
+                          {pruefung.variante === 'a'
+                            ? ' zwei aufeinanderfolgende Monate mit zusammen mehr als einer Monatsmiete (§ 543 Abs. 2 Satz 1 Nr. 3 Buchst. a BGB)'
+                            : ' mindestens zwei Monatsmieten über mehr als zwei Monate (§ 543 Abs. 2 Satz 1 Nr. 3 Buchst. b BGB)'}
+                          ; seither nicht vollständig ausgeglichen (§ 543 Abs. 2 Satz 2 BGB).
                         </p>
                       )}
                       {betraege.ungueltig.includes('rueckstand') && (
@@ -1293,6 +1471,7 @@ export function MahnungErstellungModal({
                         size="sm"
                         className="h-7 text-xs"
                         onClick={() => {
+                          markiereGeaendert();
                           if (!useFreitext) {
                             if (!freitext) {
                               setFreitext(buildStandardText());
@@ -1349,7 +1528,9 @@ export function MahnungErstellungModal({
                     <Alert variant="destructive">
                       <AlertTriangle className="h-4 w-4" />
                       <AlertDescription className="text-xs">
-                        Diese Mahnung enthält eine fristlose Kündigung. Bei Nichtzahlung können Räumungsklage und weitere rechtliche Schritte eingeleitet werden.
+                        Diese Mahnung enthält eine fristlose Kündigung. {STUFE3_SCHRIFTFORM_HINWEIS} Der Vertrag steht nach der
+                        Buchung auf „gekündigt“; das Vertragsende tragen Sie erst mit der Rückgabe der Wohnung ein, bis dahin läuft
+                        die Miete als Nutzungsentschädigung weiter (§ 546a BGB).
                       </AlertDescription>
                     </Alert>
                   )}
@@ -1458,7 +1639,7 @@ export function MahnungErstellungModal({
                       aria-checked={versandart === 'email'}
                       variant={versandart === 'email' ? 'default' : 'outline'}
                       onClick={() => setVersandart('email')}
-                      disabled={adressen.length === 0 || isSendingEmail}
+                      disabled={adressen.length === 0 || isSendingEmail || !mailversandErlaubt(mahnstufe)}
                     >
                       <Mail className="h-4 w-4 mr-1.5" />E-Mail
                     </Button>
@@ -1471,10 +1652,12 @@ export function MahnungErstellungModal({
                       onClick={() => setVersandart('post')}
                       disabled={isSendingEmail}
                     >
-                      <Mailbox className="h-4 w-4 mr-1.5" />Post
+                      <Mailbox className="h-4 w-4 mr-1.5" />{mailversandErlaubt(mahnstufe) ? 'Post' : 'Post oder Bote'}
                     </Button>
                   </div>
-                  {adressen.length === 0 && (
+                  {!mailversandErlaubt(mahnstufe) ? (
+                    <p className="text-xs text-destructive mt-1" role="note">{STUFE3_SCHRIFTFORM_HINWEIS}</p>
+                  ) : adressen.length === 0 && (
                     <p className="text-xs text-muted-foreground mt-1">
                       Für diesen Vertrag ist keine Mailadresse hinterlegt. Versand per Post – oder zuerst beim
                       Mieter eine Adresse eintragen.
@@ -1514,9 +1697,10 @@ export function MahnungErstellungModal({
                             <label key={adresse} className="flex items-center gap-2 text-sm cursor-pointer">
                               <Checkbox
                                 checked={ausgewaehlt.includes(adresse)}
-                                onCheckedChange={an =>
-                                  setAusgewaehlt(liste => an ? [...liste, adresse] : liste.filter(a => a !== adresse))
-                                }
+                                onCheckedChange={an => {
+                                  markiereGeaendert();
+                                  setAusgewaehlt(liste => an ? [...liste, adresse] : liste.filter(a => a !== adresse));
+                                }}
                               />
                               <span className="truncate">{adresse}</span>
                             </label>
@@ -1550,12 +1734,10 @@ export function MahnungErstellungModal({
                       <p className="font-medium">E-Mail-Vorschau:</p>
                       <p className="text-xs">
                         <span className="font-medium">Betreff:</span>{' '}
-                        {mahnstufe >= 3
-                          ? `${mahnstufe}. und letzte Mahnung — Mietrückstand | ${contractData.immobilie_name}`
-                          : `${mahnstufe}. Mahnung — Mietrückstand | ${contractData.immobilie_name}`}
+                        {`${mahnstufe}. Mahnung — Mietrückstand | ${contractData.immobilie_name}`}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        HTML-Template mit NilImmo-Branding, Forderungsübersicht und PDF-Anhang.
+                        Mail im Layout der NiImmo mit Betragsübersicht, Pflichtangaben der Gesellschaft und dem Schreiben als PDF-Anhang.
                       </p>
                     </div>
 
@@ -1569,11 +1751,13 @@ export function MahnungErstellungModal({
                 ) : (
                   <div className="space-y-4">
                     <p className="text-sm text-muted-foreground">
-                      Schreiben herunterladen, drucken und zur Post geben. Danach hier buchen: Die Mahnstufe
-                      steigt dann auf {mahnstufe}.
+                      {mailversandErlaubt(mahnstufe)
+                        ? 'Schreiben herunterladen, drucken und zur Post geben.'
+                        : 'Schreiben herunterladen, drucken, eigenhändig unterschreiben und per Einwurf-Einschreiben oder Bote zustellen.'}
+                      {' '}Danach hier buchen: Die Mahnstufe steigt dann auf {mahnstufe}.
                     </p>
                     <div>
-                      <Label htmlFor="mahnung-aufgabe">Zur Post gegeben am *</Label>
+                      <Label htmlFor="mahnung-aufgabe">{mailversandErlaubt(mahnstufe) ? 'Zur Post gegeben am *' : 'Zur Post gegeben bzw. dem Boten übergeben am *'}</Label>
                       <Input
                         id="mahnung-aufgabe"
                         type="date"
@@ -1623,8 +1807,9 @@ export function MahnungErstellungModal({
                       <Alert variant="destructive">
                         <AlertTriangle className="h-4 w-4" />
                         <AlertDescription className="text-xs">
-                          Die fristlose Kündigung wird erst mit dem Zugang wirksam, und den Zugang muss der
-                          Vermieter beweisen. Bitte per Einwurf-Einschreiben oder Boten zustellen.
+                          Die fristlose Kündigung wird erst mit dem Zugang des eigenhändig unterschriebenen Schreibens wirksam
+                          (§ 568 Abs. 1 BGB), und den Zugang muss der Vermieter beweisen. Bitte per Einwurf-Einschreiben oder
+                          Boten zustellen. Die Fristen rechnen mit {POST_ZUGANG_TAGE} Tagen bis zum Zugang.
                         </AlertDescription>
                       </Alert>
                     )}
@@ -1663,7 +1848,9 @@ export function MahnungErstellungModal({
             <AlertDialogTitle>Mahnung speichern?</AlertDialogTitle>
             <AlertDialogDescription>
               Mahnung Stufe {mahnstufe} wird gespeichert, als Dokument zum Mietvertrag abgelegt und zum Versand
-              vorgemerkt. Versendet ist sie erst per E-Mail oder mit der Buchung „per Post versandt“. Fortfahren?
+              vorgemerkt. {mailversandErlaubt(mahnstufe)
+                ? 'Versendet ist sie erst per E-Mail oder mit der Buchung „per Post versandt“.'
+                : `Gebucht ist sie erst mit „per Post versandt“. ${STUFE3_SCHRIFTFORM_HINWEIS}`} Fortfahren?
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1678,23 +1865,10 @@ export function MahnungErstellungModal({
       <AlertDialog open={showConfirmSend} onOpenChange={setShowConfirmSend}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>
-              {mahnstufe >= 3 ? 'Fristlose Kündigung versenden?' : 'Mahnung versenden?'}
-            </AlertDialogTitle>
+            <AlertDialogTitle>Mahnung versenden?</AlertDialogTitle>
             <AlertDialogDescription>
-              {mahnstufe >= 3 ? (
-                <>
-                  Dieses Schreiben kündigt das Mietverhältnis <strong>außerordentlich fristlos</strong>
-                  {' '}(§§ 543 Abs. 2 Nr. 3, 569 Abs. 3 Nr. 1 BGB). Mit dem Versand wird der Vertrag
-                  auf „gekündigt" gesetzt und das Vertragsende auf das Ende der Räumungsfrist
-                  ({gespeichert?.kuendigung
-                    ? gespeichert.kuendigung.ende_datum.split('-').reverse().join('.')
-                    : `${raeumungsfristInTagen(parseInt(raeumungsfristTage))} Tage`}) datiert. Der Versand an {versandEmpfaenger.join(', ')} kann nicht
-                  rückgängig gemacht werden.
-                </>
-              ) : (
-                <>Die Mahnung wird an {versandEmpfaenger.join(', ')} versendet. Dies kann nicht rückgängig gemacht werden.</>
-              )}
+              {/* Stufe 3 (fristlose Kündigung, § 543 Abs. 2 Satz 1 Nr. 3 BGB) geht seit dem 30.11.2026 nur per Post oder Bote */}
+              Die Mahnung wird an {versandEmpfaenger.join(', ')} versendet. Dies kann nicht rückgängig gemacht werden.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1756,8 +1930,11 @@ export function MahnungErstellungModal({
               {zugangIso ? `, Zugang voraussichtlich am ${deutschAusIso(zugangIso)}` : ''}. Die Mahnstufe steigt auf {mahnstufe}.
               {gespeichert?.kuendigung && (
                 <>
-                  {' '}Das Schreiben kündigt das Mietverhältnis <strong>außerordentlich fristlos</strong>; der Vertrag
-                  wird auf „gekündigt" gesetzt, Vertragsende {deutschAusIso(gespeichert.kuendigung.ende_datum)}.
+                  {' '}Das Schreiben kündigt das Mietverhältnis <strong>außerordentlich fristlos</strong> (§ 543 Abs. 2
+                  Satz 1 Nr. 3, § 569 Abs. 3 Nr. 1 BGB); bitte nur buchen, wenn es eigenhändig unterschrieben zugestellt
+                  wird. Der Vertrag wird auf „gekündigt“ gesetzt, Räumungsfrist bis {deutschAusIso(gespeichert.kuendigung.ende_datum)}.
+                  Das Vertragsende bleibt offen, bis die Rückgabe eingetragen ist; bis dahin läuft die Miete als
+                  Nutzungsentschädigung weiter (§ 546a BGB).
                 </>
               )}
               {' '}Die Buchung kann nicht rückgängig gemacht werden.
@@ -1771,6 +1948,7 @@ export function MahnungErstellungModal({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {rueckfrageDialog}
     </Dialog>
   );
 }

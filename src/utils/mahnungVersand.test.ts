@@ -15,6 +15,7 @@ import {
   versandStandAusVormerkung,
   versandZeileText,
   vorgabeVersandart,
+  mailversandErlaubt,
   zugangBeiPost,
   type MahnungVormerkung,
 } from './mahnungVersand';
@@ -41,6 +42,11 @@ describe('Zugang und Fristen beim Postversand', () => {
   it('gibt ohne Mailadresse die Post vor und rechnet dann die Postlaufzeit in die Fristen ein', () => {
     expect(vorgabeVersandart([])).toBe('post');
     expect(vorgabeVersandart(['a@b.de'])).toBe('email');
+    // Stufe 3 kündigt fristlos: Schriftform, also nie per Mail (Abnahmeprüfung 30.11.2026, 1.1)
+    expect(vorgabeVersandart(['a@b.de'], 2)).toBe('email');
+    expect(vorgabeVersandart(['a@b.de'], 3)).toBe('post');
+    expect(mailversandErlaubt(2)).toBe(true);
+    expect(mailversandErlaubt(3)).toBe(false);
     expect(fristVorgaben('email')).toEqual({ zahlungsfristTage: '7', raeumungsfristTage: '14' });
     expect(fristVorgaben('post')).toEqual({ zahlungsfristTage: '10', raeumungsfristTage: '17' });
   });
@@ -262,7 +268,7 @@ describe('Review 28.10.2026: Berliner Kalendertag, unklarer Versand, Ablehnung',
     expect(modal.match(/versandKlaeren\('versendet'\)/g)).toHaveLength(1);
     expect(modal).toContain('onClick={() => setShowConfirmVersendet(true)}');
     // Solange unklar: kein neues Schreiben, kein Angebot
-    expect(modal).toContain('anzahlUngueltig || !vorschauAktuell || unklar !== null || !unklarGeprueft;');
+    expect(modal).toContain('anzahlUngueltig || !vorschauAktuell || unklar !== null || !unklarGeprueft ||');
     // Fehler der Abfrage sichtbar, Speichern bis zur erfolgreichen Prüfung gesperrt (Review 28.10.2026)
     expect(modal).toContain('isError: unklarFehler, isSuccess: unklarGeprueft } = useQuery({');
     expect(modal).toMatch(/\{unklarFehler && \(\s*<p className="text-xs text-destructive" role="alert">/);

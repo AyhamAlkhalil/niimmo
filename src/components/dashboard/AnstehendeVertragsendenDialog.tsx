@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { formatEuroKompakt } from "@/utils/betragAnzeige";
 import { mieterNamenText } from "@/utils/offeneMieten";
 import { mietsacheText } from "@/utils/uebergabeAblauf";
-import type { AnstehendesVertragsende } from "@/utils/anstehendeVertragsenden";
+import type { AnstehendesVertragsende, UeberfaelligeRaeumung } from "@/utils/anstehendeVertragsenden";
 
 /** Was die Startseite je Vertrag schon geladen hat */
 export interface VertragsendeBasis {
@@ -27,6 +27,11 @@ interface AnstehendeVertragsendenDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   eintraege: AnstehendesVertragsende<VertragsendeBasis>[];
+  /**
+   * Fristlos gekündigt, Räumungsfrist abgelaufen, Rückgabe nicht erfasst (ueberfaelligeRaeumungen, 30.11.2026): eigener
+   * Hinweis über der Liste. Die Sollstellung läuft bis zur eingetragenen Rückgabe als Nutzungsentschädigung (§ 546a BGB).
+   */
+  raeumungen?: UeberfaelligeRaeumung<VertragsendeBasis>[];
   onNavigateToContract?: (immobilieId: string, einheitId: string, mietvertragId: string) => void;
 }
 
@@ -45,8 +50,10 @@ const datumText = (isoTag: string) => isoTag.split("-").reverse().join(".");
  * anstehendeVertragsenden() — dieselbe Regel wie „Nächstes Vertragsende“. Hier werden nur Objekt, Mietsache und
  * Mieter dazugeladen; ein Ladefehler lässt Datum und Miete stehen und sagt, was fehlt.
  */
-export const AnstehendeVertragsendenDialog = ({ open, onOpenChange, eintraege, onNavigateToContract }: AnstehendeVertragsendenDialogProps) => {
-  const ids = eintraege.map((e) => e.vertrag.id);
+const KEINE_RAEUMUNGEN: UeberfaelligeRaeumung<VertragsendeBasis>[] = [];
+
+export const AnstehendeVertragsendenDialog = ({ open, onOpenChange, eintraege, raeumungen = KEINE_RAEUMUNGEN, onNavigateToContract }: AnstehendeVertragsendenDialogProps) => {
+  const ids = [...raeumungen.map((r) => r.vertrag.id), ...eintraege.map((e) => e.vertrag.id)];
   const { data: angaben, isLoading, isError } = useQuery({
     queryKey: ["anstehende-vertragsenden-angaben", ids],
     enabled: open && ids.length > 0,
@@ -105,6 +112,64 @@ export const AnstehendeVertragsendenDialog = ({ open, onOpenChange, eintraege, o
           <p role="alert" className="text-sm text-destructive">
             Objekte und Mieter konnten nicht geladen werden. Datum und Miete stimmen; bitte die Liste später erneut öffnen.
           </p>
+        )}
+
+        {raeumungen.length > 0 && (
+          <section aria-label="Räumungsfrist abgelaufen" className="rounded-md border border-destructive/30 bg-destructive/5 p-3">
+            <h3 className="text-sm font-medium text-destructive">Räumungsfrist abgelaufen, Rückgabe erfassen</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Fristlos gekündigt; die Miete wird bis zur Rückgabe als Nutzungsentschädigung weiter sollgestellt (§ 546a BGB).
+              Sobald die Wohnung zurückgegeben ist, das Rückgabedatum als Vertragsende eintragen.
+            </p>
+            <ul aria-busy={isLoading} className="mt-2 divide-y divide-border border-y border-border text-base">
+              {raeumungen.map(({ vertrag, raeumungsfrist, tage }) => {
+                const a = angaben?.get(vertrag.id);
+                const immobilieId = vertrag.einheiten?.immobilie_id;
+                const wo = [a?.objekt, a?.mietsache].filter(Boolean).join(" · ");
+                const miete = (vertrag.kaltmiete || 0) + (vertrag.betriebskosten || 0);
+                const oeffnen = onNavigateToContract && immobilieId
+                  ? () => {
+                      onOpenChange(false);
+                      onNavigateToContract(immobilieId, vertrag.einheit_id, vertrag.id);
+                    }
+                  : undefined;
+                return (
+                  <li key={vertrag.id}>
+                    <button
+                      type="button"
+                      disabled={!oeffnen}
+                      onClick={oeffnen}
+                      className={cn(
+                        ZEILE,
+                        "group w-full py-2.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-transparent"
+                      )}
+                    >
+                      <span className="tabular-nums">
+                        <span className="font-medium text-foreground">{datumText(raeumungsfrist)}</span>{" "}
+                        <span className="whitespace-nowrap text-sm text-destructive">
+                          {tage === 1 ? "seit gestern" : `seit ${tage} Tagen`}
+                        </span>
+                      </span>
+                      <span className="text-right text-sm text-destructive sm:text-left">Räumung</span>
+                      <span title={wo || undefined} className="col-span-2 min-w-0 break-words text-sm text-muted-foreground sm:col-span-1 sm:truncate">
+                        {wo || platzhalter}
+                      </span>
+                      <span title={a?.mieter || undefined} className="min-w-0 break-words text-sm text-foreground sm:truncate">
+                        {a ? a.mieter || "Ohne Mieter" : platzhalter}
+                      </span>
+                      <span className="flex items-baseline justify-end gap-1 whitespace-nowrap text-right tabular-nums text-foreground">
+                        {formatEuroKompakt(miete)}
+                        <ChevronRight
+                          aria-hidden="true"
+                          className="hidden h-3.5 w-3.5 self-center text-muted-foreground transition-colors group-hover:text-foreground sm:block"
+                        />
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         )}
 
         {eintraege.length > 0 && (

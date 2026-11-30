@@ -1,4 +1,4 @@
-import { alsIsoTag, getVertragsende } from '@/utils/contractUtils';
+import { alsIsoTag, getVertragsende, raeumungsfristAbgelaufen } from '@/utils/contractUtils';
 
 export interface VertragFuerVertragsende {
   status?: string | null;
@@ -74,4 +74,34 @@ export function anstehendeVertragsenden<T extends VertragFuerVertragsende>(
       }];
     })
     .sort((a, b) => (a.ende < b.ende ? -1 : a.ende > b.ende ? 1 : 0));
+}
+
+/** Ein fristlos gekündigter Vertrag, dessen Räumungsfrist abgelaufen ist, ohne erfasste Rückgabe */
+export interface UeberfaelligeRaeumung<T> {
+  vertrag: T;
+  /** Ende der Räumungsfrist, JJJJ-MM-TT */
+  raeumungsfrist: string;
+  /** Kalendertage seit Ablauf der Räumungsfrist, mindestens 1 */
+  tage: number;
+}
+
+/**
+ * Laufende Verträge mit abgelaufener Räumungsfrist und ohne erfasste Rückgabe (Abnahmeprüfung 30.11.2026, 1.5), die
+ * älteste Frist zuerst. Seit Mahnstufe 3 nur raeumungsfrist_bis setzt und das Vertragsende bis zur Rückgabe leer lässt,
+ * läuft die Sollstellung als Nutzungsentschädigung weiter (§ 546a BGB) — die Liste der Vertragsenden erinnert daran,
+ * die Rückgabe einzutragen. Getrennt von anstehendeVertragsenden(): Ein überfälliger Eintrag ist kein „Nächstes
+ * Vertragsende“. Dieselbe Regel wie der Hinweis in der Vertragsansicht (raeumungsfristAbgelaufen).
+ */
+export function ueberfaelligeRaeumungen<T extends VertragFuerVertragsende & { raeumungsfrist_bis?: string | null }>(
+  vertraege: readonly T[],
+  stichtag: Date
+): UeberfaelligeRaeumung<T>[] {
+  const heute = alsIsoTag(stichtag);
+  return vertraege
+    .filter((vertrag) => raeumungsfristAbgelaufen(vertrag, stichtag))
+    .map((vertrag) => {
+      const raeumungsfrist = (vertrag.raeumungsfrist_bis as string).slice(0, 10);
+      return { vertrag, raeumungsfrist, tage: tagNummer(heute) - tagNummer(raeumungsfrist) };
+    })
+    .sort((a, b) => (a.raeumungsfrist < b.raeumungsfrist ? -1 : a.raeumungsfrist > b.raeumungsfrist ? 1 : 0));
 }

@@ -10,13 +10,30 @@ import { VPI_REIHE_KEY } from "@/hooks/useVpiReihe";
 import { IndexmieteRechner } from "@/components/dashboard/rent-increase/IndexmieteRechner";
 import { Input } from "@/components/ui/input";
 import { alsIsoTag, istLaufenderVertrag } from "@/utils/contractUtils";
-import { anstehendeVertragsenden } from "@/utils/anstehendeVertragsenden";
+import { anstehendeVertragsenden, ueberfaelligeRaeumungen } from "@/utils/anstehendeVertragsenden";
 import { AnstehendeVertragsendenDialog } from "./AnstehendeVertragsendenDialog";
 import { basiszinsPeriodenBeginn, marktdatenKorrektur, vorgeschlagenerVpiMonat } from "@/utils/marktdatenKorrektur";
 import { useMietkonto } from "@/hooks/useRueckstaende";
 import { KennzahlInfo } from "./KennzahlInfo";
 import { OffeneMietenListe } from "./OffeneMietenListe";
 import { anzahlMieter } from "@/utils/offeneMieten";
+
+/**
+ * Zeile der Vertragsabfrage unten. raeumungsfrist_bis (Migration 20261130120000, 30.11.2026) steht erst nach dem
+ * Neuerzeugen in types.ts — bis dahin ist die Zeile hier beschrieben.
+ */
+interface StartseitenVertrag {
+  id: string;
+  kaltmiete: number | null;
+  betriebskosten: number | null;
+  status: string | null;
+  start_datum: string | null;
+  ende_datum: string | null;
+  kuendigungsdatum: string | null;
+  raeumungsfrist_bis: string | null;
+  einheit_id: string;
+  einheiten: { id: string; immobilie_id: string | null } | null;
+}
 
 interface DashboardStatsProps {
   immobilien: any[] | undefined;
@@ -64,6 +81,7 @@ export const DashboardStats = ({ immobilien, onNavigateToContract, onRueckstaend
           start_datum,
           ende_datum,
           kuendigungsdatum,
+          raeumungsfrist_bis,
           einheit_id,
           einheiten(
             id,
@@ -78,7 +96,7 @@ export const DashboardStats = ({ immobilien, onNavigateToContract, onRueckstaend
         // warf Verträge mit späterem ende_datum heraus (28.10.2026).
         .or(`ende_datum.is.null,ende_datum.gte.${heute}`);
       if (error) throw error;
-      return data || [];
+      return (data || []) as unknown as StartseitenVertrag[];
     }
   });
 
@@ -155,6 +173,9 @@ export const DashboardStats = ({ immobilien, onNavigateToContract, onRueckstaend
   const anstehendeEnden = anstehendeVertragsenden(mietvertraege || [], new Date());
   const naechstesDatum = anstehendeEnden[0]?.ende ?? null;
   const naechsterVertrag = anstehendeEnden[0]?.vertrag;
+  // Fristlos gekündigt, Räumungsfrist vorbei, Rückgabe nicht erfasst (30.11.2026, § 546a BGB): eigener Hinweis in der
+  // Liste, nie das „Nächste Vertragsende“
+  const raeumungen = ueberfaelligeRaeumungen(mietvertraege || [], new Date());
 
   const formatDatum = (datum: string | null) => {
     if (!datum) return 'Keine';
@@ -409,16 +430,17 @@ export const DashboardStats = ({ immobilien, onNavigateToContract, onRueckstaend
             >
               {vertraegeDa ? formatDatum(naechstesDatum) : '—'}
             </button>
-            {vertraegeDa && anstehendeEnden.length > 0 && (
+            {vertraegeDa && (anstehendeEnden.length > 0 || raeumungen.length > 0) && (
               <button
                 type="button"
                 aria-haspopup="dialog"
-                aria-label={`Alle ${anstehendeEnden.length} anstehenden Vertragsenden anzeigen`}
+                aria-label={`Alle ${anstehendeEnden.length} anstehenden Vertragsenden anzeigen${raeumungen.length > 0 ? `, ${raeumungen.length} mit abgelaufener Räumungsfrist` : ''}`}
                 onClick={() => setEndenOffen(true)}
                 // -my-0.5: Der Rahmen soll die Zeile nicht höher machen, sonst rutscht das Datum gegen die Nachbarwerte
                 className="-my-0.5 inline-flex items-center gap-0.5 rounded-md border border-border px-1.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:border-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 Alle {anstehendeEnden.length}
+                {raeumungen.length > 0 && <span className="text-destructive">· {raeumungen.length} Räumung</span>}
                 <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
@@ -426,6 +448,7 @@ export const DashboardStats = ({ immobilien, onNavigateToContract, onRueckstaend
               open={endenOffen}
               onOpenChange={setEndenOffen}
               eintraege={anstehendeEnden}
+              raeumungen={raeumungen}
               onNavigateToContract={onNavigateToContract}
             />
           </dd>

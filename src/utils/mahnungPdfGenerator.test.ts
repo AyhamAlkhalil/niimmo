@@ -43,18 +43,19 @@ describe('Kündigungsmahnung setzt den Vertragsstatus', () => {
     expect(felder.kuendigungsdatum).toBe(felder.ende_datum);
   });
 
-  it('meldet es sichtbar, wenn der Statuswechsel scheitert', () => {
-    // Ein stiller Fehler wäre hier besonders gefährlich: Das Schreiben ist
-    // dann raus, der Vertrag läuft im System weiter.
-    expect(modal).toContain('Vertragsstatus nicht gesetzt');
+  it('meldet Warnungen sichtbar statt der Erfolgsmeldung', () => {
     // Nur ein Toast zugleich (TOAST_LIMIT = 1): Die Erfolgsmeldung darf die Warnung nicht
     // verdrängen (27.10.2026) — sie kommt nur, wenn nichts zu melden ist
     expect(modal).toMatch(/if \(probleme\.length > 0\) \{[\s\S]*?\} else \{[\s\S]*?title: "E-Mail versendet"/);
   });
 
-  it('warnt vor dem Versand, dass gekündigt wird', () => {
-    expect(modal).toContain('Fristlose Kündigung versenden?');
-    expect(modal).toContain('543 Abs. 2 Nr. 3');
+  it('warnt vor der Postbuchung, dass gekündigt wird, und verlangt die Schriftform (30.11.2026)', () => {
+    expect(modal).toContain('Fristlose Kündigung als per Post versandt buchen?');
+    expect(modal).toContain('543 Abs. 2');
+    expect(modal).toContain('eigenhändig unterschrieben zugestellt');
+    // Kein Mailversand der Stufe 3 mehr
+    expect(modal).not.toContain('Fristlose Kündigung versenden?');
+    expect(modal).toContain("disabled={adressen.length === 0 || isSendingEmail || !mailversandErlaubt(mahnstufe)}");
   });
 });
 

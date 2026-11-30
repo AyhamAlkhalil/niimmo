@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { anstehendeVertragsenden, restzeitText, vertragsendeArt } from './anstehendeVertragsenden';
+import { readFileSync } from 'node:fs';
+import { anstehendeVertragsenden, restzeitText, ueberfaelligeRaeumungen, vertragsendeArt } from './anstehendeVertragsenden';
 
 const v = (id: string, felder: Record<string, string | null>) => ({
   id,
@@ -90,5 +91,39 @@ describe('restzeitText', () => {
     expect(restzeitText('2026-10-30', '2027-01-29')).toBe('in 2 Monaten');
     expect(restzeitText('2026-10-30', '2028-10-29')).toBe('in 23 Monaten');
     expect(restzeitText('2026-10-30', '2029-12-31')).toBe('in 3 Jahren');
+  });
+});
+
+describe('ueberfaelligeRaeumungen (Abnahmeprüfung 30.11.2026, 1.5)', () => {
+  const heute = new Date(2026, 10, 30, 12);
+  // Nach Mahnstufe 3: gekündigt, Räumungsfrist, Vertragsende bis zur Rückgabe leer (§ 546a BGB)
+  const fristlos = (id: string, raeumungsfrist_bis: string | null, weiteres: Record<string, unknown> = {}) => ({
+    id, status: 'gekuendigt', start_datum: '2025-01-01', ende_datum: null, kuendigungsdatum: null, raeumungsfrist_bis, ...weiteres,
+  });
+
+  it('nennt abgelaufene Räumungsfristen ohne Rückgabe, die älteste zuerst, mit Tagen seit Ablauf', () => {
+    const liste = ueberfaelligeRaeumungen([fristlos('b', '2026-11-20'), fristlos('a', '2026-10-31'), fristlos('c', '2026-11-30')], heute);
+    expect(liste.map((r) => [r.vertrag.id, r.raeumungsfrist, r.tage])).toEqual([['a', '2026-10-31', 30], ['b', '2026-11-20', 10]]);
+  });
+
+  it('ohne Räumungsfrist, mit vergangenem Ende oder beendet nicht', () => {
+    expect(ueberfaelligeRaeumungen([
+      fristlos('x', null),
+      fristlos('y', '2026-11-20', { ende_datum: '2026-11-25' }),
+      fristlos('z', '2026-11-20', { status: 'beendet', ende_datum: '2026-11-25' }),
+    ], heute)).toEqual([]);
+  });
+
+  it('ist kein „Nächstes Vertragsende“: anstehendeVertragsenden bleibt unberührt', () => {
+    expect(anstehendeVertragsenden([fristlos('a', '2026-10-31')], heute)).toEqual([]);
+  });
+
+  it('Startseite übergibt die Räumungen an die Liste, die sie als eigenen Hinweis zeigt', () => {
+    const start = readFileSync('src/components/dashboard/DashboardStats.tsx', 'utf-8');
+    expect(start).toMatch(/kuendigungsdatum,\s*raeumungsfrist_bis,/);
+    expect(start).toContain('const raeumungen = ueberfaelligeRaeumungen(mietvertraege || [], new Date());');
+    expect(start).toContain('raeumungen={raeumungen}');
+    const dialog = readFileSync('src/components/dashboard/AnstehendeVertragsendenDialog.tsx', 'utf-8');
+    expect(dialog).toContain('Räumungsfrist abgelaufen, Rückgabe erfassen');
   });
 });

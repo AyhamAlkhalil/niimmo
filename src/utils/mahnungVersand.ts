@@ -69,8 +69,21 @@ export function tageZwischen(vonIso: string, bisIso: string): number {
 export const isoAusDeutsch = (datum: string): string => datum.split(".").reverse().join("-");
 export const deutschAusIso = (iso: string): string => iso.split("-").reverse().join(".");
 
-/** Ohne Mailadresse bleibt nur die Post. */
-export const vorgabeVersandart = (adressen: string[]): Versandart => (adressen.length > 0 ? "email" : "post");
+/**
+ * Darf eine Mahnung dieser Stufe per E-Mail hinaus? Stufe 3 kündigt fristlos, und die Kündigung von Wohnraum braucht die
+ * Schriftform (§ 568 Abs. 1, § 126 BGB: eigenhändige Unterschrift auf Papier). Ein PDF per Mail erfüllt sie nicht, die
+ * Kündigung wäre nichtig (§ 125 BGB) — bis zum 30.11.2026 setzte der Mailversand den Vertrag trotzdem auf „gekündigt“
+ * (Abnahmeprüfung 30.11.2026, 1.1). send-mahnung lehnt den Mailversand der Stufe 3 ebenso ab.
+ */
+export const mailversandErlaubt = (mahnstufe: number): boolean => mahnstufe < 3;
+
+/** Hinweis an Stufe 3; derselbe Kern steht in der Ablehnung von send-mahnung (sendMahnung.test.ts vergleicht). */
+export const STUFE3_SCHRIFTFORM_HINWEIS =
+  "Die fristlose Kündigung braucht die Schriftform (§ 568 Abs. 1 BGB). Bitte das Schreiben ausdrucken, eigenhändig unterschreiben und per Einwurf-Einschreiben oder Bote zustellen. Per E-Mail wäre sie unwirksam.";
+
+/** Ohne Mailadresse bleibt nur die Post, ebenso für Stufe 3 (mailversandErlaubt). */
+export const vorgabeVersandart = (adressen: string[], mahnstufe = 1): Versandart =>
+  adressen.length > 0 && mailversandErlaubt(mahnstufe) ? "email" : "post";
 
 /**
  * Vorgaben für Zahlungs- und Räumungsfrist. Das Schreiben nennt feste Tage ab dem Tag des Schreibens;

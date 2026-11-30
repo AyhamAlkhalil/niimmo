@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { fristloseKuendigungFelder } from './contractUtils';
+import { FIRMA, pflichtangabenHtml, pflichtangabenText } from '../../supabase/functions/_shared/firma';
+import { STUFE3_SCHRIFTFORM_HINWEIS } from './mahnungVersand';
 
 /**
  * Prüfung 28.10.2026: Stufe 3 setzte den Vertragsstatus nur im Browser nach der Antwort von
@@ -64,17 +66,19 @@ describe('send-mahnung prüft die Felder der fristlosen Kündigung', () => {
     const buchen = quelle.slice(quelle.indexOf('async function bucheStufe('), quelle.indexOf('async function vormerkungBeanspruchen('));
     const update = buchen.indexOf("client.from('mietvertrag').update({\n    mahnstufe: b.neueStufe,");
     expect(update).toBeGreaterThan(0);
-    expect(buchen.indexOf('...(b.kuendigung ? { ...b.kuendigung', update)).toBeGreaterThan(update);
+    expect(buchen.indexOf('...(b.kuendigung ? { ...vertragsfelderDerKuendigung(b.kuendigung)', update)).toBeGreaterThan(update);
     const mail = handler.slice(handler.indexOf('// ── E-Mail: SMTP'));
     expect(mail).toMatch(/await bucheStufe\(supabase, \{[\s\S]{0,250}kuendigung,\s*\}\);/);
     expect(handler).toContain('kuendigungGesetzt: kuendigung !== null && gespeichert');
   });
 
-  it('der Dialog schickt die Felder mit und setzt den Status nur noch ersatzweise selbst', () => {
+  it('der Dialog schickt die Felder beim Vormerken mit und setzt den Status nie selbst (30.11.2026)', () => {
     const modal = readFileSync('src/components/dashboard/MahnungErstellungModal.tsx', 'utf-8');
     expect(modal).toMatch(/const kuendigung = mahnstufe >= 3\s*\? \{ \.\.\.fristloseKuendigungFelder\(/);
-    expect(modal).toMatch(/mietvertragId: contractData\.mietvertrag_id,\s*kuendigung,/);
-    expect(modal).toContain("if (kuendigung && versand?.kuendigungGesetzt === true)");
+    expect(modal).toMatch(/versandart: 'vormerken',[\s\S]{0,250}kuendigung: kuendigung \?\? undefined,/);
+    // Stufe 3 geht nicht mehr per Mail, also gibt es keinen Ersatzweg im Browser mehr
+    expect(modal).not.toContain('versand?.kuendigungGesetzt');
+    expect(modal).not.toMatch(/\.from\('mietvertrag'\)\s*\.update\(\{\s*\.\.\.kuendigung/);
   });
 });
 
@@ -141,21 +145,31 @@ describe('send-mahnung: Stufe 3 beim Vormerken und per Post', () => {
   });
 });
 
-describe('send-mahnung: Stufe 3 nur über einer Monatsmiete Mietrückstand (30.10.2026)', () => {
+describe('send-mahnung: Stufe 3 nur nach § 543 Abs. 2 Satz 1 Nr. 3 BGB (30.10./30.11.2026)', () => {
   it('rechnet mit dem gemeinsamen Rechenkern, nicht mit einer eigenen Kopie', () => {
-    expect(quelle).toContain("import { kuendigungsrueckstandErreicht, mietanteilAmStichtag } from '../_shared/mietkonto.ts';");
-    // Die App nimmt denselben Kern
+    expect(quelle).toContain("import { kuendigungsSperrgrund, pruefeKuendigungsrueckstand, type KuendigungsPruefung } from '../_shared/mietkonto.ts';");
+    // Die App nimmt denselben Kern und dieselbe Prüfung mit denselben Daten (Forderungen und Zahlungen des Vertrags)
     expect(readFileSync('src/utils/rueckstandsberechnung.ts', 'utf-8')).toContain("from '../../supabase/functions/_shared/mietkonto.ts'");
-    expect(readFileSync('src/components/dashboard/MahnungErstellungModal.tsx', 'utf-8'))
-      .toContain('!kuendigungsrueckstandErreicht(mietanteil, monatsmieteDesVertrags)');
+    const modal = readFileSync('src/components/dashboard/MahnungErstellungModal.tsx', 'utf-8');
+    expect(modal).toContain('pruefeKuendigungsrueckstand(konto.vertrag, konto.forderungen, konto.zahlungen, new Date(), rueckstandEingetragen)');
+    expect(modal).toContain(': kuendigungsSperrgrund(pruefung);');
+    expect(modal).toContain("const fristlosGesperrt = mahnstufe >= 3 && (!pruefung || !pruefung.erreicht);");
+    // Der Dialog lädt wie die Function alle Seiten
+    const laden = modal.slice(modal.indexOf('async function ladeMahnungKonto('), modal.indexOf('interface MahnungErstellungModalProps'));
+    expect(laden.match(/\.range\(von, bis\)/g)).toHaveLength(2);
+    expect(laden).toContain(".select('sollmonat, sollbetrag, faelligkeitsdatum, typ, ruecklastschrift_am')");
+    expect(laden).toContain(".select('betrag, buchungsdatum, kategorie, zugeordneter_monat')");
   });
 
-  it('prüft vor Kündigungsfeldern, Vormerken, Post und Mail', () => {
-    const pruefung = handler.indexOf("if (stufe === 3 && versandart !== 'post') {\n      const stand = await kuendigungsrueckstand(");
+  it('prüft vor Kündigungsfeldern und Vormerken', () => {
+    const pruefung = handler.indexOf("if (stufe === 3 && versandart !== 'post') {\n      const imSchreiben");
     expect(pruefung).toBeGreaterThan(handler.indexOf('if (stufe !== bisherigeStufe + 1)'));
     expect(pruefung).toBeLessThan(handler.indexOf('const kuendigungRoh ='));
     expect(pruefung).toBeLessThan(handler.indexOf("if (versandart === 'vormerken') {\n      const betraege"));
-    expect(handler.slice(pruefung, pruefung + 900)).toContain('!kuendigungsrueckstandErreicht(mietanteil, stand.monatsmiete)');
+    const block = handler.slice(pruefung, pruefung + 900);
+    expect(block).toContain('await kuendigungsrueckstand(supabase, data.mietvertragId, heuteIso, obergrenzeAusSchreiben(imSchreiben))');
+    expect(block).toContain('const sperrgrund = kuendigungsSperrgrund(pruefung);');
+    expect(block).toContain('}, 409);');
   });
 
   it('prüft nicht beim Buchen eines schon aufgegebenen Briefs', () => {
@@ -169,19 +183,85 @@ describe('send-mahnung: Stufe 3 nur über einer Monatsmiete Mietrückstand (30.1
     expect(laden).toContain(".from('zahlungen')");
   });
 
-  it('nimmt den kleineren Wert aus Datenbank und Schreiben, einen unlesbaren nicht', () => {
-    const code = ts.transpileModule(ausschnitt('function mietanteilFuerKuendigung('), {
+  it('nimmt den Betrag im Schreiben als Obergrenze, einen unlesbaren nicht', () => {
+    const code = ts.transpileModule(ausschnitt('function obergrenzeAusSchreiben('), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
     }).outputText;
-    const anteil = new Function(`${code}\nreturn mietanteilFuerKuendigung;`)() as (db: number, s: unknown) => number;
-    expect(anteil(1200, 900)).toBe(900);
-    expect(anteil(700, 900)).toBe(700);
-    expect(anteil(700, undefined)).toBe(700);
-    expect(anteil(700, 'abc')).toBe(700);
-    expect(anteil(700, -5)).toBe(700);
-    // Fehlt der Wert im Schreiben, zählt die Datenbank — nicht 0 €
-    expect(anteil(700, null)).toBe(700);
-    expect(anteil(700, '')).toBe(700);
-    expect(anteil(700, 0)).toBe(0);
+    const grenze = new Function(`${code}\nreturn obergrenzeAusSchreiben;`)() as (s: unknown) => number | null;
+    expect(grenze(900)).toBe(900);
+    expect(grenze('900')).toBe(900);
+    expect(grenze(undefined)).toBeNull();
+    expect(grenze('abc')).toBeNull();
+    expect(grenze(-5)).toBeNull();
+    // Fehlt der Wert im Schreiben, gilt die Datenbank allein — nicht 0 €
+    expect(grenze(null)).toBeNull();
+    expect(grenze('')).toBeNull();
+    expect(grenze(0)).toBe(0);
+  });
+});
+
+/**
+ * Abnahmeprüfung 30.11.2026 (1.1, 1.5, 1.9): Stufe 3 nur schriftlich, Kündigung ohne Vertragsende, Pflichtangaben.
+ */
+describe('send-mahnung: Schriftform, Räumungsfrist und Pflichtangaben (30.11.2026)', () => {
+  it('lehnt den Mailversand der Stufe 3 ab, bevor Empfänger geprüft oder Mails versendet werden', () => {
+    const ablehnung = handler.indexOf("if (stufe === 3 && versandart === 'email') {\n      return antwort({ error: STUFE3_NUR_SCHRIFTLICH }, 400);");
+    expect(ablehnung).toBeGreaterThan(handler.indexOf('const stufe = ausVormerkung'));
+    expect(ablehnung).toBeLessThan(handler.indexOf('pruefeEmpfaenger('));
+    expect(ablehnung).toBeLessThan(handler.indexOf('transporter.sendMail('));
+    // Dieselbe Anweisung wie im Dialog
+    const kern = 'ausdrucken, eigenhändig unterschreiben und per Einwurf-Einschreiben oder Bote zustellen';
+    expect(STUFE3_SCHRIFTFORM_HINWEIS).toContain(kern);
+    expect(quelle).toMatch(new RegExp(`const STUFE3_NUR_SCHRIFTLICH = '[^']*${kern}[^']*Es wurde nichts versendet\\.';`));
+    // Der Mailtext kündigt nicht mehr
+    expect(quelle).not.toContain('Mit dem beigefügten Schreiben kündigen wir');
+    expect(quelle).not.toContain('und letzte Mahnung');
+  });
+
+  it('bucht eine Mail der Stufe 3 aus der Zeit davor beim Klären nicht als Kündigung', () => {
+    const nachbuchen = handler.slice(handler.indexOf('const versandNachbuchen = async'), handler.indexOf('// E-Mail: Ob die Mail raus ist'));
+    const stufe3 = nachbuchen.indexOf('if (!stufeSteht && Number(vormerkung.stufe) === 3) {');
+    expect(stufe3).toBeGreaterThan(0);
+    expect(stufe3).toBeLessThan(nachbuchen.indexOf('await bucheStufe('));
+    expect(nachbuchen).toContain('} else if (!stufeSteht && bisherigeStufe === Number(vormerkung.stufe) - 1) {');
+  });
+
+  it('setzt bei der Kündigung nur Status und Räumungsfrist, nie ein Vertragsende (§ 546a BGB)', () => {
+    const code = ts.transpileModule(ausschnitt('function vertragsfelderDerKuendigung('), {
+      compilerOptions: { target: ts.ScriptTarget.ES2020 },
+    }).outputText;
+    const felder = new Function(`${code}\nreturn vertragsfelderDerKuendigung;`)() as (k: unknown) => Record<string, unknown>;
+    const ausDemDialog = fristloseKuendigungFelder(14, new Date(2026, 10, 30));
+    expect(felder(ausDemDialog)).toEqual({ status: 'gekuendigt', raeumungsfrist_bis: '2026-12-14' });
+    expect(felder(ausDemDialog)).not.toHaveProperty('ende_datum');
+    expect(felder(ausDemDialog)).not.toHaveProperty('kuendigungsdatum');
+  });
+
+  it('nennt die Gesellschaft mit Pflichtangaben nach § 35a GmbHG, nicht „NilImmo“', () => {
+    expect(quelle).not.toMatch(/NilImmo/);
+    expect(quelle).toContain("import { FIRMA, pflichtangabenHtml, pflichtangabenText } from '../_shared/firma.ts';");
+    const code = ts.transpileModule(
+      [ausschnitt('function htmlText('), ausschnitt('function berlinerTag('), ausschnitt('function generateMahnungHtml('),
+        ausschnitt('function htmlZuText('), ausschnitt('function mahnungText(')].join('\n'),
+      { compilerOptions: { target: ts.ScriptTarget.ES2020 } }
+    ).outputText;
+    const { generateMahnungHtml, mahnungText } = new Function('FIRMA', 'pflichtangabenHtml', 'pflichtangabenText',
+      `${code}\nreturn { generateMahnungHtml, mahnungText };`)(FIRMA, pflichtangabenHtml, pflichtangabenText) as {
+      generateMahnungHtml: (d: Record<string, unknown>, frist: string | null) => string;
+      mahnungText: (html: string) => string;
+    };
+    const html = generateMahnungHtml({
+      mahnstufe: 2, recipientName: 'A <b>B</b>', immobilieName: 'Haus', immobilieAdresse: 'Weg 1', rueckstandBetrag: 500,
+      mahngebuehren: 22, verzugszinsen: 0, zusaetzlicheKosten: 0, gesamtbetrag: 522, zahlungsfristTage: 7,
+    }, '2026-12-07');
+    for (const wert of [FIRMA.name, FIRMA.register.gericht, FIRMA.register.nummer, FIRMA.geschaeftsfuehrer]) {
+      expect(html).toContain(wert);
+    }
+    expect(html).toContain('A &lt;b&gt;B&lt;/b&gt;');
+    expect(html).toContain('07.12.2026');
+    const text = mahnungText(html);
+    expect(text).toContain(pflichtangabenText());
+    // Pflichtangaben nur einmal, auch im Textteil
+    expect(text.split(FIRMA.register.nummer)).toHaveLength(2);
   });
 });

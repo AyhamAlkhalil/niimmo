@@ -154,15 +154,16 @@ export const raeumungsfristInTagen = (eingabe: number): number => {
 };
 
 /**
- * Vertragsfelder nach einer Mahnung mit fristloser Kuendigung (Stufe 3): beide Felder auf
- * das Ende der Raeumungsfrist, wie mietendeFelder() es verlangt.
+ * Kuendigungsfelder des Mahnschreibens der Stufe 3 (fristlose Kuendigung): `ende_datum` ist das Raeumungsende,
+ * das im Schreiben steht; `kuendigungsdatum` derselbe Tag. Der Dialog schickt sie an send-mahnung (Vormerkung).
  *
- * Bis zum 27.10.2026 stand `kuendigungsdatum` auf dem Versandtag und `ende_datum` auf dem
- * Raeumungsende. Der Nachtlauf update_expired_terminated_contracts prueft
- * `kuendigungsdatum < CURRENT_DATE` und setzte den Vertrag schon in der Folgenacht auf
- * 'beendet': Leerstand im Objekt, keine Sollstellung bis zur Raeumung, waehrend
- * getVertragsende() weiter das spaetere Datum nannte. Bis zur Rueckgabe schuldet der
- * Mieter Nutzungsentschaedigung in Hoehe der Miete (§ 546a BGB).
+ * Seit 30.11.2026 (Abnahmepruefung 1.5) uebernimmt send-mahnung davon nur den Status und das Raeumungsende als
+ * `raeumungsfrist_bis`; `ende_datum` und `kuendigungsdatum` des Vertrags bleiben leer bzw. unveraendert, bis die
+ * tatsaechliche Rueckgabe als Vertragsende eingetragen ist. Bis zur Rueckgabe schuldet der Mieter
+ * Nutzungsentschaedigung in Hoehe der Miete (§ 546a BGB), die Sollstellung laeuft so weiter. Bis dahin wurden beide
+ * Felder am Vertrag auf das Raeumungsende gesetzt, und die Sollstellung endete dort, auch wenn der Mieter blieb.
+ * (Bis zum 27.10.2026 stand `kuendigungsdatum` sogar auf dem Versandtag, und der Nachtlauf beendete den Vertrag in
+ * der Folgenacht.) Die Form der Felder bleibt, damit aeltere App-Fassungen und gespeicherte Vormerkungen gelten.
  */
 export const fristloseKuendigungFelder = (
   raeumungsfristTage: number,
@@ -198,6 +199,36 @@ export const vertragsendeDerKuendigung = (
   typ === "ausserordentlich_fristlos" && raeumungBis && raeumungBis.slice(0, 10) > kuendigungsdatum.slice(0, 10)
     ? raeumungBis.slice(0, 10)
     : kuendigungsdatum;
+
+/**
+ * Raeumungsfrist einer fristlosen Kuendigung abgelaufen, Rueckgabe nicht erfasst (Abnahmepruefung 30.11.2026, 1.5):
+ * Der Vertrag steht auf „gekuendigt“ ohne vergangenes Ende, `raeumungsfrist_bis` liegt vor dem Stichtag. Die
+ * Sollstellung laeuft dann als Nutzungsentschaedigung weiter (§ 546a BGB), bis das Rueckgabedatum als Vertragsende
+ * eingetragen ist — die Ansicht weist darauf hin, damit das nicht vergessen wird.
+ */
+export const raeumungsfristAbgelaufen = (
+  vertrag: (VertragZeitraum & { raeumungsfrist_bis?: string | null }) | null | undefined,
+  stichtag: Date = new Date()
+): boolean => {
+  const frist = vertrag?.raeumungsfrist_bis?.slice(0, 10);
+  // Nur gekündigt (Review 30.11.2026): Ist die Kündigung erledigt (Zahlung in der Schonfrist, § 569 Abs. 3 Nr. 2 BGB)
+  // und der Vertrag wieder aktiv, gibt es keine Räumung mehr
+  return !!frist && vertrag?.status === "gekuendigt" && frist < alsIsoTag(stichtag) && istLaufenderVertrag(vertrag, stichtag);
+};
+
+/**
+ * Felder, wenn eine fristlose Kuendigung erledigt ist und das Mietverhaeltnis fortgesetzt wird (Review 30.11.2026), etwa
+ * nach vollstaendiger Zahlung in der Schonfrist (§ 569 Abs. 3 Nr. 2 BGB) oder durch Einigung: Raeumungsfrist leer,
+ * Status wieder „aktiv“ — ausser es steht noch eine andere Kuendigung (kuendigungsdatum), dann bleibt „gekuendigt“
+ * (auto_set_beendet_status setzte ihn bei einem Ende ab heute ohnehin zurueck). Die Mahnstufe bleibt; der Mahndialog
+ * bietet nach dem Ausgleich eine neue Mahnfolge an.
+ */
+export const felderKuendigungErledigt = (
+  vertrag: { kuendigungsdatum?: string | null } | null | undefined
+): { raeumungsfrist_bis: null; status: "aktiv" | "gekuendigt" } => ({
+  raeumungsfrist_bis: null,
+  status: vertrag?.kuendigungsdatum ? "gekuendigt" : "aktiv",
+});
 
 /** True, wenn das Ende auf einer belegten Kuendigung beruht und nicht auf einer Befristung. */
 export const istGekuendigt = (

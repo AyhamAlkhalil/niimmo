@@ -13,6 +13,8 @@ import {
   istLaufenderVertrag,
   getLaufenderVertrag,
   summiereLaufendeMieten,
+  raeumungsfristAbgelaufen,
+  felderKuendigungErledigt,
 } from "./contractUtils";
 
 const STICHTAG = new Date(2026, 8, 3); // 03.09.2026
@@ -269,6 +271,33 @@ describe("fristloseKuendigungFelder mit bestehendem Ende", () => {
   it("nennt keine schon abgelaufene Räumungsfrist, wenn das bestehende Ende vergangen ist", () => {
     expect(fristloseKuendigungFelder(14, new Date(2026, 9, 27), "2026-09-15").ende_datum).toBe("2026-11-10");
     expect(fristloseKuendigungFelder(14, new Date(2026, 9, 27), "2026-10-27").ende_datum).toBe("2026-10-27");
+  });
+});
+
+describe("raeumungsfristAbgelaufen (Abnahmeprüfung 30.11.2026, 1.5)", () => {
+  // Nach Mahnstufe 3 steht der Vertrag auf „gekündigt“ mit raeumungsfrist_bis und ohne Ende (§ 546a BGB)
+  const gekuendigt = { status: "gekuendigt", start_datum: "2025-01-01", ende_datum: null, kuendigungsdatum: null, raeumungsfrist_bis: "2026-11-20" };
+  const heute = new Date(2026, 10, 30, 12);
+
+  it("meldet eine abgelaufene Räumungsfrist ohne Rückgabe", () => {
+    expect(raeumungsfristAbgelaufen(gekuendigt, heute)).toBe(true);
+    // Der Vertrag läuft dabei weiter: kein Leerstand, Sollstellung als Nutzungsentschädigung
+    expect(istLaufenderVertrag(gekuendigt, heute)).toBe(true);
+  });
+
+  it("nicht vor Ablauf, nicht nach eingetragener Rückgabe, nicht ohne Räumungsfrist", () => {
+    expect(raeumungsfristAbgelaufen({ ...gekuendigt, raeumungsfrist_bis: "2026-11-30" }, heute)).toBe(false);
+    expect(raeumungsfristAbgelaufen({ ...gekuendigt, ende_datum: "2026-11-25", status: "beendet" }, heute)).toBe(false);
+    expect(raeumungsfristAbgelaufen({ ...gekuendigt, ende_datum: "2026-11-29" }, heute)).toBe(false);
+    expect(raeumungsfristAbgelaufen({ ...gekuendigt, raeumungsfrist_bis: null }, heute)).toBe(false);
+    expect(raeumungsfristAbgelaufen(null, heute)).toBe(false);
+    // Nur gekündigt: Ist die Kündigung erledigt und der Vertrag wieder aktiv, gibt es keine Räumung (Review 30.11.2026)
+    expect(raeumungsfristAbgelaufen({ ...gekuendigt, status: "aktiv" }, heute)).toBe(false);
+  });
+
+  it("Kündigung erledigt: Räumungsfrist leer, wieder aktiv — außer bei einer anderen Kündigung", () => {
+    expect(felderKuendigungErledigt(gekuendigt)).toEqual({ raeumungsfrist_bis: null, status: "aktiv" });
+    expect(felderKuendigungErledigt({ kuendigungsdatum: "2027-01-31" })).toEqual({ raeumungsfrist_bis: null, status: "gekuendigt" });
   });
 });
 

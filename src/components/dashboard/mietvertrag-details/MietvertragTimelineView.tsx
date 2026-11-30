@@ -7,7 +7,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { leseForderungsbetrag } from "@/utils/rueckstandsberechnung";
+import { EURO_BETRAG_HINWEIS } from "@/utils/euroBetrag";
+import { felderKuendigungErledigt, raeumungsfristAbgelaufen } from "@/utils/contractUtils";
 import { useQueryClient } from "@tanstack/react-query";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { 
   Edit2, 
   Check, 
@@ -74,6 +78,42 @@ export function MietvertragTimelineView({
   const [splitEditPayments, setSplitEditPayments] = useState<any[]>([]);
   const [showIgnoredPayments, setShowIgnoredPayments] = useState(false);
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
+  const [erledigtFrage, setErledigtFrage] = useState(false);
+  const [setztFort, setSetztFort] = useState(false);
+
+  // „Kündigung erledigt – Mietverhältnis wird fortgesetzt“ (Review 30.11.2026): Räumungsfrist leeren, Status zurück.
+  // Nur, solange der Vertrag noch gekündigt ist und eine Räumungsfrist trägt; die Trefferzahl wird geprüft.
+  // raeumungsfrist_bis (Migration 20261130120000) steht erst nach dem Neuerzeugen in types.ts — bis dahin ohne Tabellentyp
+  const kuendigungErledigt = async () => {
+    setSetztFort(true);
+    try {
+      const { data, error } = await (supabase as unknown as SupabaseClient)
+        .from('mietvertrag')
+        .update({ ...felderKuendigungErledigt(vertrag), aktualisiert_am: new Date().toISOString() })
+        .eq('id', vertragId)
+        .eq('status', 'gekuendigt')
+        .not('raeumungsfrist_bis', 'is', null)
+        .select('id');
+      if (error) throw error;
+      if (!data || data.length === 0) {
+        toast({ title: "Nicht geändert", description: "Der Vertrag ist nicht mehr fristlos gekündigt. Bitte die Ansicht neu öffnen.", variant: "destructive" });
+        return;
+      }
+      setErledigtFrage(false);
+      toast({ title: "Mietverhältnis wird fortgesetzt", description: "Die Räumungsfrist ist entfernt, der Vertrag läuft weiter." });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', vertragId] }),
+        queryClient.invalidateQueries({ queryKey: ['alle-mietvertrag'] }),
+        queryClient.invalidateQueries({ queryKey: ['alle-mietvertrag-immobilie'] }),
+        queryClient.invalidateQueries({ queryKey: ['rueckstaende'] }),
+        queryClient.invalidateQueries({ queryKey: ['immobilien'] }),
+      ]);
+    } catch (error) {
+      toast({ title: "Fehler", description: error instanceof Error ? error.message : "Der Vertrag konnte nicht geändert werden.", variant: "destructive" });
+    } finally {
+      setSetztFort(false);
+    }
+  };
 
   // Drag and drop handlers
   const handleDragStart = (event: React.DragEvent<HTMLDivElement>, zahlungId: string) => {
@@ -176,6 +216,11 @@ export function MietvertragTimelineView({
             description: "Bitte einen Betrag eintragen – ein leeres Feld wird nicht als 0 € gespeichert.",
             variant: "destructive",
           });
+          return;
+        }
+        // „1.200“ ist kein eindeutiger Betrag (Abnahmeprüfung 30.11.2026, 3.4): bis dahin still 1,20 €
+        if (betrag === undefined) {
+          toast({ title: "Nicht gespeichert", description: EURO_BETRAG_HINWEIS, variant: "destructive" });
           return;
         }
         updateData.sollbetrag = betrag;
@@ -425,6 +470,8 @@ export function MietvertragTimelineView({
   // Render a Forderung Card
   const renderForderungCard = (forderung: any, index: number, total: number) => {
     const isBka = forderung.typ === 'BKA';
+    // Sonstige Forderung (Schadensersatz, Reparatur, Gebühr) ist keine Miete (30.11.2026)
+    const isSonstige = forderung.typ === 'Sonstige';
     const isGuthaben = isBka && Number(forderung.sollbetrag) < 0;
 
     const cardClass = isGuthaben
@@ -464,6 +511,11 @@ export function MietvertragTimelineView({
               BKA
             </span>
           )}
+          {isSonstige && (
+            <span className="text-xs font-semibold px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground" title="Zählt zum Rückstand, aber nicht als Miete">
+              {forderung.ruecklastschrift_am ? 'Gebühr' : 'Sonstige'}
+            </span>
+          )}
         </div>
 
         {/* Betrag */}
@@ -475,6 +527,8 @@ export function MietvertragTimelineView({
               onChange={(e) => setEditForderungValue(e.target.value)}
               className="w-24 h-8 text-center text-sm"
               step="0.01"
+              aria-invalid={leseForderungsbetrag(editForderungValue) === undefined}
+              title={leseForderungsbetrag(editForderungValue) === undefined ? EURO_BETRAG_HINWEIS : undefined}
             />
             <Button onClick={() => handleSaveForderung(editForderungValue)} size="sm" className="h-7 w-7 p-0 bg-rose-600 hover:bg-rose-700">
               <Check className="h-3 w-3" />
@@ -802,6 +856,42 @@ export function MietvertragTimelineView({
 
   return (
     <div className="relative px-2 sm:px-4 md:px-8 py-4 sm:py-6 md:py-8">
+      {/* Fristlos gekündigt, Räumungsfrist vorbei, Rückgabe nicht erfasst (Abnahmeprüfung 30.11.2026, 1.5): Die
+          Sollstellung läuft als Nutzungsentschädigung weiter, bis das Rückgabedatum als Vertragsende eingetragen ist */}
+      {raeumungsfristAbgelaufen(vertrag) && (
+        <div className="mb-4 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm flex items-start gap-2" role="status">
+          <AlertCircle className="h-4 w-4 text-destructive shrink-0 mt-0.5" />
+          <div className="space-y-2">
+            <p>
+              <span className="font-medium">Räumungsfrist seit {formatDatum(vertrag.raeumungsfrist_bis)} abgelaufen, Rückgabe nicht erfasst.</span>{' '}
+              Die Miete wird als Nutzungsentschädigung weiter sollgestellt (§ 546a BGB). Sobald die Wohnung zurückgegeben
+              ist, das Rückgabedatum als Vertragsende eintragen.
+            </p>
+            <Button size="sm" variant="outline" onClick={() => setErledigtFrage(true)} disabled={setztFort}>
+              Kündigung erledigt – Mietverhältnis wird fortgesetzt
+            </Button>
+          </div>
+        </div>
+      )}
+      <AlertDialog open={erledigtFrage} onOpenChange={(offen) => !setztFort && setErledigtFrage(offen)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Kündigung erledigt?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Nur bestätigen, wenn die fristlose Kündigung keine Wirkung mehr hat — etwa weil der gesamte Rückstand in der
+              Schonfrist bezahlt wurde (§ 569 Abs. 3 Nr. 2 BGB) oder das Mietverhältnis einvernehmlich fortgesetzt wird. Die
+              Räumungsfrist wird entfernt und der Vertrag läuft weiter{vertrag?.kuendigungsdatum ? ' (er bleibt wegen der anderen Kündigung gekündigt)' : ' (Status „aktiv“)'}.
+              Die Mahnstufe bleibt; der Mahndialog bietet danach eine neue Mahnfolge an.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={setztFort}>Abbrechen</AlertDialogCancel>
+            <AlertDialogAction onClick={(e) => { e.preventDefault(); void kuendigungErledigt(); }} disabled={setztFort}>
+              Ja, Mietverhältnis fortsetzen
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {/* Year Navigation & Controls */}
       <div className="mb-4 sm:mb-6 flex flex-wrap items-center justify-between gap-3">
         {/* Year Filter */}

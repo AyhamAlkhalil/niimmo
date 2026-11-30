@@ -2,7 +2,8 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { Buffer } from "node:buffer";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
-import { kuendigungsrueckstandErreicht, mietanteilAmStichtag } from '../_shared/mietkonto.ts';
+import { kuendigungsSperrgrund, pruefeKuendigungsrueckstand, type KuendigungsPruefung } from '../_shared/mietkonto.ts';
+import { FIRMA, pflichtangabenHtml, pflichtangabenText } from '../_shared/firma.ts';
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -39,6 +40,11 @@ const MAX_ALTER_VORMERKUNG_MS = 30 * 60 * 1000;
 const HAENGT_NACH_MS = 15 * 60 * 1000;
 const ANTWORT_KOPF = { 'Content-Type': 'application/json' };
 const UNKLAR_MELDUNG = 'Ein Versand für diesen Vertrag ist noch unklar oder läuft gerade. Bitte erst im Mahnungsdialog klären. Es wurde nichts versendet.';
+// Abnahmeprüfung 30.11.2026 (1.1): Die Kündigung von Wohnraum braucht die Schriftform (§ 568 Abs. 1, § 126 BGB), also
+// die eigenhändige Unterschrift auf dem Papier. Ein PDF per Mail erfüllt sie nicht, die Kündigung wäre nichtig (§ 125 BGB);
+// bis dahin setzte der Mailversand den Vertrag trotzdem auf „gekündigt“. Derselbe Kern wie STUFE3_SCHRIFTFORM_HINWEIS
+// in src/utils/mahnungVersand.ts (sendMahnung.test.ts vergleicht beide).
+const STUFE3_NUR_SCHRIFTLICH = 'Die fristlose Kündigung (Mahnstufe 3) braucht die Schriftform (§ 568 Abs. 1 BGB) und wird nicht per E-Mail versendet. Bitte das Schreiben ausdrucken, eigenhändig unterschreiben und per Einwurf-Einschreiben oder Bote zustellen; danach im Mahnungsdialog als per Post versandt buchen. Es wurde nichts versendet.';
 
 /** Nur ein PDF direkt im Mahnungsordner dieses Vertrags (mietvertragId ist vorher als UUID geprueft). */
 function mahnungsPdfErlaubt(pfad: string, mietvertragId: string): boolean {
@@ -262,16 +268,17 @@ async function alleZeilen<T>(
 }
 
 /**
- * Mietanteil des Rueckstands heute und Monatsmiete aus der Datenbank (30.10.2026), mit demselben Rechenkern wie
- * Vertragsansicht und Mahndialog (_shared/mietkonto.ts): alle Forderungen und alle Zahlungen des Vertrags.
- * NULL, wenn etwas nicht lesbar ist.
+ * Stufe-3-Pruefung mit den Daten der Datenbank (30.10.2026, seit 30.11.2026 nach § 543 Abs. 2 Satz 1 Nr. 3 Buchst. a/b
+ * BGB): pruefeKuendigungsrueckstand aus dem Rechenkern (_shared/mietkonto.ts), den auch der Mahndialog mit denselben
+ * Daten aufruft -- alle Forderungen und alle Zahlungen des Vertrags. NULL, wenn etwas nicht lesbar ist.
  */
 async function kuendigungsrueckstand(
   // deno-lint-ignore no-explicit-any
   client: any,
   mietvertragId: string,
   heuteIso: string,
-): Promise<{ mietanteil: number; monatsmiete: number } | null> {
+  obergrenze: number | null,
+): Promise<KuendigungsPruefung | null> {
   const { data: vertrag, error } = await client
     .from('mietvertrag')
     .select('status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten')
@@ -298,21 +305,18 @@ async function kuendigungsrueckstand(
   // Mittag des deutschen Kalendertags: Der Rechenkern liest die lokalen Datumsteile, Deno laeuft in UTC
   const [jahr, monat, tag] = heuteIso.split('-').map(Number);
   const stichtag = new Date(jahr, monat - 1, tag, 12);
-  return {
-    mietanteil: mietanteilAmStichtag(vertrag, forderungen, zahlungen, stichtag),
-    monatsmiete: (Number(vertrag.kaltmiete) || 0) + (Number(vertrag.betriebskosten) || 0),
-  };
+  return pruefeKuendigungsrueckstand(vertrag, forderungen, zahlungen, stichtag, obergrenze);
 }
 
 /**
- * Mietanteil fuer die Stufe-3-Pruefung: der aus der Datenbank, hoechstens der Rueckstand im Schreiben -- wie der
- * Dialog, der den eingetragenen Rueckstand nimmt, wenn er kleiner ist. Ein unlesbarer Wert im Schreiben zaehlt nicht.
+ * Obergrenze fuer die Stufe-3-Pruefung: der Rueckstand im Schreiben -- wie im Dialog, der den eingetragenen Rueckstand
+ * nimmt, wenn er kleiner ist als der der Datenbank. Fehlt der Wert oder ist er unlesbar, gilt keine Obergrenze (null).
  */
-function mietanteilFuerKuendigung(ausDatenbank: number, imSchreiben: unknown): number {
+function obergrenzeAusSchreiben(imSchreiben: unknown): number | null {
   // Number(null) und Number('') ergaeben 0 € und sperrten jede Kuendigung (Review 30.10.2026)
-  if (imSchreiben === null || imSchreiben === undefined || imSchreiben === '') return ausDatenbank;
+  if (imSchreiben === null || imSchreiben === undefined || imSchreiben === '') return null;
   const schreiben = Number(imSchreiben);
-  return Number.isFinite(schreiben) && schreiben >= 0 ? Math.min(schreiben, ausDatenbank) : ausDatenbank;
+  return Number.isFinite(schreiben) && schreiben >= 0 ? schreiben : null;
 }
 
 /**
@@ -435,10 +439,22 @@ function zeitpunkteFuer(versandart: 'email' | 'post', versendetAm: string, zugan
 
 type Client = ReturnType<typeof createClient>;
 
+/** Was eine gebuchte fristlose Kuendigung am Vertrag setzt (30.11.2026, siehe bucheStufe) */
+function vertragsfelderDerKuendigung(k: KuendigungsFelder): { status: 'gekuendigt'; raeumungsfrist_bis: string } {
+  return { status: 'gekuendigt', raeumungsfrist_bis: k.ende_datum };
+}
+
 /**
  * Stufe und bei Stufe 3 die Kuendigung im selben bedingten Update (27./28.10.2026): nur, wenn die
  * gespeicherte Stufe noch die gepruefte ist; mit Kuendigung nur fuer einen laufenden Vertrag. Die
  * Erhoehung laesst der Trigger mahnstufe_nur_durch_versand nur mit Service-Role zu (dieser Client).
+ *
+ * Kuendigung seit 30.11.2026 (Abnahmepruefung 1.5, § 546a BGB): Status „gekuendigt“ und das Raeumungsende des Schreibens
+ * als raeumungsfrist_bis; ende_datum und kuendigungsdatum bleiben, wie sie sind. Bis dahin wurden beide auf das
+ * Raeumungsende gesetzt -- blieb der Mieter (der Regelfall bis zur Raeumungsklage), endete die Sollstellung trotzdem,
+ * seine Zahlungen wurden Guthaben und die Einheit galt als leer. Jetzt laeuft die Sollstellung als Nutzungsentschaedigung
+ * in Hoehe der Miete weiter, bis die tatsaechliche Rueckgabe als Vertragsende eingetragen ist. Die Anfrage traegt die
+ * Felder weiter in der Form von fristloseKuendigungFelder() (ende_datum = Raeumungsende), alte App-Fassungen ebenso.
  */
 async function bucheStufe(
   client: Client,
@@ -448,7 +464,7 @@ async function bucheStufe(
     mahnstufe: b.neueStufe,
     ...b.zeitpunkte,
     // Stufe 3: Kuendigung im selben Update -- Stufe und Status stehen nur gemeinsam oder gar nicht
-    ...(b.kuendigung ? { ...b.kuendigung, aktualisiert_am: new Date().toISOString() } : {}),
+    ...(b.kuendigung ? { ...vertragsfelderDerKuendigung(b.kuendigung), aktualisiert_am: new Date().toISOString() } : {}),
   }).eq('id', b.mietvertragId);
   stufenUpdate = b.stufeVorher === null
     ? stufenUpdate.is('mahnstufe', null)
@@ -523,6 +539,21 @@ async function protokollAbschliessen(client: Client, id: string, felder: Record<
   return false;
 }
 
+/** Text in HTML einsetzen: Name und Objekt kommen aus der Anfrage */
+function htmlText(text: unknown): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * HTML der Mahnungsmail samt Fusszeile mit den Pflichtangaben. Nur Stufe 1 und 2: Stufe 3 kuendigt fristlos und
+ * geht seit dem 30.11.2026 nicht mehr per Mail (STUFE3_NUR_SCHRIFTLICH) -- der Satz „Mit dem beigefuegten Schreiben
+ * kuendigen wir …“ ist deshalb entfallen.
+ */
 function generateMahnungHtml(data: MahnungEmailRequest, fristDatum: string | null): string {
   // Bei leerem Fristfeld kam null an -- die Mail nannte dann den heutigen Tag als Frist,
   // das PDF heute + 7 (27.10.2026). Gleiche Vorgabe wie im PDF.
@@ -533,35 +564,23 @@ function generateMahnungHtml(data: MahnungEmailRequest, fristDatum: string | nul
   const fristFormatted = fristDatum ? fristDatum.split('-').reverse().join('.') : berlinerTag(fristTage);
   const heute = berlinerTag(0);
 
-  let eskalationsText = '';
-  let headerColor = '#E67E22';
-  switch (data.mahnstufe) {
-    case 1:
-      eskalationsText = 'Wir bitten Sie höflich, den ausstehenden Betrag bis zum genannten Datum zu begleichen. Sollte die Zahlung bereits unterwegs sein, betrachten Sie dieses Schreiben als gegenstandslos.';
-      headerColor = '#E67E22';
-      break;
-    case 2:
-      eskalationsText = 'Trotz unserer ersten Mahnung haben wir bislang keinen Zahlungseingang feststellen können. Wir fordern Sie daher nachdrücklich auf, den offenen Betrag umgehend zu begleichen. Sollten Sie nicht innerhalb der genannten Frist zahlen, behalten wir uns die Einleitung weiterer Maßnahmen vor.';
-      headerColor = '#E74C3C';
-      break;
-    case 3:
-    default:
-      // Das beigefügte Schreiben spricht die fristlose Kündigung aus, und der Vertrag steht danach auf
-      // „gekündigt“. Bis zum 27.10.2026 kündigte die Mail sie nur an („werden … kündigen“).
-      eskalationsText = '<strong>Mit dem beigefügten Schreiben kündigen wir das Mietverhältnis fristlos.</strong> Bitte gleichen Sie den Gesamtbetrag dennoch innerhalb der genannten Frist aus und beachten Sie die im Schreiben genannte Räumungsfrist. Die entstehenden Kosten gehen zu Ihren Lasten.';
-      headerColor = '#C0392B';
-      break;
-  }
+  const eskalationsText = data.mahnstufe === 1
+    ? 'Wir bitten Sie höflich, den ausstehenden Betrag bis zum genannten Datum zu begleichen. Sollte die Zahlung bereits unterwegs sein, betrachten Sie dieses Schreiben als gegenstandslos.'
+    : 'Trotz unserer ersten Mahnung haben wir bislang keinen Zahlungseingang feststellen können. Wir fordern Sie daher nachdrücklich auf, den offenen Betrag umgehend zu begleichen. Sollten Sie nicht innerhalb der genannten Frist zahlen, behalten wir uns die Einleitung weiterer Maßnahmen vor.';
+  const headerColor = data.mahnstufe === 1 ? '#E67E22' : '#E74C3C';
 
   let forderungenRows = '';
   if (data.forderungen && data.forderungen.length > 0) {
     forderungenRows = data.forderungen.map(f => {
       const monat = new Date(f.sollmonat).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
-      return `<tr><td style="padding:8px 12px;border-bottom:1px solid #eee;">${monat}</td><td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right;">${f.sollbetrag.toFixed(2)} €</td></tr>`;
+      return `<tr><td style="padding:8px 12px;border-bottom:1px solid #eee;">${htmlText(monat)}</td><td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right;">${f.sollbetrag.toFixed(2)} €</td></tr>`;
     }).join('');
   }
 
   const logoUrl = 'https://dashboard.niimmo.de/nilimmo-logo.png';
+  // Absender und Fusszeile aus _shared/firma.ts: Pflichtangaben nach § 35a GmbHG (Abnahmepruefung 30.11.2026, 1.9 --
+  // bis dahin mit falsch geschriebenem Firmennamen und ohne Registergericht, HRB und Geschaeftsfuehrer). Der Dateiname
+  // des Logos bleibt.
 
   return `<!DOCTYPE html>
 <html lang="de">
@@ -571,13 +590,13 @@ function generateMahnungHtml(data: MahnungEmailRequest, fristDatum: string | nul
 <tr><td align="center">
 <table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
 <tr><td style="background-color:${headerColor};padding:24px 32px;text-align:center;">
-  <img src="${logoUrl}" alt="NilImmo" height="40" style="margin-bottom:12px;display:inline-block;" />
+  <img src="${logoUrl}" alt="${htmlText(FIRMA.nameKurz)}" height="40" style="margin-bottom:12px;display:inline-block;" />
   <h1 style="color:#ffffff;margin:0;font-size:22px;font-weight:700;">${data.mahnstufe}. Mahnung — Mietrückstand</h1>
 </td></tr>
 <tr><td style="padding:32px;">
   <p style="margin:0 0 16px;font-size:15px;">Datum: ${heute}</p>
-  <p style="margin:0 0 8px;font-size:15px;">Sehr geehrte/r <strong>${data.recipientName}</strong>,</p>
-  <p style="margin:0 0 20px;font-size:15px;">bezüglich Ihres Mietvertrags für das Objekt <strong>${data.immobilieName}</strong>, ${data.immobilieAdresse}, besteht folgender Zahlungsrückstand:</p>
+  <p style="margin:0 0 8px;font-size:15px;">Sehr geehrte/r <strong>${htmlText(data.recipientName)}</strong>,</p>
+  <p style="margin:0 0 20px;font-size:15px;">bezüglich Ihres Mietvertrags für das Objekt <strong>${htmlText(data.immobilieName)}</strong>, ${htmlText(data.immobilieAdresse)}, besteht folgender Zahlungsrückstand:</p>
   ${forderungenRows ? `
   <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:20px;border:1px solid #ddd;border-radius:4px;overflow:hidden;">
     <tr style="background-color:#f8f8f8;">
@@ -602,11 +621,12 @@ function generateMahnungHtml(data: MahnungEmailRequest, fristDatum: string | nul
   <p style="margin:0 0 24px;font-size:14px;line-height:1.6;">${eskalationsText}</p>
   <p style="margin:0 0 8px;font-size:14px;">Das Mahnungsschreiben ist dieser E-Mail als PDF beigefügt.</p>
   <p style="margin:0 0 4px;font-size:14px;">Mit freundlichen Grüßen</p>
-  <p style="margin:0 0 0;font-size:14px;font-weight:600;">Ihre Hausverwaltung — NilImmo</p>
+  <p style="margin:0 0 0;font-size:14px;font-weight:600;">${htmlText(FIRMA.name)}</p>
 </td></tr>
 <tr><td style="background-color:#f8f8f8;padding:20px 32px;border-top:1px solid #eee;">
-  <p style="margin:0 0 4px;font-size:11px;color:#888;text-align:center;">NilImmo Hausverwaltung</p>
-  <p style="margin:0 0 4px;font-size:11px;color:#888;text-align:center;">Diese E-Mail wurde automatisch generiert. Bei Fragen wenden Sie sich bitte an Ihre Hausverwaltung.</p>
+  <!-- Pflichtangaben -->
+  ${pflichtangabenHtml()}
+  <p style="margin:8px 0 4px;font-size:11px;color:#888;text-align:center;">Diese E-Mail wurde automatisch generiert. Bei Fragen wenden Sie sich bitte an ${htmlText(FIRMA.email)} oder ${htmlText(FIRMA.telefon)}.</p>
   <p style="margin:0;font-size:11px;color:#888;text-align:center;">Mahnstufe: ${data.mahnstufe} | Datum: ${heute}</p>
 </td></tr>
 </table>
@@ -689,10 +709,20 @@ async function mailUnklarVermerken(client: ReturnType<typeof createClient>, id: 
   }
 }
 
+/**
+ * Textteil der Mail (30.11.2026): der Brief als Klartext, die Pflichtangaben nach § 35a GmbHG aus _shared/firma.ts.
+ * Die Fusszeile des HTML wird dafuer weggelassen, sonst stuenden die Angaben doppelt da.
+ */
+function mahnungText(html: string): string {
+  const ohneFuss = html.replace(/<!-- Pflichtangaben[\s\S]*$/, '');
+  return `${htmlZuText(ohneFuss)}\n\n--\n${pflichtangabenText()}`;
+}
+
 /** Grobe Klartextfassung des HTML-Briefs, damit das Protokoll lesbar ist. */
 function htmlZuText(html: string): string {
   return html
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|tr|h[1-6]|li)>/gi, '\n')
     .replace(/<[^>]+>/g, '')
@@ -857,7 +887,12 @@ serve(async (req) => {
       const versandNachbuchen = async (zeitpunkt: Date, vonHand: boolean) => {
         const versandtag = berlinerIsoTag(zeitpunkt);
         const hinweise: string[] = [];
-        if (!stufeSteht && bisherigeStufe === Number(vormerkung.stufe) - 1) {
+        if (!stufeSteht && Number(vormerkung.stufe) === 3) {
+          // Abnahmepruefung 30.11.2026 (1.1): Eine fristlose Kuendigung per Mail ist mangels Schriftform unwirksam
+          // (§ 568 Abs. 1 BGB). Seither versendet die Function sie nicht mehr; ein Mailversand aus der Zeit davor wird
+          // nur protokolliert, Stufe und Vertragsstatus bleiben.
+          hinweise.push('Die Mail mit der fristlosen Kündigung ist versendet, per E-Mail aber unwirksam (§ 568 Abs. 1 BGB). Mahnstufe und Vertragsstatus wurden nicht geändert. Bitte ein neues Schreiben der Stufe 3 ausdrucken, eigenhändig unterschreiben und per Einwurf-Einschreiben oder Bote zustellen.');
+        } else if (!stufeSteht && bisherigeStufe === Number(vormerkung.stufe) - 1) {
           const k = vormerkung.kuendigung ? pruefeVorgemerkteKuendigung(vormerkung.kuendigung, heuteIso, heuteIso) : null;
           if (k && 'fehler' in k) {
             // Stufe 3 ohne gueltige Kuendigung nicht buchen (Review 28.10.2026): Stufe 3 ohne Status
@@ -982,6 +1017,11 @@ serve(async (req) => {
     if (!Number.isInteger(stufe) || stufe < 1 || stufe > 3) {
       return antwort({ error: 'Die Mahnstufe ist ungültig. Es wurde nichts versendet.' }, 400);
     }
+    // Stufe 3 nur schriftlich (Abnahmepruefung 30.11.2026, 1.1). Aeltere App-Fassungen bieten den Mailversand noch an
+    // und bekommen hier die Meldung; das gespeicherte Schreiben bleibt vorgemerkt und laesst sich per Post buchen.
+    if (stufe === 3 && versandart === 'email') {
+      return antwort({ error: STUFE3_NUR_SCHRIFTLICH }, 400);
+    }
     // Der Dateiname nennt die Stufe (schriftstueckPfad: Mahnung_Stufe<n>_…). Ein altes Schreiben
     // der Stufe 1 darf nicht als Stufe 2 versendet oder gebucht werden (28.10.2026).
     if (pdfPfad && !pdfPfad.slice(`mahnungen/${data.mietvertragId}/`.length).startsWith(`Mahnung_Stufe${stufe}_`)) {
@@ -1057,21 +1097,20 @@ serve(async (req) => {
       return antwort({ error: `Der Vertrag steht inzwischen auf Mahnstufe ${bisherigeStufe}. Bitte den Dialog neu öffnen, damit Schreiben und Mail die richtige Stufe nennen. Es wurde nichts versendet.` }, 409);
     }
 
-    // Stufe 3 kuendigt fristlos -- nur, wenn der Mietrueckstand heute eine Monatsmiete uebersteigt. Der Dialog
-    // sperrt das seit dem 29.10.2026; seit dem 30.10.2026 rechnet die Function mit demselben Rechenkern nach: beim
-    // Vormerken und beim Mailversand, auch einer Vormerkung (zahlt der Mieter nach dem Speichern, geht die Kuendigung
-    // nicht mehr raus). Nicht beim Buchen eines Postversands: Der Brief ist dann schon unterwegs, geprueft wurde beim
-    // Vormerken, und der Dialog bietet ein Schreiben nach geaendertem Rueckstand nicht mehr an (Review 30.10.2026).
+    // Stufe 3 kuendigt fristlos -- nur, wenn der Mietrueckstand § 543 Abs. 2 Satz 1 Nr. 3 Buchst. a oder b BGB traegt
+    // (seit 30.11.2026; bis dahin genuegte „mehr als eine Monatsmiete“). Der Dialog sperrt das mit derselben Funktion;
+    // die Function rechnet mit den Daten der Datenbank nach, beim Vormerken (Mail gibt es fuer Stufe 3 nicht mehr).
+    // Nicht beim Buchen eines Postversands: Der Brief ist dann schon unterwegs, geprueft wurde beim Vormerken, und der
+    // Dialog bietet ein Schreiben nach geaendertem Rueckstand nicht mehr an (Review 30.10.2026).
     if (stufe === 3 && versandart !== 'post') {
-      const stand = await kuendigungsrueckstand(supabase, data.mietvertragId, heuteIso);
-      if (!stand) {
+      const imSchreiben = ausVormerkung && vormerkung ? vormerkung.betraege?.gesamtRueckstand : data.rueckstandBetrag;
+      const pruefung = await kuendigungsrueckstand(supabase, data.mietvertragId, heuteIso, obergrenzeAusSchreiben(imSchreiben));
+      if (!pruefung) {
         return antwort({ error: 'Der Mietrückstand konnte nicht geprüft werden. Es wurde nichts versendet.' }, 500);
       }
-      const imSchreiben = ausVormerkung && vormerkung ? vormerkung.betraege?.gesamtRueckstand : data.rueckstandBetrag;
-      const mietanteil = mietanteilFuerKuendigung(stand.mietanteil, imSchreiben);
-      if (!kuendigungsrueckstandErreicht(mietanteil, stand.monatsmiete)) {
-        const betrag = (wert: number) => wert.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        return antwort({ error: `Keine fristlose Kündigung möglich: Der Mietrückstand (${betrag(mietanteil)} €) übersteigt nicht eine Monatsmiete (${betrag(stand.monatsmiete)} €). Es wurde nichts versendet.` }, 409);
+      const sperrgrund = kuendigungsSperrgrund(pruefung);
+      if (sperrgrund) {
+        return antwort({ error: `${sperrgrund} Es wurde nichts versendet.` }, 409);
       }
     }
 
@@ -1276,7 +1315,7 @@ serve(async (req) => {
     const smtpUser = Deno.env.get("MAHNUNG_SMTP_USER") || Deno.env.get("SMTP_USER");
     const smtpPass = Deno.env.get("MAHNUNG_SMTP_PASS") || Deno.env.get("SMTP_PASS");
     const smtpFromEmail = Deno.env.get("MAHNUNG_SMTP_FROM_EMAIL") || Deno.env.get("SMTP_FROM_EMAIL") || "mahnung@niimmo.de";
-    const smtpFromName = Deno.env.get("MAHNUNG_SMTP_FROM_NAME") || Deno.env.get("SMTP_FROM_NAME") || "NiImmo Hausverwaltung";
+    const smtpFromName = Deno.env.get("MAHNUNG_SMTP_FROM_NAME") || Deno.env.get("SMTP_FROM_NAME") || FIRMA.nameKurz;
 
     if (!smtpHost || !smtpUser || !smtpPass || !smtpFromEmail) {
       console.error('SMTP-Konfiguration fuer Mahnungen unvollstaendig (MAHNUNG_SMTP_*)');
@@ -1323,9 +1362,8 @@ serve(async (req) => {
 
     // Generate HTML email
     const htmlBody = generateMahnungHtml(inhalt, fristDatum);
-    const betreff = stufe === 3
-      ? `${stufe}. und letzte Mahnung — Mietrückstand | ${data.immobilieName}`
-      : `${stufe}. Mahnung — Mietrückstand | ${data.immobilieName}`;
+    const betreff = `${stufe}. Mahnung — Mietrückstand | ${data.immobilieName}`;
+    const textBody = mahnungText(htmlBody);
 
     // Create nodemailer transporter
     const transporter = nodemailer.createTransport({
@@ -1344,6 +1382,7 @@ serve(async (req) => {
       to: empfaenger.join(', '),
       subject: betreff,
       html: htmlBody,
+      text: textBody,
     };
 
     if (kopie.length > 0) {
@@ -1379,7 +1418,7 @@ serve(async (req) => {
         typ: 'mahnung',
         status: 'entwurf',
         betreff,
-        text: htmlZuText(htmlBody),
+        text: textBody,
         html: htmlBody,
         empfaenger,
         kopie,

@@ -16,19 +16,20 @@
  * Mietvertrags steht in der Tabelle `vermieter` und kann eine andere Gesellschaft
  * sein (NiImmo Projektentwicklung & Bau GmbH & Co. KG, HRA 202284).
  *
- * Achtung: Die Edge Function `send-nebenkostenabrechnung` läuft unter Deno und
- * kann diese Datei nicht importieren — Änderungen dort mitziehen.
+ * Seit dem 30.11.2026 kommen Name, Anschrift, Register, Geschäftsführer und Steuernummer aus
+ * `supabase/functions/_shared/firma.ts`, damit die Edge Functions (Deno) dieselben Angaben nutzen.
  */
+import { FIRMA } from "../../supabase/functions/_shared/firma.ts";
 
 export const COMPANY = {
-  name: "NiImmo Wohnungsbaugesellschaft mbH",
+  name: FIRMA.name,
   /** Kurzform ohne Rechtsform, wie sie in der Absenderzeile über der Anschrift steht. */
-  nameKurz: "NiImmo Wohnungsbaugesellschaft",
-  strasse: "Egestorffstraße 11",
-  plzOrt: "31319 Sehnde",
-  ort: "Sehnde",
+  nameKurz: FIRMA.nameKurz,
+  strasse: FIRMA.strasse,
+  plzOrt: FIRMA.plzOrt,
+  ort: FIRMA.ort,
   /** Allgemeine Firmenadresse; die persönliche steht unter ansprechpartner.email. */
-  email: "info@niimmo.de",
+  email: FIRMA.email,
   get anschriftEinzeilig() {
     return `${this.name}, ${this.strasse}, ${this.plzOrt}`;
   },
@@ -47,14 +48,9 @@ export const COMPANY = {
   },
 
   /** Geschäftsführer in der im Handelsregister eingetragenen Reihenfolge. */
-  geschaeftsfuehrer: "Ayhan Yeyrek, Denis Mikyas",
+  geschaeftsfuehrer: FIRMA.geschaeftsfuehrer,
 
-  register: {
-    gericht: "Amtsgericht Hildesheim",
-    abteilung: "Handelsregister B",
-    nummer: "HRB 208111",
-    euid: "DEP2408.HRB208111",
-  },
+  register: FIRMA.register,
 
   /**
    * Steuernummer der Wohnungsbaugesellschaft laut Geschäftsführung vom 17.11.2026:
@@ -64,7 +60,7 @@ export const COMPANY = {
    * Steuer-Nr. 16/204/50817): Deren Nummern stehen in den E-Mail-Signaturen der
    * Geschäftsführer und gehören nicht auf Post der Wohnungsbaugesellschaft.
    */
-  steuernummer: "16/204/50884",
+  steuernummer: FIRMA.steuernummer,
 
   gewerbeerlaubnis: {
     grundlage: "Gewerbeerlaubnis nach § 34c GewO",

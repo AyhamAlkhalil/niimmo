@@ -74,13 +74,17 @@ describe('Mahnung: Anzahl, Fristen am Speichertag, Vorschau-URL (Review/QA 28.10
   it('hält Zahlungsfrist und Räumungsende beim Speichern fest und versendet genau diese', () => {
     expect(dialog).toContain("const fristIso = daten.zahlungsfristDatum.split('.').reverse().join('-');");
     expect(dialog).toContain('setGespeichert({ pfad: filePath, daten, fristIso, kuendigung });');
-    expect(dialog).toContain('const kuendigung = stand.kuendigung ?? undefined;');
     expect(dialog).toContain('fristDatum: stand.fristIso,');
-    expect(dialog).toMatch(/if \(stand\.fristIso < heuteIso \|\| \(stand\.kuendigung && stand\.kuendigung\.ende_datum < heuteIso\)\)/);
+    // Seit 30.11.2026 geht nur Stufe 1/2 per Mail; geprüft wird die Zahlungsfrist, das Räumungsende gibt es dort nicht
+    expect(dialog).toMatch(/if \(stand\.fristIso < heuteIso\) \{/);
   });
 
-  it('setzt ersatzweise nur einen laufenden Vertrag auf gekündigt', () => {
-    expect(dialog).toMatch(/\.\.\.kuendigung,[\s\S]{0,160}\.in\('status', \['aktiv', 'gekuendigt'\]\)/);
+  it('setzt den Vertragsstatus nie selbst: Stufe 3 geht nur per Post, gebucht von send-mahnung (30.11.2026)', () => {
+    const mail = dialog.slice(dialog.indexOf('const handleSendEmail'), dialog.indexOf('const handlePostBuchen'));
+    expect(mail.length).toBeGreaterThan(100);
+    expect(mail).not.toContain(".from('mietvertrag')");
+    expect(mail).not.toContain('kuendigung,');
+    expect(mail).toContain('if (!mailversandErlaubt(mahnstufe)) {');
   });
 
   it('gibt die Vorschau-URL über einen Ref frei, nicht über einen veralteten Closure-Wert', () => {

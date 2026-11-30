@@ -338,7 +338,8 @@ export const useMietkonto = () =>
             ist_guthaben: rueckstand < 0,
             rueckstand_seit: rueckstandSeit(faelligBisHeute, mietvertragZahlungen, rueckstand),
             monatsmiete,
-            rueckstand_monatsmieten: rueckstandInMonatsmieten(mietrueckstand(faelligBisHeute, rueckstand), monatsmiete),
+            // Mietanteil nach der Monatszuordnung wie Mahndialog und send-mahnung (Abnahmeprüfung 30.11.2026, 1.3)
+            rueckstand_monatsmieten: rueckstandInMonatsmieten(mietrueckstand(faelligBisHeute, rueckstand, mietvertragZahlungen), monatsmiete),
           });
         }
       }
