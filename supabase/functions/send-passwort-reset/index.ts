@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
 import { normalisiereAdresse, sperreLaeuftNoch } from "../_shared/passwortReset.ts";
+import { dienstSchluessel } from '../_shared/schluessel.ts';
 
 /**
  * Passwort zuruecksetzen.
@@ -60,7 +61,7 @@ serve(async (req) => {
 
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
+      dienstSchluessel(),
     );
 
     // Nur hinterlegte interne Personen. Wer nicht im Verzeichnis steht,

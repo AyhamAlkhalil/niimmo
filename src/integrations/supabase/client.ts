@@ -3,7 +3,10 @@ import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
 
 const SUPABASE_URL = "https://kmtgzrnpitlslivdvlyq.supabase.co";
-const SUPABASE_PUBLISHABLE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImttdGd6cm5waXRsc2xpdmR2bHlxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NDY3OTQxNTgsImV4cCI6MjA2MjM3MDE1OH0.CG2MB4Wcb6Dex8cT75fd0CBspHF55eC11tAjgkmxfKA";
+// 30.11.2026: neuer Publishable Key statt des alten anon-JWT (Supabase schaltet die alten Schlüssel Anfang 2027 ab).
+// Öffentlich wie zuvor, die Sicherheitsgrenze ist RLS. Erzeugt Lovable die Datei neu und steht hier wieder ein
+// eyJ…-Schlüssel, diesen Wert zurücksetzen (src/utils/schluessel.test.ts schlägt dann an).
+const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_9WQLXDI6Yp8fBKWXX50CJA_JYzWZ8fP";
 
 // Import the supabase client like this:
 // import { supabase } from "@/integrations/supabase/client";

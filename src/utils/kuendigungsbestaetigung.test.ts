@@ -318,7 +318,7 @@ describe('send-kuendigungsbestaetigung hält die Versandregeln ein', () => {
     expect(quelle).toMatch(/authError \|\| !userData\?\.user\?\.id/);
     expect(quelle).toContain("rpc('is_admin'");
     // Service-Role erst nach bestandener Prüfung
-    expect(quelle.indexOf('SUPABASE_SERVICE_ROLE_KEY')).toBeGreaterThan(quelle.indexOf('auth.getUser()'));
+    expect(quelle.indexOf('dienstSchluessel()')).toBeGreaterThan(quelle.indexOf('auth.getUser()'));
   });
 
   it('nimmt Anhang und Empfänger nicht ungeprüft aus dem Request', () => {

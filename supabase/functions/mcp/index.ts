@@ -11,12 +11,13 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 import { FEHLER, fehlerAntwort, verarbeite } from './protokoll.ts';
 import { SERVER, WERKZEUGE } from './server.ts';
 import { heuteInBerlin, type Kontext, type Rolle, stichtagAus } from './werkzeug.ts';
+import { oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 
 // Als string typisiert: In der Funktion bearbeite (gehoben) gälte die Prüfung darunter nicht als Einengung
 const SUPABASE_URL: string = Deno.env.get('SUPABASE_URL') ?? '';
-const SUPABASE_ANON_KEY: string = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
-if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-  throw new Error('SUPABASE_URL oder SUPABASE_ANON_KEY fehlt');
+const OEFFENTLICHER_SCHLUESSEL: string = oeffentlicherSchluessel();
+if (!SUPABASE_URL || !OEFFENTLICHER_SCHLUESSEL) {
+  throw new Error('SUPABASE_URL oder öffentlicher API-Schlüssel fehlt');
 }
 /**
  * Optional: kommagetrennte client_id der zugelassenen OAuth-Clients. Leer heißt: jeder bei Supabase registrierte
@@ -121,7 +122,7 @@ async function bearbeite(req: Request): Promise<Response> {
   const token = /^bearer\s+(\S+)\s*$/i.exec(req.headers.get('Authorization') ?? '')?.[1] ?? '';
   if (!token) return nichtAngemeldet();
 
-  const auth = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
+  const auth = createClient(SUPABASE_URL, OEFFENTLICHER_SCHLUESSEL, { auth: { persistSession: false, autoRefreshToken: false } });
   const { data: userData, error: authError } = await auth.auth.getUser(token);
   if (authError || !userData?.user?.id) return nichtAngemeldet('invalid_token');
   const benutzer = userData.user;
@@ -134,7 +135,7 @@ async function bearbeite(req: Request): Promise<Response> {
   }
 
   // Erst nach bestandener Prüfung: der Client mit dem Token des Nutzers (RLS)
-  const db = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  const db = createClient(SUPABASE_URL, OEFFENTLICHER_SCHLUESSEL, {
     global: { headers: { Authorization: `Bearer ${token}` } },
     auth: { persistSession: false, autoRefreshToken: false },
   });

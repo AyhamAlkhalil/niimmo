@@ -4,6 +4,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
 import { kuendigungsSperrgrund, pruefeKuendigungsrueckstand, type KuendigungsPruefung } from '../_shared/mietkonto.ts';
 import { FIRMA, pflichtangabenHtml, pflichtangabenText } from '../_shared/firma.ts';
+import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -750,7 +751,7 @@ serve(async (req) => {
   if (!authHeader?.startsWith('Bearer ')) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
-  const authClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: authHeader } } });
+  const authClient = createClient(Deno.env.get('SUPABASE_URL')!, oeffentlicherSchluessel(), { global: { headers: { Authorization: authHeader } } });
   const { data: userData, error: authError } = await authClient.auth.getUser();
   // Beides pruefen: Ein fehlender Nutzer ohne Fehlerobjekt kam sonst durch.
   if (authError || !userData?.user?.id) {
@@ -761,7 +762,7 @@ serve(async (req) => {
   // das ist Verwaltungsarbeit und keine Hausmeistertaetigkeit.
   const rollenClient = createClient(
     Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+    dienstSchluessel()
   );
   const { data: istAdmin, error: rolleError } = await rollenClient.rpc('is_admin', { _user_id: userData.user.id });
   if (rolleError || istAdmin !== true) {
@@ -782,7 +783,7 @@ serve(async (req) => {
     console.log('Mahnung:', { mietvertragId: data.mietvertragId, versandart });
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+    const supabaseServiceKey = dienstSchluessel();
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
     const nutzerId = userData.user.id;
 

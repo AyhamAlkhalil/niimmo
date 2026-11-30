@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 // Auf 2.49.1 wie die übrigen Functions (28.10.2026, Projektregel: exakte, einheitliche Version).
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -210,7 +211,7 @@ serve(async (req) => {
   if (!authHeader?.startsWith('Bearer ')) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
-  const authClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: authHeader } } });
+  const authClient = createClient(Deno.env.get('SUPABASE_URL')!, oeffentlicherSchluessel(), { global: { headers: { Authorization: authHeader } } });
   const { data: userData, error: authError } = await authClient.auth.getUser();
   if (authError || !userData?.user?.id) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -220,7 +221,7 @@ serve(async (req) => {
   // Function liest und schreibt mit Service-Role. Bis zum 27.10.2026 genuegte jedes
   // Login -- der Hausmeister bekam so Zahlungsdaten, die ihm die RLS verwehrt, und
   // konnte mit force:true beliebig viele KI-Aufrufe ausloesen. Wie in send-mahnung.
-  const rollenClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+  const rollenClient = createClient(Deno.env.get('SUPABASE_URL')!, dienstSchluessel());
   const { data: istAdmin, error: rolleError } = await rollenClient.rpc('is_admin', { _user_id: userData.user.id });
   if (rolleError || istAdmin !== true) {
     return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -228,7 +229,7 @@ serve(async (req) => {
 
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const supabaseKey = dienstSchluessel();
     const supabase = createClient(supabaseUrl, supabaseKey);
 
     const body = await req.json().catch(() => ({}));

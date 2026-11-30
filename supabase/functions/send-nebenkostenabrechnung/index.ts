@@ -5,6 +5,7 @@ import nodemailer from "npm:nodemailer@6.9.10";
 // Firmendaten aus _shared/firma.ts statt einer eigenen Kopie (Abnahmeprüfung 30.11.2026, Befund 2.4); Mailtext und
 // Zustellprüfung in mailText.ts, damit Vitest sie prüft
 import { FIRMA } from "../_shared/firma.ts";
+import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 import {
   absenderAdresse,
   generateEmailHtml,
@@ -125,7 +126,7 @@ serve(async (req: Request) => {
 
   const authClient = createClient(
     Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_ANON_KEY')!,
+    oeffentlicherSchluessel(),
     { global: { headers: { Authorization: authHeader } } }
   );
   const { data: userData, error: authError } = await authClient.auth.getUser();
@@ -135,7 +136,7 @@ serve(async (req: Request) => {
 
   const serviceClient = createClient(
     Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+    dienstSchluessel()
   );
   const { data: isAdmin, error: roleError } = await serviceClient.rpc('is_admin', {
     _user_id: userData.user.id,

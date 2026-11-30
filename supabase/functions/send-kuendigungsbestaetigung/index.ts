@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
 import { FIRMA, pflichtangabenHtml, pflichtangabenText } from "../_shared/firma.ts";
+import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 
 /**
  * Verschickt die Kündigungsbestätigung an die Mieter eines Vertrags.
@@ -231,7 +232,7 @@ serve(async (req: Request) => {
   }
   const authClient = createClient(
     Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_ANON_KEY')!,
+    oeffentlicherSchluessel(),
     { global: { headers: { Authorization: authHeader } } }
   );
   const { data: userData, error: authError } = await authClient.auth.getUser();
@@ -242,7 +243,7 @@ serve(async (req: Request) => {
   // Post an Mieter ist Verwaltungsarbeit — wie Mahnung und Abrechnung nur für Admins.
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+    dienstSchluessel()
   );
   const { data: istAdmin, error: rolleError } = await supabase.rpc('is_admin', { _user_id: userData.user.id });
   if (rolleError || istAdmin !== true) {

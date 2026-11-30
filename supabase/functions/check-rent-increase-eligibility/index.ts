@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1'
+import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -120,14 +121,14 @@ const handler = async (req: Request): Promise<Response> => {
   if (!authHeader?.startsWith('Bearer ')) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
-  const authClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, { global: { headers: { Authorization: authHeader } } });
+  const authClient = createClient(Deno.env.get('SUPABASE_URL')!, oeffentlicherSchluessel(), { global: { headers: { Authorization: authHeader } } });
   const { data: userData, error: authError } = await authClient.auth.getUser();
   if (authError || !userData?.user?.id) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
   }
   // Die Antwort enthält Mieten und Kontaktdaten aller Mieter, gelesen mit Service-Role. Bis zum
   // 27.10.2026 genügte jedes Login (auch der Hausmeister). Wie in process-payments.
-  const rollenClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+  const rollenClient = createClient(Deno.env.get('SUPABASE_URL')!, dienstSchluessel());
   const { data: istAdmin, error: rolleError } = await rollenClient.rpc('is_admin', { _user_id: userData.user.id });
   if (rolleError || istAdmin !== true) {
     return new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -136,7 +137,7 @@ const handler = async (req: Request): Promise<Response> => {
   try {
     // Create Supabase client
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+    const supabaseKey = dienstSchluessel();
     const supabase = createClient(supabaseUrl, supabaseKey);
 
     console.log('Checking rent increase eligibility...');

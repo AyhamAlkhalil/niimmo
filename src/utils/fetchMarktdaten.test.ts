@@ -24,7 +24,7 @@ describe('fetch-marktdaten Freigabe', () => {
   it('erzeugt den schreibenden Service-Role-Client erst nach der Freigabe', () => {
     const serve = quelle.slice(quelle.indexOf('Deno.serve('));
     expect(serve.indexOf('await freigabe(req)')).toBeGreaterThan(-1);
-    expect(serve.indexOf('await freigabe(req)')).toBeLessThan(serve.indexOf('SUPABASE_SERVICE_ROLE_KEY'));
+    expect(serve.indexOf('await freigabe(req)')).toBeLessThan(serve.indexOf('dienstSchluessel()'));
   });
 
   it('schickt im Cron-Job den Schlüssel aus dem Vault, nie einen Wert im Befehl', () => {

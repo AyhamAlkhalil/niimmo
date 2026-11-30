@@ -1,6 +1,7 @@
 // Exakte Version (28.10.2026): Ein unversionierter Import zog still jede neue 2.x und brachte so die agent-api zum Absturz
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1'
 import { leseVpiReihe, vpiQuelle } from '../_shared/vpiReihe.ts'
+import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 
 // Diese Edge Function ruft pg_cron monatlich auf (Job niimmo-fetch-marktdaten, am 1. um 04:00 UTC) und holt:
 // 1. Basiszinssatz der Bundesbank (API, CSV-Format)
@@ -50,7 +51,7 @@ async function freigabe(req: Request): Promise<Response | null> {
   if (!authHeader?.startsWith('Bearer ')) {
     return antwort({ error: 'Unauthorized' }, 401);
   }
-  const authClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+  const authClient = createClient(Deno.env.get('SUPABASE_URL')!, oeffentlicherSchluessel(), {
     global: { headers: { Authorization: authHeader } },
   });
   const { data: userData, error: authError } = await authClient.auth.getUser();
@@ -58,7 +59,7 @@ async function freigabe(req: Request): Promise<Response | null> {
     return antwort({ error: 'Unauthorized' }, 401);
   }
   // Wie process-payments und classify-nebenkosten: Rolle über is_admin, sonst 403
-  const rollenClient = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+  const rollenClient = createClient(Deno.env.get('SUPABASE_URL')!, dienstSchluessel());
   const { data: istAdmin, error: rolleError } = await rollenClient.rpc('is_admin', { _user_id: userData.user.id });
   if (rolleError || istAdmin !== true) {
     return antwort({ error: 'Forbidden' }, 403);
@@ -77,7 +78,7 @@ Deno.serve(async (req) => {
   // Freigabe erzeugt. Damit kann die Function in marktdaten schreiben (RLS: nur service_role)
   const supabase = createClient(
     Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+    dienstSchluessel()
   );
 
   const results: { basiszinssatz?: string; vpi?: string; errors: string[] } = { errors: [] };
