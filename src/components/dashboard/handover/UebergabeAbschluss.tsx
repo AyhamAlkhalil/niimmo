@@ -34,6 +34,8 @@ interface UebergabeAbschlussProps {
   onMail: () => void;
   versorger: Versorger[];
   benachrichtigt: Set<string>;
+  /** Je Versorger (typ) der Grund des letzten gescheiterten Versuchs (seit 30.11.2026) — ein Fehler bleibt sichtbar */
+  versorgerFehler?: Record<string, string>;
   onVersorger: () => void;
   /** Mieter- oder Versorgerdaten ließen sich nicht laden — kein „nicht hinterlegt“ behaupten */
   ladefehler: { mieter: boolean; versorger: boolean };
@@ -77,6 +79,7 @@ export const UebergabeAbschluss = ({
   onMail,
   versorger,
   benachrichtigt,
+  versorgerFehler = {},
   onVersorger,
   ladefehler,
   onNeuLaden,
@@ -171,18 +174,27 @@ export const UebergabeAbschluss = ({
               <ul className="space-y-1.5">
                 {versorger.map((v) => {
                   const erledigt = benachrichtigt.has(v.typ);
+                  const fehler = !erledigt ? versorgerFehler[v.typ] : undefined;
                   return (
                     <li key={v.typ} className="flex items-start gap-2 text-sm">
                       {erledigt ? (
                         <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
+                      ) : fehler ? (
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
                       ) : (
                         <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                       )}
                       <span className="min-w-0">
                         <span className="font-medium">{v.label}</span>
                         {v.name && <span className="text-muted-foreground"> · {v.name}</span>}
-                        <span className={cn("block text-xs", erledigt ? "text-success" : "text-muted-foreground")}>
-                          {!v.email ? "keine Mailadresse hinterlegt" : erledigt ? "benachrichtigt" : "noch nicht benachrichtigt"}
+                        <span className={cn("block break-words text-xs", erledigt ? "text-success" : fehler ? "text-destructive" : "text-muted-foreground")}>
+                          {!v.email
+                            ? "keine Mailadresse hinterlegt"
+                            : erledigt
+                              ? "benachrichtigt"
+                              : fehler
+                                ? `nicht benachrichtigt — ${fehler}`
+                                : "noch nicht benachrichtigt"}
                         </span>
                       </span>
                     </li>

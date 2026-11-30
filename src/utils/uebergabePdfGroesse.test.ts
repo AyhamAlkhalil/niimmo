@@ -182,7 +182,8 @@ describe('Mail-Dialoge', () => {
   it('behaupten den Anhang nicht mehr fest, sondern zeigen ihn aus der Größe', () => {
     for (const quelle of [mieterDialog, versorgerDialog]) {
       expect(quelle).toMatch(/<AnhangHinweis bytes=\{pdfBytes\} \/>/);
-      expect(quelle).toMatch(/anhangAusAntwort\(response\.data\)/);
+      // Seit 30.11.2026 über lib/uebergabeMailSenden.ts: die Antwort heißt dort `daten`
+      expect(quelle).toMatch(/anhangAusAntwort\((versand|ergebnis)\.daten\)/);
     }
     expect(versand.match(/pdfBytes=\{pdfBytes\}/g)).toHaveLength(2);
     expect(uebergabe.match(/pdfBytes=\{savedPdfBytes\}/g)).toHaveLength(2);

@@ -10,9 +10,10 @@ import { Loader2, Mail, Send, AlertCircle, AlertTriangle, CheckCircle2, Plus, X 
 import { format, isToday } from "date-fns";
 import { cn } from "@/lib/utils";
 import { de } from "date-fns/locale";
-import { funktionsFehlertext, mailadressen, versandAuswerten } from "@/utils/uebergabeMail";
+import { mailadressen, versandAuswerten } from "@/utils/uebergabeMail";
 import { AnhangHinweis } from "./AnhangHinweis";
-import { anhangAusAntwort } from "@/utils/uebergabePdfGroesse";
+import { anhangAusAntwort, mailAnhangStufe } from "@/utils/uebergabePdfGroesse";
+import { offenText, uebergabeMailSenden } from "@/lib/uebergabeMailSenden";
 
 interface Mieter {
   id: string;
@@ -208,8 +209,9 @@ Ihre Hausverwaltung`
     setIsSending(true);
 
     try {
-      const response = await supabase.functions.invoke("send-uebergabe-email", {
-        body: {
+      // Mit Zeitlimit; ohne Antwort zählt, was laut Mail-Protokoll ankam (lib/uebergabeMailSenden.ts, 30.11.2026)
+      const versand = await uebergabeMailSenden(
+        {
           recipients: allRecipients,
           subject: emailSubject,
           body: emailBody,
@@ -217,18 +219,28 @@ Ihre Hausverwaltung`
           uebergabeDatum: format(uebergabeDatum, "yyyy-MM-dd"),
           pdfPath: pdfPfad,
         },
-      });
-
-      if (response.error) {
-        throw new Error(await funktionsFehlertext(response.error, response.error.message || "Unbekannter Fehler"));
-      }
+        "Unbekannter Fehler"
+      );
+      if (versand.art === "fehler") throw new Error(versand.text);
 
       // Die Function meldet je Adresse, ob sie angenommen wurde. Bis zum
       // 19.10.2026 zählte der Dialog einfach alle Empfänger als versendet.
-      const { gesendet, fehlgeschlagen, gruende } = versandAuswerten(response.data, allRecipients.map((r) => r.email));
+      let gesendet: string[];
+      let fehlgeschlagen: string[];
+      let gruende: Record<string, string> = {};
       // Ab 20 MB geht die Mail ohne Protokoll hinaus — dann hat der Mieter die Mail, aber nicht das Protokoll
       // (Abnahmeprüfung 30.11.2026)
-      const anhang = anhangAusAntwort(response.data);
+      let anhang: { weggelassen: boolean; hinweis: string | null };
+      if (versand.art === "offen") {
+        gesendet = versand.zugestellt;
+        fehlgeschlagen = allRecipients.map((r) => r.email).filter((a) => !gesendet.some((g) => g.toLowerCase() === a.toLowerCase()));
+        gruende = Object.fromEntries(fehlgeschlagen.map((a) => [a, offenText(versand)]));
+        // Ohne Antwort fehlt die Rückmeldung zum Anhang; ab 20 MB lässt ihn die Function immer weg
+        anhang = { weggelassen: mailAnhangStufe(pdfBytes) === "ohne_anhang", hinweis: null };
+      } else {
+        ({ gesendet, fehlgeschlagen, gruende } = versandAuswerten(versand.daten, allRecipients.map((r) => r.email)));
+        anhang = anhangAusAntwort(versand.daten);
+      }
       if (gesendet.length > 0) {
         setBisherVersendet((vorher) => ({
           adressen: [...new Set([...(vorher?.adressen ?? []), ...gesendet])],
@@ -446,7 +458,8 @@ Ihre Hausverwaltung`
               <Textarea
                 value={emailBody}
                 onChange={(e) => setEmailBody(e.target.value)}
-                className="min-h-[180px] resize-none"
+                // text-base auf dem Handy: Unter 16 px zoomt iOS Safari beim Antippen in die Seite
+                className="min-h-[180px] resize-none text-base sm:text-sm"
               />
             </div>
 

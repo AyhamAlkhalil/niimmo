@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { funktionsFehlertext, istMailadresse, mailadressen, versandAuswerten } from "./uebergabeMail";
+import { funktionsFehlertext, istMailadresse, mailadressen, versandAuswerten, versorgerVorauswahl, zustellungLautProtokoll } from "./uebergabeMail";
 
 describe("versandAuswerten", () => {
   it("trennt angenommene von abgelehnten Adressen", () => {
@@ -77,5 +77,84 @@ describe("funktionsFehlertext", () => {
     expect(await funktionsFehlertext({ context: { json: async () => { throw new Error("kein JSON"); } } }, "Ersatz")).toBe("Ersatz");
     expect(await funktionsFehlertext(null, "Ersatz")).toBe("Ersatz");
     expect(await funktionsFehlertext({ context: { json: async () => ({}) } }, "Ersatz")).toBe("Ersatz");
+  });
+});
+
+describe("versorgerVorauswahl", () => {
+  const drei = [
+    { typ: "strom", email: "strom@example.org" },
+    { typ: "gas", email: "gas@example.org" },
+    { typ: "wasser", email: "wasser@example.org" },
+  ];
+
+  it("hakt alle Versorger mit gültiger Adresse an — kein Tippen auf einen Haken nötig", () => {
+    expect([...versorgerVorauswahl(drei)]).toEqual(["strom", "gas", "wasser"]);
+  });
+
+  it("ohne oder mit ungültiger Adresse nicht", () => {
+    const r = versorgerVorauswahl([
+      { typ: "strom", email: "" },
+      { typ: "gas", email: "gas@example" },
+      { typ: "wasser", email: null },
+    ]);
+    expect(r.size).toBe(0);
+  });
+
+  it("schon benachrichtigte nicht noch einmal", () => {
+    const r = versorgerVorauswahl(drei, { strom: ["STROM@example.org"] });
+    expect([...r]).toEqual(["gas", "wasser"]);
+  });
+
+  it("zwei Adressen in einem Feld: erst benachrichtigt, wenn beide die Mail haben", () => {
+    const zwei = [{ typ: "strom", email: "a@example.org, b@example.org" }];
+    expect(versorgerVorauswahl(zwei, { strom: ["a@example.org"] }).has("strom")).toBe(true);
+    expect(versorgerVorauswahl(zwei, { strom: ["a@example.org", "b@example.org"] }).has("strom")).toBe(false);
+  });
+
+  it("Auswahl aus einem alten Entwurf geht vor, soweit die Adresse taugt", () => {
+    expect([...versorgerVorauswahl(drei, {}, ["gas"])]).toEqual(["gas"]);
+    expect(versorgerVorauswahl([{ typ: "gas", email: "" }], {}, ["gas"]).size).toBe(0);
+  });
+});
+
+describe("zustellungLautProtokoll", () => {
+  it("nimmt die angenommenen Adressen aus der Nutzlast", () => {
+    const r = zustellungLautProtokoll(
+      [{ status: "gesendet", empfaenger: ["gas@example.org"], fehler: null, nutzlast: { zugestellt: ["gas@example.org"] } }],
+      ["Gas@example.org"]
+    );
+    expect(r).toEqual({ zugestellt: ["Gas@example.org"], laeuftNoch: false });
+  });
+
+  it("ein Versand auf `entwurf` heißt: läuft noch oder brach ab", () => {
+    const r = zustellungLautProtokoll([{ status: "entwurf", empfaenger: ["gas@example.org"], fehler: null, nutzlast: {} }], ["gas@example.org"]);
+    expect(r).toEqual({ zugestellt: [], laeuftNoch: true });
+  });
+
+  it("abgelehnte Adressen zählen nicht", () => {
+    const r = zustellungLautProtokoll(
+      [{ status: "gesendet", empfaenger: ["a@example.org", "b@example.org"], fehler: "b@example.org: Postfach voll", nutzlast: {} }],
+      ["a@example.org", "b@example.org"]
+    );
+    expect(r.zugestellt).toEqual(["a@example.org"]);
+  });
+
+  it("eine abgelehnte längere Adresse macht die kürzere nicht zur abgelehnten", () => {
+    const r = zustellungLautProtokoll(
+      [{ status: "gesendet", empfaenger: ["mueller@x.de", "hans.mueller@x.de"], fehler: "hans.mueller@x.de: unbekannt", nutzlast: {} }],
+      ["mueller@x.de", "hans.mueller@x.de"]
+    );
+    expect(r.zugestellt).toEqual(["mueller@x.de"]);
+  });
+
+  it("Zeilen an andere Empfänger und gescheiterte Läufe zählen nicht", () => {
+    const r = zustellungLautProtokoll(
+      [
+        { status: "gesendet", empfaenger: ["mieter@example.org"], fehler: null, nutzlast: { zugestellt: ["mieter@example.org"] } },
+        { status: "fehler", empfaenger: ["gas@example.org"], fehler: "SMTP", nutzlast: {} },
+      ],
+      ["gas@example.org"]
+    );
+    expect(r).toEqual({ zugestellt: [], laeuftNoch: false });
   });
 });

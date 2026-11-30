@@ -450,6 +450,8 @@ export const UebergabeDialog = ({
   const [mailOhneProtokollAn, setMailOhneProtokollAn] = useState<string[]>([]);
   // Versorger (typ), die schon benachrichtigt sind
   const [versorgerBenachrichtigt, setVersorgerBenachrichtigt] = useState<Set<string>>(() => new Set());
+  // Je Versorger der Grund des letzten gescheiterten Versuchs — bleibt im Abschluss stehen
+  const [versorgerFehler, setVersorgerFehler] = useState<Record<string, string>>({});
 
   // Versorger confirmation dialog
   const [showVersorgerDialog, setShowVersorgerDialog] = useState(false);
@@ -2222,6 +2224,7 @@ export const UebergabeDialog = ({
       onMail={() => setShowEmailDialog(true)}
       versorger={versorgerData}
       benachrichtigt={versorgerBenachrichtigt}
+      versorgerFehler={versorgerFehler}
       onVersorger={() => setShowVersorgerDialog(true)}
       ladefehler={{ mieter: ladeFehler.mieter, versorger: ladeFehler.versorger }}
       onNeuLaden={() => setLadeVersuch((v) => v + 1)}
@@ -2462,7 +2465,11 @@ export const UebergabeDialog = ({
       initialSelected={versorgerSelected}
       pdfPfad={savedPdfPath}
       pdfBytes={savedPdfBytes}
-      onVersendet={(typen) => setVersorgerBenachrichtigt((vorher) => new Set([...vorher, ...typen]))}
+      onVersendet={(typen) => {
+        setVersorgerBenachrichtigt((vorher) => new Set([...vorher, ...typen]));
+        setVersorgerFehler((vorher) => Object.fromEntries(Object.entries(vorher).filter(([typ]) => !typen.includes(typ))));
+      }}
+      onFehlgeschlagen={(gruende) => setVersorgerFehler((vorher) => ({ ...vorher, ...gruende }))}
     />
   );
 

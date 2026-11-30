@@ -226,6 +226,8 @@ const VersandInhalt = ({
   onVersorgerZu,
   onVersendet,
 }: VersandInhaltProps) => {
+  // Je Versorger der Grund des letzten gescheiterten Versuchs (seit 30.11.2026); das Mail-Protokoll kennt ihn nicht
+  const [versorgerFehler, setVersorgerFehler] = useState<Record<string, string>>({});
   const { vertrag, mieter, versorger, ablesungen, mails, protokolle, ohneProtokoll } = daten;
   // Größe je Protokoll aus `dokumente.groesse_bytes` (Abnahmeprüfung 30.11.2026): Ab 15 MB warnt die Ansicht, ab 20 MB
   // geht die Mail ohne Anhang. Dieselbe Datei kann doppelt eingetragen sein — die erste bekannte Größe gilt.
@@ -458,6 +460,7 @@ const VersandInhalt = ({
           onMail={() => oeffnen("mail")}
           versorger={versorger}
           benachrichtigt={stand.benachrichtigt}
+          versorgerFehler={versorgerFehler}
           onVersorger={() => oeffnen("versorger")}
           ladefehler={{ mieter: false, versorger: false }}
           onNeuLaden={onNeuLaden}
@@ -514,7 +517,11 @@ const VersandInhalt = ({
           pdfPfad={protokoll!.pfad}
           pdfBytes={pdfBytes}
           bereitsZugestellt={bereitsZugestellt}
-          onVersendet={onVersendet}
+          onVersendet={(typen) => {
+            setVersorgerFehler((vorher) => Object.fromEntries(Object.entries(vorher).filter(([typ]) => !typen.includes(typ))));
+            onVersendet();
+          }}
+          onFehlgeschlagen={(gruende) => setVersorgerFehler((vorher) => ({ ...vorher, ...gruende }))}
         />
       )}
     </div>

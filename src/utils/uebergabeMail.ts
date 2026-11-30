@@ -84,3 +84,82 @@ export function versandAuswerten(antwort: unknown, alleAdressen: string[]): Vers
   }
   return { gesendet, fehlgeschlagen, gruende };
 }
+
+/**
+ * Welche Versorger beim Öffnen der Benachrichtigung angehakt sind (seit 30.11.2026).
+ *
+ * Bis dahin war keiner angehakt, und jeder angehakte klappte Betreff und ein großes
+ * Textfeld auf. Auf dem iPhone ließ sich so am 26. und 30.11.2026 bei drei Versorgern
+ * keiner benachrichtigen, die Mail an den Mieter ging dagegen raus — sie braucht keinen
+ * Haken. Jetzt sind alle angehakt, die eine gültige Adresse haben und noch nicht jede
+ * Adresse die Mail hat; der Knopf nennt die Zahl, abwählen bleibt möglich.
+ *
+ * `frueher`: Auswahl aus einem Entwurf vor dem 20.10.2026 (dort im Formular angehakt) —
+ * sie gilt, soweit die Adressen taugen.
+ */
+export function versorgerVorauswahl(
+  versorger: Array<{ typ: string; email: string | null | undefined }>,
+  zugestellt: Record<string, string[]> = {},
+  frueher?: Iterable<string> | null
+): Set<string> {
+  const tauglich = versorger.filter((v) => !!mailadressen(v.email));
+  const alt = new Set(frueher ?? []);
+  if (alt.size > 0) return new Set(tauglich.filter((v) => alt.has(v.typ)).map((v) => v.typ));
+  return new Set(
+    tauglich
+      .filter((v) => {
+        const schon = new Set((zugestellt[v.typ] ?? []).map((a) => a.toLowerCase()));
+        return !(mailadressen(v.email) ?? []).every((a) => schon.has(a.toLowerCase()));
+      })
+      .map((v) => v.typ)
+  );
+}
+
+/** Steht die Adresse am Anfang eines Abschnitts im Fehlertext „adresse: Grund; adresse: Grund“? (wie uebergabeVersand.ts) */
+function imFehlertext(fehler: string | null, adresse: string): boolean {
+  if (!fehler) return false;
+  const maskiert = adresse.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|;\\s*)${maskiert}:`, "i").test(fehler);
+}
+
+/** Zeile aus `mails`, soweit sie für die Nachprüfung gebraucht wird */
+export interface ProtokollMail {
+  status: string;
+  empfaenger: string[] | null;
+  fehler: string | null;
+  nutzlast: unknown;
+}
+
+/**
+ * Wer laut Mail-Protokoll eine Mail bekommen hat — für einen Versand ohne Antwort
+ * (Zeitlimit, Funkloch, Wechsel in eine andere App). send-uebergabe-email legt vor dem
+ * Senden eine Zeile mit Status `entwurf` an und setzt sie danach auf `gesendet` oder
+ * `fehler`, mit den angenommenen Adressen in `nutzlast.zugestellt`. Ohne diese Liste
+ * (ältere Zeilen) gilt jede Adresse als zugestellt, die nicht im Fehlertext steht.
+ *
+ * `laeuftNoch`: Eine Zeile steht noch auf `entwurf` — der Versand ist nicht beendet
+ * oder brach ab; ob die Mail ankommt, ist offen.
+ */
+export function zustellungLautProtokoll(mails: ProtokollMail[], adressen: string[]): { zugestellt: string[]; laeuftNoch: boolean } {
+  const gesucht = new Map(adressen.map((a) => [a.toLowerCase(), a]));
+  const zugestellt = new Map<string, string>();
+  let laeuftNoch = false;
+  for (const mail of mails) {
+    const empfaenger = (mail.empfaenger ?? []).map((a) => a.toLowerCase());
+    if (!empfaenger.some((a) => gesucht.has(a))) continue;
+    if (mail.status === "entwurf") {
+      laeuftNoch = true;
+      continue;
+    }
+    if (mail.status !== "gesendet") continue;
+    const n = mail.nutzlast && typeof mail.nutzlast === "object" ? (mail.nutzlast as Record<string, unknown>) : {};
+    const liste = Array.isArray(n.zugestellt)
+      ? n.zugestellt.filter((x): x is string => typeof x === "string").map((a) => a.toLowerCase())
+      : empfaenger.filter((a) => !imFehlertext(mail.fehler, a));
+    for (const a of liste) {
+      const original = gesucht.get(a);
+      if (original) zugestellt.set(a, original);
+    }
+  }
+  return { zugestellt: [...zugestellt.values()], laeuftNoch };
+}
