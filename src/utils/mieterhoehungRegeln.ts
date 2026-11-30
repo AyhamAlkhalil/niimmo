@@ -182,6 +182,8 @@ export interface ErhoehungsVorgang {
   neue_betriebskosten: number | string | null;
   status: string | null;
   zugestimmt_am?: string | null;
+  /** 'index' seit 30.11.2026: Anpassung nach § 557b BGB, auch an einem Indexvertrag möglich */
+  begruendungsart?: string | null;
 }
 
 /**
@@ -277,13 +279,17 @@ export function erhoehungUeberfaellig(v: Pick<ErhoehungsVorgang, 'status' | 'wir
  * in der Datenbank (Review 28.10.2026): Staffel- oder Indexmiete (§§ 557a Abs. 2, 557b Abs. 2 BGB) und ein
  * Vertragsende vor dem Wirksamwerden. vertragsende wie getVertragsende(): ende_datum, sonst
  * kuendigungsdatum. Gibt den Hinweis der Datenbank zurück oder null.
+ * Seit 30.11.2026 ist an einem Indexvertrag die Indexanpassung selbst möglich (begruendungsart 'index',
+ * Migration 20261130100000); an einem Staffelvertrag bleibt alles gesperrt.
  */
 export function zustimmungHindernis(vertrag: {
   mietanpassungArt?: string | null;
   vertragsende?: string | null;
   wirksamAbIso: string;
+  begruendungsart?: string | null;
 }): 'STAFFEL_ODER_INDEX' | 'VERTRAG_ENDET_VORHER' | null {
-  if (vertrag.mietanpassungArt === 'staffel' || vertrag.mietanpassungArt === 'index') return 'STAFFEL_ODER_INDEX';
+  if (vertrag.mietanpassungArt === 'staffel') return 'STAFFEL_ODER_INDEX';
+  if (vertrag.mietanpassungArt === 'index' && vertrag.begruendungsart !== 'index') return 'STAFFEL_ODER_INDEX';
   if (vertrag.vertragsende && vertrag.vertragsende.slice(0, 10) < vertrag.wirksamAbIso.slice(0, 10)) return 'VERTRAG_ENDET_VORHER';
   return null;
 }
@@ -295,7 +301,7 @@ export function ueberfaelligGrund(
   aktuelleBetriebskosten: number,
   vertrag: { mietanpassungArt?: string | null; vertragsende?: string | null } = {}
 ): string {
-  const hindernis = v.wirksam_ab ? zustimmungHindernis({ ...vertrag, wirksamAbIso: v.wirksam_ab }) : null;
+  const hindernis = v.wirksam_ab ? zustimmungHindernis({ ...vertrag, wirksamAbIso: v.wirksam_ab, begruendungsart: v.begruendungsart }) : null;
   if (hindernis) return uebernahmeMeldung(hindernis);
   if (uebernahmeKonflikt(v, aktuelleKaltmiete, aktuelleBetriebskosten)) {
     return 'Die Miete am Vertrag hat sich seit dem Verlangen geändert, deshalb wurde nicht automatisch übernommen.';

@@ -1,5 +1,6 @@
 // Exakte Version (28.10.2026): Ein unversionierter Import zog still jede neue 2.x und brachte so die agent-api zum Absturz
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1'
+import { leseVpiReihe, vpiQuelle } from '../_shared/vpiReihe.ts'
 
 // Diese Edge Function ruft pg_cron monatlich auf (Job niimmo-fetch-marktdaten, am 1. um 04:00 UTC) und holt:
 // 1. Basiszinssatz der Bundesbank (API, CSV-Format)
@@ -148,50 +149,32 @@ Deno.serve(async (req) => {
       throw new Error(`Destatis CSV returned ${vpiRes.status}`);
     }
 
-    const csvText = await vpiRes.text();
-    const lines = csvText.split('\n').filter(l => l.trim());
+    // Die ganze Reihe ab 2000, je Monat eine Zeile mit Stichtag Monatserster (30.11.2026, Indexmiete-Rechner).
+    // Bis dahin nur die letzte Zeile: Der Stand bei Mietbeginn fehlte, ein ausgelassener Lauf hinterließ eine Lücke.
+    // Der Upsert ersetzt auch eine Korrektur von der Startseite für denselben Monat durch den amtlichen Wert.
+    const reihe = leseVpiReihe(await vpiRes.text());
+    const letzter = reihe.werte[reihe.werte.length - 1];
 
-    // CSV-Struktur (Semikolon-getrennt, Komma-Dezimal):
-    // Datum; Originalwert 2020=100; Veränderung gg. Vorjahr %; ...
-    // 01/02/2026; 123,1; 1,9; ...
-    let latestDate = '';
-    let latestValue = 0;
-
-    for (const line of lines) {
-      const parts = line.split(';').map(p => p.trim());
-      if (parts.length >= 2) {
-        const dateStr = parts[0]; // DD/MM/YYYY
-        const dateMatch = dateStr.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-        if (dateMatch) {
-          const valueStr = parts[1].replace(',', '.');
-          const value = parseFloat(valueStr);
-          if (!isNaN(value) && value > 0) {
-            latestDate = dateStr;
-            latestValue = value;
-          }
-        }
-      }
-    }
-
-    if (latestDate && latestValue > 0) {
-      // DD/MM/YYYY -> YYYY-MM-DD
-      const dateMatch = latestDate.match(/^(\d{2})\/(\d{2})\/(\d{4})$/)!;
-      const stichtag = `${dateMatch[3]}-${dateMatch[2]}-${dateMatch[1]}`;
-
-      const { error } = await supabase.from('marktdaten').upsert({
-        typ: 'vpi',
-        wert: latestValue,
-        stichtag,
-        quelle: 'Destatis Open Data (VPI Gesamtindex, 2020=100)',
-        abgerufen_am: new Date().toISOString(),
-      }, {
-        onConflict: 'typ,stichtag'
-      });
+    // Ohne Basisjahr in der Kopfzeile hat sich das Format geändert: nichts schreiben, statt still „2020=100“ zu behaupten
+    if (letzter && reihe.basisjahr === null) {
+      results.errors.push('VPI: Basisjahr nicht in der Kopfzeile gefunden, nichts gespeichert');
+    } else if (letzter) {
+      const abgerufenAm = new Date().toISOString();
+      const { error } = await supabase.from('marktdaten').upsert(
+        reihe.werte.map(({ monat, wert }) => ({
+          typ: 'vpi',
+          wert,
+          stichtag: `${monat}-01`,
+          quelle: vpiQuelle(reihe.basisjahr),
+          abgerufen_am: abgerufenAm,
+        })),
+        { onConflict: 'typ,stichtag' }
+      );
 
       if (error) {
         results.errors.push(`VPI DB-Fehler: ${error.message}`);
       } else {
-        results.vpi = `${latestValue} (Stichtag: ${stichtag}, Basis 2020=100)`;
+        results.vpi = `${reihe.werte.length} Monate bis ${letzter.monat}, zuletzt ${letzter.wert} (Basis ${reihe.basisjahr ?? 2020}=100)`;
       }
     } else {
       results.errors.push('VPI: Kein gueltiger Wert im CSV gefunden');

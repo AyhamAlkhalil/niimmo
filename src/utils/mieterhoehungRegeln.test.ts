@@ -349,6 +349,12 @@ describe('Vereinbarte, noch nicht übernommene Erhöhung', () => {
     expect(zustimmungHindernis({ mietanpassungArt: 'staffel', wirksamAbIso: '2027-01-01' })).toBe('STAFFEL_ODER_INDEX');
     expect(zustimmungHindernis({ mietanpassungArt: 'index', wirksamAbIso: '2027-01-01' })).toBe('STAFFEL_ODER_INDEX');
     expect(zustimmungHindernis({ vertragsende: '2026-12-31', wirksamAbIso: '2027-01-01' })).toBe('VERTRAG_ENDET_VORHER');
+    // Seit 30.11.2026 (Migration 20261130100000): An der Indexmiete ist die Indexanpassung selbst möglich, an der Staffel nicht
+    expect(zustimmungHindernis({ mietanpassungArt: 'index', wirksamAbIso: '2027-01-01', begruendungsart: 'index' })).toBeNull();
+    expect(zustimmungHindernis({ mietanpassungArt: 'index', wirksamAbIso: '2027-01-01', begruendungsart: 'vereinbarung' })).toBe('STAFFEL_ODER_INDEX');
+    expect(zustimmungHindernis({ mietanpassungArt: 'staffel', wirksamAbIso: '2027-01-01', begruendungsart: 'index' })).toBe('STAFFEL_ODER_INDEX');
+    expect(zustimmungHindernis({ mietanpassungArt: 'keine', wirksamAbIso: '2027-01-01', begruendungsart: 'index' })).toBeNull();
+    expect(ueberfaelligGrund({ ...v, begruendungsart: 'index' }, 500, 100, { mietanpassungArt: 'index' })).toMatch(/nicht übernommen/);
   });
 
   it('nennt den Grund einer überfälligen Erhöhung', () => {

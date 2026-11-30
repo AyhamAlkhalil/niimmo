@@ -21,7 +21,7 @@ export function useVereinbarteMieterhoehung(mietvertragId: string | null | undef
     queryFn: async (): Promise<ErhoehungsVorgang | null> => {
       const { data, error } = await supabase
         .from("mieterhoehungen")
-        .select("id, verlangt_am, wirksam_ab, zugestimmt_am, alte_kaltmiete, alte_betriebskosten, neue_kaltmiete, neue_betriebskosten, status")
+        .select("id, verlangt_am, wirksam_ab, zugestimmt_am, alte_kaltmiete, alte_betriebskosten, neue_kaltmiete, neue_betriebskosten, status, begruendungsart")
         .eq("mietvertrag_id", mietvertragId as string)
         .eq("status", "zugestimmt")
         .order("wirksam_ab", { ascending: false })

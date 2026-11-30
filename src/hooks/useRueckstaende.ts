@@ -206,7 +206,7 @@ export const useMietkonto = () =>
         // Im Voraus vereinbarte Erhöhungen für den Pfeil zum nächsten Monat (sollFolgemonat); nur noch offene
         supabase
           .from('mieterhoehungen')
-          .select('mietvertrag_id, status, wirksam_ab, alte_kaltmiete, neue_kaltmiete, alte_betriebskosten, neue_betriebskosten')
+          .select('mietvertrag_id, status, wirksam_ab, alte_kaltmiete, neue_kaltmiete, alte_betriebskosten, neue_betriebskosten, begruendungsart')
           .eq('status', 'zugestimmt'),
       ]);
 

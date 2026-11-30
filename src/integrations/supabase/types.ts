@@ -1608,6 +1608,10 @@ export type Database = {
           erstellt_am: string
           erstellt_von: string | null
           id: string
+          index_alt_monat: string | null
+          index_alt_wert: number | null
+          index_neu_monat: string | null
+          index_neu_wert: number | null
           mietvertrag_id: string
           neue_betriebskosten: number
           neue_kaltmiete: number
@@ -1628,6 +1632,10 @@ export type Database = {
           erstellt_am?: string
           erstellt_von?: string | null
           id?: string
+          index_alt_monat?: string | null
+          index_alt_wert?: number | null
+          index_neu_monat?: string | null
+          index_neu_wert?: number | null
           mietvertrag_id: string
           neue_betriebskosten?: number
           neue_kaltmiete: number
@@ -1648,6 +1656,10 @@ export type Database = {
           erstellt_am?: string
           erstellt_von?: string | null
           id?: string
+          index_alt_monat?: string | null
+          index_alt_wert?: number | null
+          index_neu_monat?: string | null
+          index_neu_wert?: number | null
           mietvertrag_id?: string
           neue_betriebskosten?: number
           neue_kaltmiete?: number
@@ -3175,7 +3187,12 @@ export type Database = {
         Returns: Json
       }
       mieterhoehung_zustimmung_pruefen: {
-        Args: { p_id: string; p_mietvertrag_id: string; p_wirksam_ab: string }
+        Args: {
+          p_begruendungsart: string
+          p_id: string
+          p_mietvertrag_id: string
+          p_wirksam_ab: string
+        }
         Returns: undefined
       }
       mieterhoehung_zustimmung_zuruecknehmen: {

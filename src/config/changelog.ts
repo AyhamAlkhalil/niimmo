@@ -37,6 +37,13 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.22.0",
+    datum: "2026-11-30",
+    aenderungen: [
+      { art: "neu", titel: "Indexmiete berechnen und als Mieterhöhung erfassen" },
+    ],
+  },
+  {
     version: "1.21.0",
     datum: "2026-11-27",
     aenderungen: [

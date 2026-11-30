@@ -31,6 +31,8 @@ export interface Mieterhoehungsvorgang {
   neue_kaltmiete: number | string;
   alte_betriebskosten: number | string | null;
   neue_betriebskosten: number | string | null;
+  /** 'index' übernimmt der Nachtlauf auch an einem Indexvertrag (seit 30.11.2026) */
+  begruendungsart?: string | null;
 }
 
 export interface SollFolgemonat {
@@ -77,7 +79,7 @@ function gueltigAm(v: FolgemonatVertrag, ersterTag: string, heute: string, vorga
   const vorgang = vorgaenge
     .filter((m) => m.mietvertrag_id === v.id && m.status === 'zugestimmt' && m.wirksam_ab.slice(0, 10) <= ersterTag)
     .filter((m) => !erhoehungUeberfaellig(m, heute))
-    .filter((m) => !zustimmungHindernis({ mietanpassungArt: v.mietanpassung_art, vertragsende: getVertragsende(v), wirksamAbIso: m.wirksam_ab }))
+    .filter((m) => !zustimmungHindernis({ mietanpassungArt: v.mietanpassung_art, vertragsende: getVertragsende(v), wirksamAbIso: m.wirksam_ab, begruendungsart: m.begruendungsart }))
     .sort((a, b) => a.wirksam_ab.localeCompare(b.wirksam_ab))
     .pop();
   if (vorgang) {

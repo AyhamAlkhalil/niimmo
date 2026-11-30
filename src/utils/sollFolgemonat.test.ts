@@ -51,6 +51,14 @@ describe('sollFolgemonat', () => {
     expect(r).toMatchObject({ kaltmiete: 500 + 500 + 560, gesamt: 1860 });
   });
 
+  it('zählt die Indexanpassung an einem Indexvertrag (seit 30.11.2026)', () => {
+    const r = sollFolgemonat([vertrag('index', 500, 100, { mietanpassung_art: 'index' })], [{
+      mietvertrag_id: 'index', alte_kaltmiete: 500, status: 'zugestimmt', wirksam_ab: '2026-11-01', neue_kaltmiete: 520,
+      alte_betriebskosten: 100, neue_betriebskosten: 100, begruendungsart: 'index',
+    }], am29Okt);
+    expect(r).toMatchObject({ kaltmiete: 520, gesamt: 620 });
+  });
+
   it('nimmt die Staffelstufe zum Ersten, nicht eine schon übernommene oder spätere', () => {
     const plan = [
       { gueltig_ab: '2025-11-01', kaltmiete: 500 },

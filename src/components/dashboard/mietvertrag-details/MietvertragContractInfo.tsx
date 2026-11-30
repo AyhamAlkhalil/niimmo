@@ -1,13 +1,13 @@
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { AlertCircle, Copy, Check, Mail, Phone, Building2, Square, XCircle, AlertTriangle, RotateCcw, FileCheck, IdCard } from "lucide-react";
+import { AlertCircle, Copy, Check, Mail, Phone, Building2, Square, XCircle, AlertTriangle, RotateCcw, FileCheck, IdCard, TrendingUp } from "lucide-react";
 import { MietvertragEditableField } from "./MietvertragEditableField";
 import { MahnstufeIndicator } from "../MahnstufeIndicator";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useEditableField } from "@/hooks/useEditableField";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { RUECKLASTSCHRIFT_GEBUEHR_EUR } from "@/constants/config";
 import { toast } from "sonner";
 import { getVertragsende } from "@/utils/contractUtils";
@@ -20,6 +20,7 @@ import { useAppBenutzer } from "@/hooks/useAppBenutzer";
 import { kurzName } from "@/utils/benutzerName";
 import { versandZeileText, type MahnungVersandZeile } from "@/utils/mahnungVersand";
 import { MieterhoehungVereinbartZeile } from "@/components/dashboard/rent-increase/MieterhoehungVereinbartZeile";
+import { IndexmieteRechner, type IndexmieteRechnerVertrag } from "@/components/dashboard/rent-increase/IndexmieteRechner";
 
 // mahnung_versand (Migration 20261028143000) steht erst nach dem Neuerzeugen in types.ts — bis dahin ohne Tabellentyp
 const mahnungVersandTabelle = () => (supabase as unknown as SupabaseClient).from("mahnung_versand");
@@ -99,6 +100,18 @@ export function MietvertragContractInfo({
   onShowKuendigungsbestaetigung,
 }: MietvertragContractInfoProps) {
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [indexRechnerOffen, setIndexRechnerOffen] = useState(false);
+  // Indexmiete-Rechner (30.11.2026): vom gespeicherten Stand des Vertrags, nicht von Eingaben der Gesamtbearbeitung
+  const indexVertrag = useMemo<IndexmieteRechnerVertrag>(() => ({
+    id: vertrag.id,
+    kaltmiete: Number(vertrag.kaltmiete || 0),
+    betriebskosten: Number(vertrag.betriebskosten || 0),
+    startDatum: vertrag.start_datum ?? null,
+    letzteMieterhoehungAm: vertrag.letzte_mieterhoehung_am ?? null,
+    mietanpassungArt: vertrag.mietanpassung_art ?? null,
+    indexBasisMonat: vertrag.index_basis_monat ?? null,
+    vertragsende: getVertragsende(vertrag) || null,
+  }), [vertrag]);
 
   const {
     startEditing,
@@ -639,6 +652,14 @@ export function MietvertragContractInfo({
                     Mahnung
                   </Button>
                 )}
+                {/* Nicht bei Staffelmiete: Daneben ist keine Indexanpassung vereinbart. Verträge mit „keine“ tragen in der
+                    Vorlage des Kunden die Indexklausel (§ 5 Ziff. 1.3), daher auch dort */}
+                {vertrag.mietanpassung_art !== 'staffel' && (
+                  <Button variant="outline" size="sm" onClick={() => setIndexRechnerOffen(true)} className="h-8 text-xs flex-1 gap-1.5">
+                    <TrendingUp className="h-3.5 w-3.5" />
+                    Indexmiete
+                  </Button>
+                )}
                 {onShowKuendigung && vertrag.status === 'aktiv' && (
                   <Button variant="destructive" size="sm" onClick={onShowKuendigung} className="h-8 text-xs flex-1 gap-1.5">
                     <XCircle className="h-3.5 w-3.5" />
@@ -647,6 +668,7 @@ export function MietvertragContractInfo({
                 )}
               </div>
             )}
+            <IndexmieteRechner open={indexRechnerOffen} onOpenChange={setIndexRechnerOffen} vertrag={indexVertrag} />
 
             {/* Bestätigung einer Mieterkündigung — auch nachträglich */}
             {vertrag.status === 'gekuendigt' && onShowKuendigungsbestaetigung && !isGlobalEditMode && (

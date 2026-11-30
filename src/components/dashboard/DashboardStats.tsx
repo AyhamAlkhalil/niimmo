@@ -6,6 +6,8 @@ import { formatEuroKompakt } from "@/utils/betragAnzeige";
 import { useState, type ReactNode } from "react";
 import { useUserRole } from "@/hooks/useUserRole";
 import { AKTUELLER_VPI_KEY, BASISZINS_PERIODEN_KEY } from "@/hooks/useBasiszinsPerioden";
+import { VPI_REIHE_KEY } from "@/hooks/useVpiReihe";
+import { IndexmieteRechner } from "@/components/dashboard/rent-increase/IndexmieteRechner";
 import { Input } from "@/components/ui/input";
 import { alsIsoTag, istLaufenderVertrag } from "@/utils/contractUtils";
 import { anstehendeVertragsenden } from "@/utils/anstehendeVertragsenden";
@@ -27,6 +29,7 @@ export const DashboardStats = ({ immobilien, onNavigateToContract, onRueckstaend
   const queryClient = useQueryClient();
   const { isAdmin } = useUserRole();
   const [editingTyp, setEditingTyp] = useState<'basiszinssatz' | 'vpi' | null>(null);
+  const [indexRechnerOffen, setIndexRechnerOffen] = useState(false);
   const [editWert, setEditWert] = useState("");
   // Bezugsmonat einer VPI-Korrektur (JJJJ-MM) und Meldung am Feld
   const [editMonat, setEditMonat] = useState("");
@@ -120,6 +123,7 @@ export const DashboardStats = ({ immobilien, onNavigateToContract, onRueckstaend
     queryClient.invalidateQueries({ queryKey: ['aktuelle-marktdaten'] });
     queryClient.invalidateQueries({ queryKey: BASISZINS_PERIODEN_KEY });
     queryClient.invalidateQueries({ queryKey: AKTUELLER_VPI_KEY });
+    queryClient.invalidateQueries({ queryKey: VPI_REIHE_KEY });
     setEditingTyp(null);
     setEditFehler(null);
   };
@@ -455,6 +459,17 @@ export const DashboardStats = ({ immobilien, onNavigateToContract, onRueckstaend
           </dt>
           <dd className="mt-1 tabular-nums text-foreground">
             {marktwert('vpi', <>{marktdaten?.vpi ? marktdaten.vpi.wert.toFixed(1) : '–'}</>, marktdaten?.vpi?.wert, '0.1', 'Verbraucherpreisindex', marktdaten?.vpi?.stichtag)}
+          </dd>
+          {/* Freier Indexmiete-Rechner (30.11.2026); am Vertrag vorbelegt über „Indexmiete“ in der Vertragsansicht */}
+          <dd className="mt-1">
+            <button
+              type="button"
+              onClick={() => setIndexRechnerOffen(true)}
+              className="rounded-sm text-xs text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+            >
+              Indexmiete berechnen
+            </button>
+            <IndexmieteRechner open={indexRechnerOffen} onOpenChange={setIndexRechnerOffen} />
           </dd>
         </div>
       </dl>

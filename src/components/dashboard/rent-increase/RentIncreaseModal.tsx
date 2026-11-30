@@ -178,7 +178,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
     (async () => {
       const { data, error } = await supabase
         .from('mieterhoehungen')
-        .select('id, verlangt_am, wirksam_ab, alte_kaltmiete, alte_betriebskosten, neue_kaltmiete, neue_betriebskosten, status, zugestimmt_am')
+        .select('id, verlangt_am, wirksam_ab, alte_kaltmiete, alte_betriebskosten, neue_kaltmiete, neue_betriebskosten, status, zugestimmt_am, begruendungsart')
         .eq('mietvertrag_id', contractData.mietvertrag_id);
       if (abgebrochen) return;
       setFruehereErhoehungen(error ? [] : (data ?? []) as typeof fruehereErhoehungen);
