@@ -34,6 +34,7 @@ import { format } from "date-fns";
 import { de } from "date-fns/locale";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   BETRKV_KATEGORIEN,
   NICHT_UMLAGEFAEHIGE_KATEGORIEN,
@@ -47,6 +48,13 @@ import {
   type KostenpositionMitArt,
 } from "@/hooks/useNebenkostenDaten";
 import { istGutschrift as istGutschriftZahlung } from "@/utils/nebenkostenGutschrift";
+import { EURO_BETRAG_HINWEIS, istUngueltigerEuroBetrag } from "@/utils/euroBetrag";
+import {
+  positionenZumSpeichern,
+  summeZeilen,
+  zeilenBetrag,
+  zuLoeschendePositionen,
+} from "@/utils/nebenkostenZahlungAufteilen";
 
 interface SplitLine {
   id: string;
@@ -159,14 +167,8 @@ export function NebenkostenSplitDialog({
 
   const zahlungBetrag = Math.abs(zahlung?.betrag || 0);
 
-  const assignedTotal = useMemo(
-    () =>
-      lines.reduce((sum, line) => {
-        const val = parseFloat(line.betrag);
-        return sum + (isNaN(val) ? 0 : val);
-      }, 0),
-    [lines]
-  );
+  // Über leseEuroBetrag (Abnahmeprüfung 30.11.2026, Befund 3.4): parseFloat las „1.200“ still als 1,20 €
+  const assignedTotal = useMemo(() => summeZeilen(lines), [lines]);
 
   const restBetrag = zahlungBetrag - assignedTotal;
   const progressPercent = zahlungBetrag > 0 ? Math.min((assignedTotal / zahlungBetrag) * 100, 100) : 0;
@@ -198,11 +200,9 @@ export function NebenkostenSplitDialog({
   const canSave = useMemo(() => {
     if (lines.length === 0 || isOverBudget) return false;
     return lines.every((line) => {
-      const betrag = parseFloat(line.betrag);
       return (
         line.kategorieId &&
-        !isNaN(betrag) &&
-        betrag > 0 &&
+        zeilenBetrag(line.betrag) !== null &&
         line.zeitraumVon &&
         line.zeitraumBis &&
         line.zeitraumBis >= line.zeitraumVon
@@ -211,61 +211,42 @@ export function NebenkostenSplitDialog({
   }, [lines, isOverBudget]);
 
   const handleSave = async () => {
-    if (!canSave) return;
+    if (!canSave || isSaving) return;
     setIsSaving(true);
 
     try {
-      const behaltenIds = lines.map((l) => l.existingPositionId).filter(Boolean) as string[];
-      const zuLoeschen = (bestehendePositionen || []).filter(
-        (p) => !behaltenIds.includes(p.id)
+      // Erst die Kostenarten (wiederholbar: eine schon angelegte wird gefunden), dann alle Positionen in EINER
+      // Transaktion (Abnahmeprüfung 30.11.2026, Befund 2.5). Bis dahin löschte, änderte und legte der Dialog Position
+      // für Position an; nach einem Teilfehler legte der zweite Klick die schon gespeicherten noch einmal an.
+      const artIdJeKategorie = new Map<string, string>();
+      for (const kategorieId of new Set(lines.map((l) => l.kategorieId))) {
+        if (!findeKategorieNachId(kategorieId)) continue;
+        artIdJeKategorie.set(
+          kategorieId,
+          await findeOderErstelleNebenkostenart(immobilieId, kategorieId, nebenkostenarten)
+        );
+      }
+
+      const positionen = positionenZumSpeichern(
+        lines,
+        artIdJeKategorie,
+        (id) => findeKategorieNachId(id),
+        vorzeichen,
+        istManuell
+      );
+      const loeschen = zuLoeschendePositionen(
+        (bestehendePositionen || []).map((p) => p.id),
+        lines
       );
 
-      if (zuLoeschen.length > 0) {
-        const { error } = await supabase
-          .from("kostenpositionen")
-          .delete()
-          .in("id", zuLoeschen.map((p) => p.id));
-        if (error) throw error;
-      }
-
-      for (const line of lines) {
-        const kategorie = findeKategorieNachId(line.kategorieId);
-        if (!kategorie) continue;
-
-        const nebenkostenartId = await findeOderErstelleNebenkostenart(
-          immobilieId,
-          line.kategorieId,
-          nebenkostenarten
-        );
-
-        const positionData = {
-          immobilie_id: immobilieId,
-          zahlung_id: zahlung?.id ?? null,
-          nebenkostenart_id: nebenkostenartId,
-          gesamtbetrag: vorzeichen * parseFloat(line.betrag),
-          zeitraum_von: line.zeitraumVon,
-          zeitraum_bis: line.zeitraumBis,
-          bezeichnung: line.bezeichnung || kategorie.name,
-          ist_umlagefaehig: kategorie.umlagefaehig,
-          quelle: istManuell ? "manuell" : "zahlung",
-        };
-
-        if (line.existingPositionId) {
-          const { error } = await supabase
-            .from("kostenpositionen")
-            .update(positionData)
-            .eq("id", line.existingPositionId);
-          if (error) throw error;
-        } else {
-          // Der Urheber steht nur an neu angelegten Positionen; beim Aendern
-          // bliebe sonst nicht erkennbar, wer sie urspruenglich gebucht hat.
-          const { data: benutzer } = await supabase.auth.getUser();
-          const { error } = await supabase
-            .from("kostenpositionen")
-            .insert({ ...positionData, erstellt_von: benutzer.user?.id ?? null });
-          if (error) throw error;
-        }
-      }
+      // RPC noch nicht in types.ts (Migration 20261130150200)
+      const { error } = await (supabase as unknown as SupabaseClient).rpc("kostenpositionen_zahlung_speichern", {
+        p_immobilie_id: immobilieId,
+        p_zahlung_id: zahlung?.id ?? null,
+        p_loeschen: loeschen,
+        p_positionen: positionen,
+      });
+      if (error) throw new Error(error.message);
 
       toast({
         title: "✓ Gespeichert",
@@ -276,7 +257,14 @@ export function NebenkostenSplitDialog({
       onOpenChange(false);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : "Unbekannter Fehler";
-      toast({ title: "Fehler", description: message, variant: "destructive" });
+      // Die Transaktion ist ganz oder gar nicht wirksam: Ein erneuter Klick legt nichts doppelt an
+      toast({
+        title: "Nicht gespeichert",
+        description: `${message} Es wurde nichts geändert; Sie können es erneut versuchen.`,
+        variant: "destructive",
+      });
+      // Falls nur die Antwort verloren ging, zeigt die Liste dahinter den tatsächlichen Stand
+      invalidate();
     } finally {
       setIsSaving(false);
     }
@@ -472,13 +460,23 @@ export function NebenkostenSplitDialog({
                         min="0"
                         value={line.betrag}
                         onChange={(e) => updateLine(line.id, "betrag", e.target.value)}
-                        placeholder="0.00"
-                        className="h-9 text-sm pr-7"
+                        placeholder="0,00"
+                        aria-invalid={istUngueltigerEuroBetrag(line.betrag) || undefined}
+                        title={istUngueltigerEuroBetrag(line.betrag) ? EURO_BETRAG_HINWEIS : undefined}
+                        className={cn(
+                          "h-9 text-sm pr-7",
+                          istUngueltigerEuroBetrag(line.betrag) && "border-destructive focus-visible:border-destructive"
+                        )}
                       />
                       <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
                         €
                       </span>
                     </div>
+                    {istUngueltigerEuroBetrag(line.betrag) && (
+                      <p className="text-xs text-destructive" role="alert">
+                        {EURO_BETRAG_HINWEIS}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -536,7 +534,7 @@ export function NebenkostenSplitDialog({
         </div>
 
         <DialogFooter className="px-6 py-4 border-t shrink-0 gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSaving}>
             Abbrechen
           </Button>
           <Button onClick={handleSave} disabled={!canSave || isSaving} className="gap-2">

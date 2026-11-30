@@ -65,6 +65,8 @@ import {
   berechneBezugsgroessen,
   bezugsgroesseFuerSchluessel,
   personenzahlErforderlich,
+  personenzahlAendertErgebnis,
+  rechnerischePersonen,
   ermittlePerioden,
   kostenAnteilImZeitraum,
   tageInZeitraum,
@@ -161,7 +163,13 @@ export function NebenkostenStep2Verteilung({
   );
 
   // Perioden und Bezugsgrößen exakt wie in Schritt 3 — beide Schritte müssen
-  // dieselben Zahlen zeigen.
+  // dieselben Zahlen zeigen. Deshalb wie dort ohne Garagen und Stellplätze (traegtBetriebskosten): Bis zum
+  // 30.11.2026 zählten sie hier mit Fläche und als belegte Periode mit, und seit Leerstand im Personenschlüssel
+  // mitzählt, hätte eine leere Garage hier Personentage bekommen, die Schritt 3 nicht kennt.
+  const einheitenMitKosten = useMemo(
+    () => (einheiten || []).filter((e) => traegtBetriebskosten(e.einheitentyp)),
+    [einheiten]
+  );
   const { perioden, vertragsPerioden } = useMemo(() => {
     if (!einheiten || !mietvertraege) {
       return { perioden: [] as Nutzungsperiode[], vertragsPerioden: [] };
@@ -170,7 +178,7 @@ export function NebenkostenStep2Verteilung({
     const alle: Nutzungsperiode[] = [];
     const vertraglich: (Nutzungsperiode & { mietvertragId: string })[] = [];
 
-    einheiten.forEach((einheit) => {
+    einheitenMitKosten.forEach((einheit) => {
       const ergebnis = ermittlePerioden(
         einheit,
         mietvertraege.filter((mv) => mv.einheit_id === einheit.id),
@@ -182,11 +190,11 @@ export function NebenkostenStep2Verteilung({
     });
 
     return { perioden: alle, vertragsPerioden: vertraglich };
-  }, [einheiten, mietvertraege, abrStart, abrEnde]);
+  }, [einheiten, einheitenMitKosten, mietvertraege, abrStart, abrEnde]);
 
   const bezugsgroessen = useMemo(
-    () => berechneBezugsgroessen(einheiten || [], perioden, gesamtTage),
-    [einheiten, perioden, gesamtTage]
+    () => berechneBezugsgroessen(einheitenMitKosten, perioden, gesamtTage),
+    [einheitenMitKosten, perioden, gesamtTage]
   );
 
   // Verbrauch wird genau für die Perioden erfasst, die Schritt 3 abrechnet: ohne Garagen und Stellplätze
@@ -276,6 +284,9 @@ export function NebenkostenStep2Verteilung({
 
   /** Fehlende Personenzahl, die hier tatsächlich etwas verändert. */
   const personenLuecke = personenzahlNoetig && fehlendePersonenzahl.length > 0;
+  /** Einziger Mieter neben Leerstand ohne Zahl: zählt als eine Person — die Zahl ändert also etwas (30.11.2026) */
+  const personenOffenMitWirkung =
+    !personenLuecke && personenSchluesselAktiv && personenzahlAendertErgebnis(bezugsgroessen);
 
   const schluesselMutation = useMutation({
     mutationFn: async ({
@@ -527,7 +538,8 @@ export function NebenkostenStep2Verteilung({
                 </p>
                 {!personenzahlNoetig && fehlendePersonenzahl.length > 0 && (
                   <p className="text-xs text-slate-600">
-                    {fehlendePersonenzahl.length} offen, hier ohne Auswirkung
+                    {fehlendePersonenzahl.length} offen,{" "}
+                    {personenOffenMitWirkung ? "zählt als eine Person" : "hier ohne Auswirkung"}
                   </p>
                 )}
               </div>
@@ -547,7 +559,11 @@ export function NebenkostenStep2Verteilung({
               )}
             >
               {personenLuecke ? <AlertCircle className="h-5 w-5" /> : <User className="h-5 w-5" />}
-              {personenLuecke ? "Personenzahl erforderlich" : "Personenzahl offen, hier ohne Auswirkung"}
+              {personenLuecke
+                ? "Personenzahl erforderlich"
+                : personenOffenMitWirkung
+                ? "Personenzahl offen, zählt als eine Person"
+                : "Personenzahl offen, hier ohne Auswirkung"}
             </CardTitle>
             {personenLuecke ? (
               <p className="text-sm text-amber-700">
@@ -559,7 +575,9 @@ export function NebenkostenStep2Verteilung({
               <p className="text-sm text-slate-600">
                 {!personenSchluesselAktiv
                   ? "Keine Kostenart dieser Abrechnung wird nach Personentagen verteilt — die Zahl ändert am Ergebnis nichts."
-                  : "Im Abrechnungszeitraum besteht nur eine belegte Nutzungsperiode. Sie trägt die nach Personentagen verteilten Kosten vollständig, gleich wie viele Personen dort wohnen."}{" "}
+                  : personenzahlAendertErgebnis(bezugsgroessen)
+                  ? "Im Abrechnungszeitraum gibt es nur einen Mieter. Ohne Zahl zählt er wie eine Person und trägt die nach Personentagen verteilten Kosten für seine Nutzungstage; die Leerstandstage (eine Person je Tag) trägt der Vermieter. Mit eingetragener Zahl zählen seine Personentage."
+                  : "Im Abrechnungszeitraum besteht nur eine belegte Nutzungsperiode ohne Leerstand. Sie trägt die nach Personentagen verteilten Kosten vollständig, gleich wie viele Personen dort wohnen."}{" "}
                 Schritt 3 ist deshalb nicht gesperrt. Eintragen können Sie die Zahl trotzdem.
               </p>
             )}
@@ -957,7 +975,8 @@ export function NebenkostenStep2Verteilung({
                                         {eintrag.schluessel === "qm"
                                           ? `${v.periode.qm.toFixed(1)} m²`
                                           : eintrag.schluessel === "personen"
-                                          ? `${v.bezugAnteilig.toFixed(0)} (${v.periode.personen} P.)`
+                                          ? // Leerstand zählt seit 30.11.2026 mit einer fiktiven Person je Tag (Vermieteranteil)
+                                            `${v.bezugAnteilig.toFixed(0)} (${rechnerischePersonen(v.periode, bezugsgroessen.belegtePerioden)} P.${v.istLeerstand ? ", Leerstand" : ""})`
                                           : "1 Einheit"}
                                       </TableCell>
                                       <TableCell className="text-center">

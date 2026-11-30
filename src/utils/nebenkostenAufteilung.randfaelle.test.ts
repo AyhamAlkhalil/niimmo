@@ -155,7 +155,7 @@ describe('Personenschlüssel — mehrere Einheiten mit Leerstand', () => {
   const ABR_BIS = new Date(2025, 11, 31);
   const GESAMT_TAGE = 365;
 
-  it('eine belegte Einheit ohne Personenzahl trägt 100 %, auch wenn daneben zwei ganze Einheiten leer stehen', () => {
+  it('eine belegte Einheit ohne Personenzahl trägt ihren Anteil, zwei ganze leere Einheiten trägt der Vermieter (30.11.2026)', () => {
     // e1: ganzjährig vermietet, Personenzahl nicht gepflegt.
     // e2, e3: das ganze Jahr über komplett leerstehend (kein Vertrag).
     const p1 = ermittlePerioden(einheit('e1', 60), [{ id: 'v1', start_datum: '2024-01-01', ende_datum: null, kuendigungsdatum: null, anzahl_personen: null }], ABR_VON, ABR_BIS);
@@ -184,9 +184,11 @@ describe('Personenschlüssel — mehrere Einheiten mit Leerstand', () => {
     const summe = perioden.reduce((s, p) => s + berechneAnteil(p, 'personen', bezug), 0);
     expect(summe).toBeCloseTo(1, 6);
 
-    expect(berechneAnteil(p1.vertragsPerioden[0], 'personen', bezug)).toBe(1);
-    expect(berechneAnteil(p2.leerstandsPerioden[0], 'personen', bezug)).toBe(0);
-    expect(berechneAnteil(p3.leerstandsPerioden[0], 'personen', bezug)).toBe(0);
+    // Bis 30.11.2026 trug der Mieter 100 %, die leeren Einheiten 0 (Abnahmeprüfung, Befund 2.2). Jetzt zählt jede
+    // leere Einheit mit einer fiktiven Person je Tag, der Mieter ohne Zahl mit einer.
+    expect(berechneAnteil(p1.vertragsPerioden[0], 'personen', bezug)).toBeCloseTo(1 / 3, 9);
+    expect(berechneAnteil(p2.leerstandsPerioden[0], 'personen', bezug)).toBeCloseTo(1 / 3, 9);
+    expect(berechneAnteil(p3.leerstandsPerioden[0], 'personen', bezug)).toBeCloseTo(1 / 3, 9);
   });
 
   it('zwei belegte Einheiten ohne Personenzahl bleiben gesperrt, auch mit einer zusätzlichen leerstehenden Einheit', () => {
@@ -213,14 +215,9 @@ describe('Personenschlüssel — mehrere Einheiten mit Leerstand', () => {
     expect(berechneAnteil(p2.vertragsPerioden[0], 'personen', bezug)).toBe(0);
   });
 
-  it('lässt bei komplettem Leerstand die Personen-Anteile auf 0 stehen', () => {
-    // Kein einziger Mietvertrag im Abrechnungszeitraum. Für qm/gleich bekäme der
-    // Leerstand explizit einen Anteil (der beim Eigentümer verbleibt); beim
-    // Personen-Schlüssel bleibt der Anteil dagegen bei jeder Leerstandsperiode
-    // 0 — die Docstring-Zusage "summiert sich auf 1" gilt für diesen Schlüssel
-    // in diesem Randfall nicht wörtlich. Fachlich vermutlich unschädlich (es gibt
-    // niemanden zu belasten), aber abweichend von der übrigen Kontrakt-Aussage —
-    // daher hier nur dokumentiert, nicht als Fehler gewertet.
+  it('verteilt bei komplettem Leerstand auch nach Personen alles auf den Eigentümer', () => {
+    // Kein einziger Mietvertrag im Abrechnungszeitraum. Seit 30.11.2026 zählt Leerstand mit einer fiktiven Person
+    // je Tag; die Anteile summieren sich damit auch beim Personen-Schlüssel auf 1 (vorher 0).
     const p1 = ermittlePerioden(einheit('e1', 60), [], ABR_VON, ABR_BIS);
     const p2 = ermittlePerioden(einheit('e2', 40), [], ABR_VON, ABR_BIS);
 
@@ -235,7 +232,7 @@ describe('Personenschlüssel — mehrere Einheiten mit Leerstand', () => {
     expect(personenzahlErforderlich(bezug)).toBe(false);
 
     const summePersonen = perioden.reduce((s, p) => s + berechneAnteil(p, 'personen', bezug), 0);
-    expect(summePersonen).toBe(0);
+    expect(summePersonen).toBeCloseTo(1, 6);
 
     const summeQm = perioden.reduce((s, p) => s + berechneAnteil(p, 'qm', bezug), 0);
     expect(summeQm).toBeCloseTo(1, 6);

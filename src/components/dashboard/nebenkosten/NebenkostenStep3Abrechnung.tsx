@@ -1,6 +1,7 @@
 import { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -57,7 +58,6 @@ import {
   aufCentVerteilen,
   berechneBezugsgroessen,
   berechneVorauszahlungen,
-  betriebskostenImMonat,
   vorauszahlungText,
   ohneBetriebskostenabrechnung,
   type BetriebskostenAenderung,
@@ -65,6 +65,7 @@ import {
   bezugsgroesseFuerSchluessel,
   istAlleinnutzung,
   personenzahlErforderlich,
+  rechnerischePersonen,
   ermittlePerioden,
   istAbrechnungsfristAbgelaufen,
   istAbrechnungsjahrAbgelaufen,
@@ -90,6 +91,36 @@ import { trenneKostenartenNachSumme } from "@/utils/nebenkostenGutschrift";
 import { mailadressenDerMieter } from "@/utils/kuendigungsbestaetigung";
 import { edgeFehlertext } from "@/utils/edgeFehler";
 import { alleSeiten } from "@/utils/supabaseSeiten";
+import {
+  ausschlussText,
+  eintragbareNachzahlung,
+  forderbareNachzahlung,
+  fristEndeText,
+  istLetzterFristtag,
+  mitteilungsstand,
+  planeBkaForderungen,
+  uebersprungZeile,
+  type AbrechnungsMitteilung,
+  type BkaKandidat,
+  type Mitteilungsstand,
+} from "@/utils/nebenkostenFrist";
+import {
+  einheitlicheVorauszahlung,
+  festgestellteJeVertrag,
+  monatText,
+  monateMitSpaetererErhoehung,
+  monatsmietenJeVertrag,
+  pruefeVorauszahlungsMonate,
+  spaetesteKaltmieteErhoehung,
+  ungeklaerteMonate,
+  vorauszahlungImMonat,
+  type FestgestellteVorauszahlung,
+  type MietkontoForderung,
+  type VorauszahlungsMonat,
+} from "@/utils/nebenkostenVorauszahlungPruefung";
+import { NebenkostenVorauszahlungDialog } from "./NebenkostenVorauszahlungDialog";
+import { NebenkostenZugangDialog } from "./NebenkostenZugangDialog";
+import { festgestellteVorauszahlungKey, speichereFestgestellteVorauszahlung } from "@/hooks/useNebenkostenDaten";
 
 interface NebenkostenStep3AbrechnungProps {
   immobilieId: string;
@@ -118,7 +149,20 @@ interface MieterAbrechnung {
   ohneAbrechnung: 'pauschale' | 'inklusiv' | null;
   /** Anteil der Arten, die der Vertrag nicht umlegt — trägt der Vermieter */
   nichtUmgelegt: number;
+  /** Jeder Monat der Periode: Mietkonto gegen Kaltmiete + angerechnete Vorauszahlung (30.11.2026, Befund 2.3) */
+  vorauszahlungsMonate: VorauszahlungsMonat[];
+  /** Volle Monate, die nicht zum Mietkonto passen und weder Verlauf noch Feststellung decken — sperren den Vertrag */
+  vorauszahlungUngeklaert: VorauszahlungsMonat[];
 }
+
+/** Zeile aus nebenkosten_abrechnungen; die Spalten zur Frist kennt types.ts noch nicht (Migration 20261130150000) */
+type VersandZeile = AbrechnungsMitteilung & {
+  mietvertrag_id: string;
+  versandt_am: string | null;
+  pdf_erstellt_am: string | null;
+  post_zugestellt_am?: string | null;
+  saldo: number | string | null;
+};
 
 interface KategorieKosten {
   kategorieId: string;
@@ -159,6 +203,11 @@ export function NebenkostenStep3Abrechnung({
   const [loadingPdf, setLoadingPdf] = useState<Set<string>>(new Set());
   const [loadingEmail, setLoadingEmail] = useState<Set<string>>(new Set());
   const [forderungenDialogOpen, setForderungenDialogOpen] = useState(false);
+  // Abrechnung, deren Vorauszahlung gerade festgestellt wird (NebenkostenVorauszahlungDialog)
+  const [vorauszahlungFuer, setVorauszahlungFuer] = useState<string | null>(null);
+  // Abrechnung, deren Zugang per Post bestätigt wird (NebenkostenZugangDialog)
+  const [zugangFuer, setZugangFuer] = useState<string | null>(null);
+  const [bestaetigtWird, setBestaetigtWird] = useState<string | null>(null);
 
   const yearStart = `${selectedYear}-01-01`;
   const yearEnd = `${selectedYear}-12-31`;
@@ -205,6 +254,8 @@ export function NebenkostenStep3Abrechnung({
         .select(`
           id,
           einheit_id,
+          kaltmiete,
+          letzte_mieterhoehung_am,
           betriebskosten,
           start_datum,
           ende_datum,
@@ -251,6 +302,83 @@ export function NebenkostenStep3Abrechnung({
     return je;
   }, [bkVerlauf]);
 
+  // Monatsmieten des Jahres im Mietkonto (30.11.2026, Befund 2.3): Gegen sie wird die angerechnete Vorauszahlung je
+  // Monat geprüft. Seitenweise, die Tabelle wächst. Ein Ladefehler sperrt, statt ungeprüft abzurechnen.
+  const vertragIdsSchluessel = mietvertraege?.map((mv) => mv.id).join(",");
+  const { data: mietkontoForderungen, isLoading: mietkontoLaedt, isError: mietkontoFehler } = useQuery({
+    queryKey: ["mietkonto-step3", immobilieId, selectedYear, vertragIdsSchluessel],
+    queryFn: async () => {
+      const ids = mietvertraege?.map((mv) => mv.id) || [];
+      if (ids.length === 0) return [] as MietkontoForderung[];
+      return alleSeiten<MietkontoForderung>((von, bis, mitZaehlung) =>
+        supabase
+          .from("mietforderungen")
+          .select("id, mietvertrag_id, sollmonat, sollbetrag, typ, ruecklastschrift_am", mitZaehlung ? { count: "exact" } : undefined)
+          .in("mietvertrag_id", ids)
+          .gte("sollmonat", yearStart)
+          .lte("sollmonat", `${selectedYear}-12-01`)
+          .order("id", { ascending: true })
+          .range(von, bis)
+      );
+    },
+    enabled: !!mietvertraege,
+  });
+  const mietkontoJeVertrag = useMemo(
+    () => monatsmietenJeVertrag(mietkontoForderungen ?? []),
+    [mietkontoForderungen]
+  );
+
+  // Von Hand festgestellte Vorauszahlungen (Tabelle seit 30.11.2026, noch nicht in types.ts)
+  const festgestelltKey = [...festgestellteVorauszahlungKey(immobilieId, selectedYear), vertragIdsSchluessel];
+  const { data: festgestellteZeilen, isLoading: festgestelltLaedt, isError: festgestelltFehler } = useQuery({
+    queryKey: festgestelltKey,
+    queryFn: async () => {
+      const ids = mietvertraege?.map((mv) => mv.id) || [];
+      if (ids.length === 0) return [] as FestgestellteVorauszahlung[];
+      return alleSeiten<FestgestellteVorauszahlung>((von, bis, mitZaehlung) =>
+        (supabase as unknown as SupabaseClient)
+          .from("betriebskosten_vorauszahlung_monate")
+          .select("id, mietvertrag_id, monat, betrag", mitZaehlung ? { count: "exact" } : undefined)
+          .in("mietvertrag_id", ids)
+          .gte("monat", yearStart)
+          .lte("monat", `${selectedYear}-12-01`)
+          .order("id", { ascending: true })
+          .range(von, bis)
+      );
+    },
+    enabled: !!mietvertraege,
+  });
+  const festgestelltJeVertrag = useMemo(
+    () => festgestellteJeVertrag(festgestellteZeilen ?? []),
+    [festgestellteZeilen]
+  );
+
+  // Wirksame Kaltmieterhöhungen (Review 30.11.2026): Monate davor, deren Mietkonto zur früheren Kaltmiete +
+  // Vorauszahlung passt, sperren nicht. Ein Ladefehler lässt sie gesperrt — der sichere Weg.
+  const { data: erhoehungen, isLoading: erhoehungenLaedt } = useQuery({
+    queryKey: ["mieterhoehungen-step3", immobilieId, vertragIdsSchluessel],
+    queryFn: async () => {
+      const ids = mietvertraege?.map((mv) => mv.id) || [];
+      if (ids.length === 0) return [];
+      return alleSeiten<{ id: string; mietvertrag_id: string; wirksam_ab: string; alte_kaltmiete: number }>(
+        (von, bis, mitZaehlung) =>
+          supabase
+            .from("mieterhoehungen")
+            .select("id, mietvertrag_id, wirksam_ab, alte_kaltmiete", mitZaehlung ? { count: "exact" } : undefined)
+            .in("mietvertrag_id", ids)
+            .eq("status", "wirksam")
+            .order("id", { ascending: true })
+            .range(von, bis)
+      );
+    },
+    enabled: !!mietvertraege,
+  });
+  const erhoehungenJeVertrag = useMemo(() => {
+    const je = new Map<string, { wirksam_ab: string; alte_kaltmiete: number }[]>();
+    for (const e of erhoehungen ?? []) je.set(e.mietvertrag_id, [...(je.get(e.mietvertrag_id) ?? []), e]);
+    return je;
+  }, [erhoehungen]);
+
   const { data: alleKostenpositionen, isLoading: kostenLoading } =
     useKostenpositionen(immobilieId);
 
@@ -283,7 +411,7 @@ export function NebenkostenStep3Abrechnung({
         .in("mietvertrag_id", mietvertragIds)
         .eq("abrechnungsjahr", selectedYear);
       if (error) throw error;
-      return data || [];
+      return (data || []) as unknown as VersandZeile[];
     },
     enabled: !!mietvertraege && mietvertraege.length > 0,
   });
@@ -476,16 +604,36 @@ export function NebenkostenStep3Abrechnung({
         });
       });
 
-      // Je Monat der Betrag, den das Mietkonto verlangt hat (betriebskosten_verlauf); ohne Abrechnung keine
+      // Je Monat der Betrag, den das Mietkonto verlangt hat: von Hand festgestellt (seit 30.11.2026), sonst aus dem
+      // Verlauf (betriebskosten_verlauf), sonst der heutige; ohne Abrechnung keine
       const verlauf = mietvertragId ? verlaufJeVertrag.get(mietvertragId) : undefined;
+      const festgestellt = mietvertragId ? festgestelltJeVertrag.get(mietvertragId) : undefined;
       const monatlicheVorauszahlung = ohneAbrechnung ? 0 : Number(vertrag?.betriebskosten) || 0;
       const vorauszahlung = ohneAbrechnung
         ? { betrag: 0, monate: 0, abschnitte: [] as VorauszahlungsAbschnitt[] }
         : berechneVorauszahlungen(
-            (monat) => betriebskostenImMonat(vertrag?.betriebskosten, verlauf, monat),
+            (monat) => vorauszahlungImMonat(vertrag?.betriebskosten, verlauf, festgestellt, monat),
             periode.von,
             periode.bis
           );
+      // Passt die angerechnete Vorauszahlung je vollem Monat zum Mietkonto? (Befund 2.3) Nur für abgerechnete Verträge
+      const vorauszahlungsMonate =
+        vertrag && !ohneAbrechnung
+          ? pruefeVorauszahlungsMonate({
+              von: periode.von,
+              bis: periode.bis,
+              kaltmiete: vertrag.kaltmiete,
+              betriebskosten: vertrag.betriebskosten,
+              verlauf,
+              festgestellt,
+              mietkonto: mietkontoJeVertrag.get(vertrag.id),
+              kaltmieteErhoehtAm: spaetesteKaltmieteErhoehung(
+                vertrag.letzte_mieterhoehung_am,
+                (erhoehungenJeVertrag.get(vertrag.id) ?? []).map((e) => e.wirksam_ab)
+              ),
+              fruehereKaltmieten: (erhoehungenJeVertrag.get(vertrag.id) ?? []).map((e) => Number(e.alte_kaltmiete)),
+            })
+          : [];
 
       const mieterListe = ((vertrag?.mietvertrag_mieter as
         | { mieter: { vorname: string | null; nachname: string | null; hauptmail: string | null; weitere_mails?: string | null } | null }[]
@@ -526,6 +674,8 @@ export function NebenkostenStep3Abrechnung({
         isLeerstand,
         ohneAbrechnung,
         nichtUmgelegt,
+        vorauszahlungsMonate,
+        vorauszahlungUngeklaert: ungeklaerteMonate(vorauszahlungsMonate),
       };
     });
   }, [
@@ -538,6 +688,9 @@ export function NebenkostenStep3Abrechnung({
     anteilCent,
     verbrauchJeKategorie,
     verlaufJeVertrag,
+    festgestelltJeVertrag,
+    mietkontoJeVertrag,
+    erhoehungenJeVertrag,
   ]);
 
   // Abgerechnet wird nur mit Vorauszahlung; Pauschal- und Inklusivmieten bleiben wie der Leerstand beim Vermieter
@@ -589,6 +742,13 @@ export function NebenkostenStep3Abrechnung({
   if (verbrauchFehler) {
     sperrgruende.push("Der erfasste Verbrauch konnte nicht geladen werden. Bitte die Seite neu laden.");
   }
+  // Ohne Mietkonto und Feststellungen lässt sich die Vorauszahlung nicht prüfen (30.11.2026, Befund 2.3)
+  if (mietkontoFehler) {
+    sperrgruende.push("Die Monatsmieten im Mietkonto konnten nicht geladen werden. Bitte die Seite neu laden.");
+  }
+  if (festgestelltFehler) {
+    sperrgruende.push("Die festgestellten Vorauszahlungen konnten nicht geladen werden. Bitte die Seite neu laden.");
+  }
   // Nach Verbrauch nur mit vollständigen Werten — sonst stimmt die Summe und damit kein Anteil im Haus (10.11.2026)
   verbrauchJeKategorie.forEach((bezug, kategorieId) => {
     const kategorie = kostenProKategorie.get(kategorieId);
@@ -627,17 +787,79 @@ export function NebenkostenStep3Abrechnung({
   const fristAbgelaufen = istAbrechnungsfristAbgelaufen(selectedYear);
   const ohneVorauszahlung = mieterAbrechnungen.filter((a) => a.vorauszahlungenGesamt === 0);
   const ohneEmail = mieterAbrechnungen.filter((a) => a.mieterEmails.length === 0);
+  // Verträge, deren Vorauszahlung nicht zum Mietkonto passt: PDF, Mail und Forderung gesperrt (Befund 2.3)
+  const vorauszahlungOffen = mieterAbrechnungen.filter((a) => a.vorauszahlungUngeklaert.length > 0);
+  const vorauszahlungDialogAbrechnung = vorauszahlungFuer
+    ? abrechnungen.find((a) => a.id === vorauszahlungFuer && !!a.mietvertragId)
+    : undefined;
+  const zugangAbrechnung = zugangFuer
+    ? abrechnungen.find((a) => a.id === zugangFuer && !!a.mietvertragId)
+    : undefined;
 
-  function getVersandInfo(mietvertragId: string | null) {
+  function getVersandInfo(mietvertragId: string | null): VersandZeile | null {
     if (!mietvertragId) return null;
     return versandStatus?.find((v) => v.mietvertrag_id === mietvertragId) ?? null;
   }
+
+  // Ausschlussfrist (§ 556 Abs. 3 S. 3 BGB) am Zeitpunkt der Mitteilung, nicht am Klicktag (30.11.2026, Befund 2.1)
+  function mitteilungFuer(mietvertragId: string | null): Mitteilungsstand {
+    return mitteilungsstand(selectedYear, getVersandInfo(mietvertragId));
+  }
+  /** Was das Schreiben, das gerade entsteht (PDF, Mail), als Nachzahlung fordert */
+  function forderbarFuer(abrechnung: MieterAbrechnung) {
+    return forderbareNachzahlung(selectedYear, abrechnung.saldo, mitteilungFuer(abrechnung.mietvertragId));
+  }
+  /** Was als BKA-Forderung eingetragen wird: nur Mitgeteiltes, höchstens in der mitgeteilten Höhe (Review 30.11.2026) */
+  function eintragbarFuer(abrechnung: MieterAbrechnung) {
+    return eintragbareNachzahlung(selectedYear, abrechnung.saldo, mitteilungFuer(abrechnung.mietvertragId));
+  }
+  const letzterFristtag = istLetzterFristtag(selectedYear);
+
+  /** Ein Klick: alle Monate mit der Vorauszahlung laut Vertrag bzw. Verlauf feststellen (Review 30.11.2026) */
+  async function bestaetigeVertraglicheVorauszahlung(abrechnung: MieterAbrechnung) {
+    if (!abrechnung.mietvertragId || bestaetigtWird) return;
+    setBestaetigtWird(abrechnung.id);
+    try {
+      await speichereFestgestellteVorauszahlung(
+        abrechnung.mietvertragId,
+        abrechnung.vorauszahlungsMonate.map((m) => ({ monat: m.monat, betrag: m.vertraglich }))
+      );
+      toast({
+        title: "Vorauszahlung wie im Vertrag bestätigt",
+        description: `${mieterNamenText(abrechnung.mieterNamen)}: ${abrechnung.vorauszahlungsMonate.length} Monat(e) ${selectedYear}.`,
+      });
+      await queryClient.invalidateQueries({ queryKey: festgestellteVorauszahlungKey(immobilieId, selectedYear) });
+    } catch (fehler: unknown) {
+      toast({
+        title: "Nicht bestätigt",
+        description: fehler instanceof Error ? fehler.message : "Unbekannter Fehler",
+        variant: "destructive",
+      });
+    } finally {
+      setBestaetigtWird(null);
+    }
+  }
+  function vertraglichText(abrechnung: MieterAbrechnung): string {
+    const betrag = einheitlicheVorauszahlung(abrechnung.vorauszahlungsMonate);
+    return betrag !== null
+      ? `Vorauszahlung wie im Vertrag (${betrag.toFixed(2).replace(".", ",")} €) bestätigen`
+      : "Vorauszahlung wie im Vertrag bestätigen";
+  }
+  const bkaKandidaten: BkaKandidat[] = mieterAbrechnungen.map((a) => ({
+    id: a.id,
+    mietvertragId: a.mietvertragId,
+    name: mieterNamenText(a.mieterNamen),
+    saldo: Math.round(a.saldo * 100) / 100,
+    mitteilung: mitteilungFuer(a.mietvertragId),
+    vorauszahlungUngeklaert: a.vorauszahlungUngeklaert.length > 0,
+  }));
 
   // ── Persistenz ─────────────────────────────────────────────────────────────
 
   async function saveAbrechnungRecord(
     abrechnung: MieterAbrechnung,
-    kanal: "pdf" | "email"
+    kanal: "pdf" | "email",
+    empfaenger?: string[]
   ) {
     if (!abrechnung.mietvertragId) return;
 
@@ -653,7 +875,8 @@ export function NebenkostenStep3Abrechnung({
 
     if (kanal === "email") {
       payload.versandt_am = new Date().toISOString();
-      payload.versandt_an = abrechnung.mieterEmails.join(", ");
+      // Nur, wer die Mail angenommen hat (abgelehnte Adressen meldet die Function seit 30.11.2026)
+      payload.versandt_an = (empfaenger ?? abrechnung.mieterEmails).join(", ");
     } else {
       payload.pdf_erstellt_am = new Date().toISOString();
     }
@@ -725,30 +948,45 @@ export function NebenkostenStep3Abrechnung({
   }
 
   /**
-   * Schreibt Anteile und Audit-Eintrag fort. Wird erst nach dem erfolgreichen
+   * Schreibt Audit-Eintrag und Anteile fort. Wird erst nach dem erfolgreichen
    * Versand bzw. Download aufgerufen und meldet Fehler eigenständig — ein
    * fehlgeschlagenes Protokoll darf nicht als fehlgeschlagener Versand erscheinen.
+   *
+   * Seit 30.11.2026 zuerst der Nachweis der Mitteilung (versandt_am / pdf_erstellt_am), dann die Anteile, jeweils
+   * mit eigener Fehlermeldung: An ihm hängt die Ausschlussfrist (§ 556 Abs. 3 BGB). Bis dahin ging er verloren, wenn
+   * vorher die RPC der Anteile scheiterte (Abnahmeprüfung, Befund 2.1).
    */
-  async function protokolliere(abrechnung: MieterAbrechnung, kanal: "pdf" | "email") {
+  async function protokolliere(abrechnung: MieterAbrechnung, kanal: "pdf" | "email", empfaenger?: string[]) {
+    const vorgang = kanal === "email" ? "Die E-Mail wurde versendet" : "Das PDF wurde erstellt";
     try {
-      await saveKostenpositionAnteile();
-      await saveAbrechnungRecord(abrechnung, kanal);
-      queryClient.invalidateQueries({
-        queryKey: ["nebenkosten-abrechnungen-status", immobilieId, selectedYear],
-      });
+      await saveAbrechnungRecord(abrechnung, kanal, empfaenger);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Unbekannter Fehler";
       toast({
-        title: "Protokollierung fehlgeschlagen",
-        description: `${kanal === "email" ? "Die E-Mail wurde versendet" : "Das PDF wurde erstellt"}, der Vorgang konnte aber nicht gespeichert werden: ${message}`,
+        title: "Versandnachweis nicht gespeichert",
+        description: `${vorgang}, der Nachweis (Datum der Mitteilung) konnte aber nicht gespeichert werden: ${message}. Bitte Datum und Empfänger notieren — davon hängt die Abrechnungsfrist ab.`,
         variant: "destructive",
       });
     }
+    try {
+      await saveKostenpositionAnteile();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Unbekannter Fehler";
+      toast({
+        title: "Anteile nicht fortgeschrieben",
+        description: `${vorgang}; die Anteile je Kostenposition konnten nicht gespeichert werden: ${message}`,
+        variant: "destructive",
+      });
+    }
+    queryClient.invalidateQueries({
+      queryKey: ["nebenkosten-abrechnungen-status", immobilieId, selectedYear],
+    });
   }
 
   // ── PDF ────────────────────────────────────────────────────────────────────
 
   function buildPdfData(abrechnung: MieterAbrechnung): NebenkostenAbrechnungPdfData {
+    const forderbar = forderbarFuer(abrechnung);
     function einheitenLabelFuer(schluessel: VerteilerSchluessel, kategorieId: string): string {
       const gesamt = bezugsgroesseFuerSchluessel(
         schluessel,
@@ -809,18 +1047,21 @@ export function NebenkostenStep3Abrechnung({
       gesamtFlaeche: bezugsgroessen.qm,
       anzahlWohneinheiten: bezugsgroessen.einheiten,
       // null statt 0: eine nicht gepflegte Personenzahl darf im Schriftstück nicht
-      // wie "null Personen" aussehen.
+      // wie "null Personen" aussehen. Seit 30.11.2026 nur, wenn eine Kostenart nach Personen verteilt wird: Der
+      // Leerstand zählt dort mit einer Person je Tag und ist als Vermieteranteil ausgewiesen.
       gesamtPersonentage:
-        bezugsgroessen.personentage > 0 ? Math.round(bezugsgroessen.personentage) : null,
+        personenSchluesselAktiv && bezugsgroessen.personentage > 0 ? Math.round(bezugsgroessen.personentage) : null,
+      leerstandPersonentage:
+        personenSchluesselAktiv && bezugsgroessen.leerstandPersonentage > 0
+          ? Math.round(bezugsgroessen.leerstandPersonentage)
+          : null,
       immobilieKosten,
       immobilieGesamtkosten: gesamtkostenUmlagefaehig,
       einheitBezeichnung: abrechnung.einheitName,
       qm: abrechnung.periode.qm,
       anzahlPersonen: abrechnung.periode.personen > 0 ? abrechnung.periode.personen : null,
-      personentageEinheit:
-        abrechnung.periode.personen > 0
-          ? abrechnung.periode.personen * abrechnung.periode.tage
-          : null,
+      // Wie in der Kostentabelle gerechnet: der einzige Vertrag ohne Personenzahl zählt wie eine Person
+      personentageEinheit: personentageDerPeriode(abrechnung.periode),
       mieterName: mieterNamenText(abrechnung.mieterNamen),
       abrechnungsjahr: selectedYear,
       abrechnungszeitraumVon: format(abrStart, "dd.MM.yyyy", { locale: de }),
@@ -834,11 +1075,31 @@ export function NebenkostenStep3Abrechnung({
       vorauszahlungenGesamt: abrechnung.vorauszahlungenGesamt,
       kostenAnteilGesamt: abrechnung.kostenAnteilGesamt,
       saldo: abrechnung.saldo,
+      // Nach Fristablauf nur, was noch gefordert werden darf (§ 556 Abs. 3 S. 3 BGB, 30.11.2026)
+      nachzahlungGefordert: abrechnung.saldo > 0.01 ? forderbar.betrag : undefined,
+      nachzahlungHinweis: ausschlussText(selectedYear, forderbar),
       abrechnungsDatum: format(new Date(), "dd.MM.yyyy", { locale: de }),
     };
   }
 
+  function personentageDerPeriode(periode: Nutzungsperiode): number | null {
+    const tage = rechnerischePersonen(periode, bezugsgroessen.belegtePerioden) * periode.tage;
+    return tage > 0 ? tage : null;
+  }
+
+  /** Ungeklärte Vorauszahlung sperrt PDF, Mail und Forderung dieses Vertrags (Befund 2.3) — auch ohne Knopf. */
+  function vorauszahlungGesperrt(abrechnung: MieterAbrechnung): boolean {
+    if (abrechnung.vorauszahlungUngeklaert.length === 0) return false;
+    toast({
+      title: "Vorauszahlung ungeklärt",
+      description: "Bitte zuerst die Vorauszahlung je Monat feststellen.",
+      variant: "destructive",
+    });
+    return true;
+  }
+
   async function handleDownloadPdf(abrechnung: MieterAbrechnung) {
+    if (vorauszahlungGesperrt(abrechnung)) return;
     setLoadingPdf((prev) => new Set([...prev, abrechnung.id]));
     try {
       const blob = await generateNebenkostenAbrechnungPdf(buildPdfData(abrechnung));
@@ -884,6 +1145,7 @@ export function NebenkostenStep3Abrechnung({
   }
 
   async function handleSendEmail(abrechnung: MieterAbrechnung) {
+    if (vorauszahlungGesperrt(abrechnung)) return;
     if (abrechnung.mieterEmails.length === 0) {
       toast({
         title: "Keine E-Mail",
@@ -896,6 +1158,7 @@ export function NebenkostenStep3Abrechnung({
     setLoadingEmail((prev) => new Set([...prev, abrechnung.id]));
     try {
       const pdfBase64 = await pdfToBase64(buildPdfData(abrechnung));
+      const forderbar = forderbarFuer(abrechnung);
 
       const { data, error } = await supabase.functions.invoke("send-nebenkostenabrechnung", {
         body: {
@@ -907,23 +1170,35 @@ export function NebenkostenStep3Abrechnung({
           einheitBezeichnung: abrechnung.einheitName,
           abrechnungsjahr: selectedYear,
           saldo: abrechnung.saldo,
+          // Seit 30.11.2026: was nach der Ausschlussfrist noch gefordert wird; ältere Functions ignorieren es
+          geforderteNachzahlung: abrechnung.saldo > 0.01 ? forderbar.betrag : 0,
+          nachzahlungHinweis: ausschlussText(selectedYear, forderbar),
         },
       });
 
       if (error) throw new Error(await edgeFehlertext(error, "E-Mail konnte nicht gesendet werden"));
       if (data?.error) throw new Error(data.error);
-      // Gemeldet wird, wohin wirklich versendet wurde (die Function verwirft ungültige Adressen)
+      // Gemeldet wird, wohin wirklich versendet wurde (die Function verwirft ungültige Adressen und nennt seit
+      // 30.11.2026 die, die der Mailserver abgelehnt hat)
       const empfangen: string[] = Array.isArray(data?.recipients) ? data.recipients : abrechnung.mieterEmails;
+      const abgelehnt: string[] = Array.isArray(data?.rejected) ? data.rejected : [];
 
       toast({
         title: "E-Mail gesendet",
         description: `Abrechnung wurde an ${empfangen.join(", ")} gesendet.`,
       });
+      if (abgelehnt.length > 0) {
+        toast({
+          title: "Nicht zugestellt",
+          description: `Der Mailserver hat ${abgelehnt.join(", ")} abgelehnt. Diese Mieter erhalten die Abrechnung nicht per E-Mail — bitte Adresse prüfen oder per Post senden.`,
+          variant: "destructive",
+        });
+      }
 
       // Erst nach dem bestätigten Versand protokollieren — und Fehler dabei
       // getrennt melden, sonst liest sich ein Audit-Problem wie ein
       // fehlgeschlagener Versand und die Mail wird ein zweites Mal geschickt.
-      await protokolliere(abrechnung, "email");
+      await protokolliere(abrechnung, "email", empfangen);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "Unbekannter Fehler";
       toast({ title: "Fehler beim Senden", description: message, variant: "destructive" });
@@ -943,11 +1218,11 @@ export function NebenkostenStep3Abrechnung({
    * der Sollmieten-Cron sie für eine Mietforderung halten und überschreiben, und
    * das Mahnwesen würde sie wie ausstehende Miete behandeln.
    */
-  function bkaForderung(abrechnung: MieterAbrechnung) {
+  function bkaForderung(mietvertragId: string, betrag: number) {
     return {
-      mietvertrag_id: abrechnung.mietvertragId,
+      mietvertrag_id: mietvertragId,
       sollmonat: `${selectedYear}-12-01`,
-      sollbetrag: Math.round(abrechnung.saldo * 100) / 100,
+      sollbetrag: Math.round(betrag * 100) / 100,
       typ: "BKA",
     };
   }
@@ -965,41 +1240,71 @@ export function NebenkostenStep3Abrechnung({
     return new Set((data ?? []).map((z) => z.mietvertrag_id as string));
   }
 
+  const kandidatenIds = bkaKandidaten
+    .filter((k) => k.mietvertragId && Math.abs(k.saldo) > 0.01)
+    .map((k) => k.mietvertragId as string);
+
+  // Für den Dialog vorher: schon eingetragene, damit er dieselben Mieter nennt wie die Meldung danach
+  const {
+    data: schonEingetragen,
+    isLoading: schonEingetragenLaedt,
+    isError: schonEingetragenFehler,
+  } = useQuery({
+    queryKey: ["bka-forderungen-vorhanden", immobilieId, selectedYear, kandidatenIds.join(",")],
+    queryFn: () => vorhandeneBkaForderungen(kandidatenIds),
+    enabled: forderungenDialogOpen,
+  });
+  const dialogPlan = planeBkaForderungen(bkaKandidaten, selectedYear, schonEingetragen ?? new Set());
+  const dialogNachzahlungen = dialogPlan.eintragen.filter((e) => e.betrag > 0);
+  const dialogGuthaben = dialogPlan.eintragen.filter((e) => e.betrag < 0);
+
   const createForderungenMutation = useMutation({
     mutationFn: async () => {
-      // Nach Ablauf der Abrechnungsfrist ist eine Nachforderung ausgeschlossen (§ 556 Abs. 3 S. 3 BGB), ein Guthaben
-      // bleibt geschuldet. Bis zum 29.10.2026 wurde auch dann eine Nachzahlung angelegt (Prüfung 29.10.2026).
-      const kandidaten = mieterAbrechnungen.filter(
-        (a) => Math.abs(a.saldo) > 0.01 && a.mietvertragId && !(fristAbgelaufen && a.saldo > 0)
-      );
+      // Nach Ablauf der Abrechnungsfrist ist eine Nachforderung nur ausgeschlossen, wenn die Abrechnung nicht
+      // rechtzeitig mitgeteilt wurde (§ 556 Abs. 3 S. 3 BGB); ein Guthaben bleibt geschuldet. Bis zum 30.11.2026 hing
+      // das am Klicktag: Eine am 15.12. versandte Abrechnung verlor am 04.01. still alle Nachzahlungen (Befund 2.1).
       // Schon eingetragene nicht noch einmal: Bis zum 27.10.2026 legten „Als Forderung anlegen“ und
       // „Alle BKA-Salden eintragen“ dieselbe Nachzahlung zweimal an, der Rückstand verdoppelte sich
-      const vorhanden = await vorhandeneBkaForderungen(kandidaten.map((a) => a.mietvertragId!));
-      const relevante = kandidaten.filter((a) => !vorhanden.has(a.mietvertragId!));
-      if (relevante.length === 0) return { nachzahlungen: 0, guthaben: 0, uebersprungen: vorhanden.size };
-
-      const { error } = await supabase
-        .from("mietforderungen")
-        .insert(relevante.map(bkaForderung));
-      if (error) throw error;
-
-      return {
-        nachzahlungen: relevante.filter((a) => a.saldo > 0).length,
-        guthaben: relevante.filter((a) => a.saldo < 0).length,
-        uebersprungen: vorhanden.size,
-      };
+      const vorhanden = await vorhandeneBkaForderungen(kandidatenIds);
+      const plan = planeBkaForderungen(bkaKandidaten, selectedYear, vorhanden);
+      if (plan.eintragen.length > 0) {
+        const { error } = await supabase
+          .from("mietforderungen")
+          .insert(plan.eintragen.map((e) => bkaForderung(e.kandidat.mietvertragId as string, e.betrag)));
+        if (error) throw error;
+      }
+      return plan;
     },
-    onSuccess: (result) => {
-      if (!result) return;
+    onSuccess: (plan) => {
+      const nachzahlungen = plan.eintragen.filter((e) => e.betrag > 0);
+      const guthaben = plan.eintragen.filter((e) => e.betrag < 0);
+      const begrenzt = nachzahlungen.filter((e) => e.begrenzt);
       const parts: string[] = [];
-      if (result.nachzahlungen > 0) parts.push(`${result.nachzahlungen} Nachzahlung(en)`);
-      if (result.guthaben > 0) parts.push(`${result.guthaben} Guthaben`);
-      const schon = result.uebersprungen > 0 ? ` ${result.uebersprungen} Vertrag/Verträge hatten für ${selectedYear} schon eine BKA-Forderung und wurden übersprungen.` : "";
+      if (nachzahlungen.length > 0) parts.push(`${nachzahlungen.length} Nachzahlung(en)`);
+      if (guthaben.length > 0) parts.push(`${guthaben.length} Guthaben`);
+      // Übersprungene ausdrücklich mit Mieter, Betrag und Grund (30.11.2026) — vorher fehlten sie in der Meldung
+      const uebersprungenNachzahlung = plan.uebersprungen.some((u) => u.kandidat.saldo > 0);
       toast({
         title: parts.length > 0 ? "BKA-Positionen eingetragen" : "Nichts Neues einzutragen",
-        description: parts.length > 0 ? `${parts.join(" und ")} wurden in die Forderungsübersicht übernommen.${schon}` : schon.trim(),
+        description: (
+          <div className="space-y-1">
+            {parts.length > 0 && <p>{parts.join(" und ")} wurden in die Forderungsübersicht übernommen.</p>}
+            {begrenzt.map((e) => (
+              <p key={e.kandidat.id}>
+                {e.kandidat.name}: statt {e.kandidat.saldo.toFixed(2).replace(".", ",")} € nur{" "}
+                {e.betrag.toFixed(2).replace(".", ",")} € (rechtzeitig mitgeteilter Betrag)
+              </p>
+            ))}
+            {plan.uebersprungen.length > 0 && <p className="font-medium">Nicht eingetragen:</p>}
+            {plan.uebersprungen.map((u) => (
+              <p key={u.kandidat.id}>{uebersprungZeile(u, selectedYear)}</p>
+            ))}
+          </div>
+        ),
+        variant: uebersprungenNachzahlung ? "destructive" : undefined,
       });
       queryClient.invalidateQueries({ queryKey: ["mietforderungen"] });
+      queryClient.invalidateQueries({ queryKey: ["bka-forderungen-vorhanden", immobilieId, selectedYear] });
       setForderungenDialogOpen(false);
     },
     onError: (err: Error) => {
@@ -1009,17 +1314,29 @@ export function NebenkostenStep3Abrechnung({
 
   const einzelForderungMutation = useMutation({
     mutationFn: async (abrechnung: MieterAbrechnung) => {
-      if (abrechnung.mietvertragId && (await vorhandeneBkaForderungen([abrechnung.mietvertragId])).size > 0) {
+      if (!abrechnung.mietvertragId) throw new Error("Kein Mietvertrag.");
+      if (abrechnung.vorauszahlungUngeklaert.length > 0) {
+        throw new Error("Die Vorauszahlung ist ungeklärt. Bitte zuerst je Monat feststellen.");
+      }
+      if ((await vorhandeneBkaForderungen([abrechnung.mietvertragId])).size > 0) {
         throw new Error(`Für ${selectedYear} ist bei diesem Vertrag schon eine BKA-Forderung eingetragen. Bitte in der Vertragsansicht anpassen statt eine zweite anzulegen.`);
       }
-      const { error } = await supabase.from("mietforderungen").insert(bkaForderung(abrechnung));
+      // Nur eine mitgeteilte Nachzahlung, höchstens in der mitgeteilten Höhe; nach Fristablauf nur, wenn rechtzeitig
+      // mitgeteilt (Befund 2.1, Review 30.11.2026)
+      const eintragbar = eintragbarFuer(abrechnung);
+      if (eintragbar.betrag <= 0.01) {
+        throw new Error(`Keine Nachforderung möglich: ${ausschlussText(selectedYear, eintragbar) ?? "kein Nachzahlungsbetrag"}.`);
+      }
+      const { error } = await supabase
+        .from("mietforderungen")
+        .insert(bkaForderung(abrechnung.mietvertragId, eintragbar.betrag));
       if (error) throw error;
-      return abrechnung;
+      return { abrechnung, betrag: eintragbar.betrag };
     },
-    onSuccess: (abrechnung) => {
+    onSuccess: ({ betrag }) => {
       toast({
         title: "Forderung angelegt",
-        description: `Nachzahlung von ${abrechnung.saldo.toFixed(2)} € erstellt.`,
+        description: `Nachzahlung von ${betrag.toFixed(2).replace(".", ",")} € erstellt.`,
       });
       queryClient.invalidateQueries({ queryKey: ["mietforderungen"] });
     },
@@ -1030,7 +1347,9 @@ export function NebenkostenStep3Abrechnung({
 
   // ── Rendering ──────────────────────────────────────────────────────────────
 
-  const isLoading = einheitenLoading || vertraegeLoading || kostenLoading || verlaufLoading || verbrauchLoading;
+  const isLoading =
+    einheitenLoading || vertraegeLoading || kostenLoading || verlaufLoading || verbrauchLoading ||
+    mietkontoLaedt || festgestelltLaedt || erhoehungenLaedt;
 
   if (isLoading) {
     return (
@@ -1065,9 +1384,27 @@ export function NebenkostenStep3Abrechnung({
             <div>
               <p className="text-sm font-semibold text-red-800">Abrechnungsfrist abgelaufen</p>
               <p className="text-xs text-red-700 mt-1">
-                Die Frist nach § 556 Abs. 3 BGB endete am 31.12.{selectedYear + 1}. Nachforderungen
-                sind ab jetzt in der Regel ausgeschlossen — Guthaben müssen weiterhin ausgezahlt
-                werden.
+                Die Frist nach § 556 Abs. 3 BGB endete am {fristEndeText(selectedYear)}. Eine Nachzahlung
+                wird nur noch gefordert, wo die Abrechnung vorher mitgeteilt wurde — per E-Mail versandt oder
+                mit bestätigtem Zugang per Post —, und höchstens in der damals mitgeteilten Höhe. Ein nur
+                erstelltes PDF zählt nicht. Guthaben müssen weiterhin ausgezahlt werden.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Letzter Tag der Frist (Review 30.11.2026): Zugang erst, wenn mit Kenntnisnahme zu rechnen ist */}
+      {letzterFristtag && (
+        <Card className="border-warning/40 bg-warning/5">
+          <CardContent className="py-3 flex items-start gap-3">
+            <AlertCircle className="h-5 w-5 text-warning mt-0.5 shrink-0" />
+            <div>
+              <p className="text-sm font-semibold">Heute endet die Abrechnungsfrist für {selectedYear}</p>
+              <p className="text-xs text-muted-foreground mt-1">
+                Eine E-Mail geht erst zu, wenn mit ihrer Kenntnisnahme zu rechnen ist. Am späten 31.12. versandt, gilt
+                sie unter Umständen erst am 01.01. als zugegangen — dann ist eine Nachforderung ausgeschlossen. Heute
+                möglichst früh versenden; für Post und Boten zählt der Tag des Einwurfs.
               </p>
             </div>
           </CardContent>
@@ -1174,6 +1511,58 @@ export function NebenkostenStep3Abrechnung({
                 gibt es keine Berechnungsgrundlage — es wird ersatzweise nach Wohnfläche verteilt.
                 Bitte in Schritt 2 einen gültigen Schlüssel wählen.
               </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Vorauszahlung passt nicht zum Mietkonto (30.11.2026, Befund 2.3) */}
+      {vorauszahlungOffen.length > 0 && (
+        <Card className="border-warning/40 bg-warning/5">
+          <CardContent className="py-4 flex items-start gap-3">
+            <AlertCircle className="h-5 w-5 text-warning mt-0.5 shrink-0" />
+            <div className="space-y-2">
+              <p className="text-sm font-semibold">
+                Vorauszahlung ungeklärt bei {vorauszahlungOffen.length} Vertrag/Verträgen
+              </p>
+              <p className="text-xs text-muted-foreground">
+                In diesen Monaten passt die Monatsmiete im Mietkonto nicht zu Kaltmiete + Vorauszahlung des
+                Vertrags, und kein erfasster Verlauf deckt den Monat. Monate vor einer späteren Kaltmieterhöhung,
+                deren Mietkonto zur früheren Kaltmiete + Vorauszahlung passt, erkennt die Abrechnung selbst und
+                sperrt sie nicht. Hier bleibt offen, ob sich die Vorauszahlung geändert hat oder eine Minderung, eine
+                als Miete gebuchte Sonderforderung oder eine fehlende Monatsmiete dahintersteht. PDF, E-Mail und
+                Forderung dieser Verträge sind gesperrt, bis die Vorauszahlung bestätigt oder je Monat festgestellt
+                ist.
+              </p>
+              <ul className="text-xs space-y-1">
+                {vorauszahlungOffen.map((a) => (
+                  <li key={a.id} className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{mieterNamenText(a.mieterNamen)}</span>
+                    <span className="text-muted-foreground">
+                      {a.vorauszahlungUngeklaert.length} Monat(e):{" "}
+                      {a.vorauszahlungUngeklaert.map((m) => monatText(m.monat)).join(", ")}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-xs"
+                      disabled={!!bestaetigtWird}
+                      onClick={() => bestaetigeVertraglicheVorauszahlung(a)}
+                    >
+                      {bestaetigtWird === a.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                      {vertraglichText(a)}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 px-2 text-xs"
+                      onClick={() => setVorauszahlungFuer(a.id)}
+                    >
+                      Je Monat erfassen
+                    </Button>
+                  </li>
+                ))}
+              </ul>
             </div>
           </CardContent>
         </Card>
@@ -1356,6 +1745,11 @@ export function NebenkostenStep3Abrechnung({
                     ? "Inklusivmiete"
                     : "Leerstand";
                   const isNachzahlung = !traegtVermieter && abrechnung.saldo > 0.01;
+                  const ungeklaert = !traegtVermieter && abrechnung.vorauszahlungUngeklaert.length > 0;
+                  const mitteilung = mitteilungFuer(abrechnung.mietvertragId);
+                  const forderbar = forderbarFuer(abrechnung);
+                  const eintragbar = eintragbarFuer(abrechnung);
+                  const spaeterErhoeht = traegtVermieter ? [] : monateMitSpaetererErhoehung(abrechnung.vorauszahlungsMonate);
                   const isPdfLoading = loadingPdf.has(abrechnung.id);
                   const isEmailLoading = loadingEmail.has(abrechnung.id);
                   const versandInfo = getVersandInfo(abrechnung.mietvertragId);
@@ -1446,6 +1840,27 @@ export function NebenkostenStep3Abrechnung({
                                         Keine E-Mail
                                       </Badge>
                                     )}
+                                  {ungeklaert && (
+                                    <Badge variant="outline" className="text-xs px-1 py-0 border-warning/50 text-warning">
+                                      Vorauszahlung ungeklärt
+                                    </Badge>
+                                  )}
+                                  {isNachzahlung && forderbar.grund && (
+                                    <Badge variant="outline" className="text-xs px-1 py-0 border-destructive/40 text-destructive">
+                                      {forderbar.betrag > 0.01 ? "Nachforderung begrenzt" : "Nachforderung ausgeschlossen"}
+                                    </Badge>
+                                  )}
+                                  {!traegtVermieter && (
+                                    <Badge variant="outline" className="text-xs px-1 py-0 text-muted-foreground">
+                                      {mitteilung.perMailAm
+                                        ? `per E-Mail am ${format(mitteilung.perMailAm, "dd.MM.yyyy", { locale: de })}`
+                                        : mitteilung.perPostAm
+                                        ? `per Post zugestellt am ${mitteilung.perPostAm.split("-").reverse().join(".")}`
+                                        : mitteilung.pdfErstelltAm
+                                        ? "PDF erstellt, Zugang nicht belegt"
+                                        : "noch nicht mitgeteilt"}
+                                    </Badge>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -1542,17 +1957,117 @@ export function NebenkostenStep3Abrechnung({
                               </div>
                             </div>
 
+                            {/* Mitteilung und Ausschlussfrist (Befund 2.1, Review 30.11.2026) */}
+                            {!traegtVermieter && (
+                              <div className="text-xs text-muted-foreground space-y-0.5">
+                                {mitteilung.perMailAm && (
+                                  <p>Per E-Mail versandt am {format(mitteilung.perMailAm, "dd.MM.yyyy, HH:mm", { locale: de })} Uhr</p>
+                                )}
+                                {mitteilung.perPostAm && (
+                                  <p>Per Post/Bote zugestellt am {mitteilung.perPostAm.split("-").reverse().join(".")}</p>
+                                )}
+                                {mitteilung.pdfErstelltAm && !mitteilung.perPostAm && (
+                                  <p className="flex flex-wrap items-center gap-2">
+                                    <span>
+                                      PDF erstellt am {format(mitteilung.pdfErstelltAm, "dd.MM.yyyy", { locale: de })}, Zugang
+                                      nicht belegt — zählt erst mit bestätigtem Zugang als Mitteilung.
+                                    </span>
+                                    {abrechnung.mietvertragId && (
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 px-2 text-xs"
+                                        onClick={() => setZugangFuer(abrechnung.id)}
+                                      >
+                                        Zugang per Post bestätigen
+                                      </Button>
+                                    )}
+                                  </p>
+                                )}
+                                {mitteilung.erstmalsAm && (
+                                  <p>
+                                    Erstmals mitgeteilt am {format(mitteilung.erstmalsAm, "dd.MM.yyyy", { locale: de })}
+                                    {mitteilung.fristgerecht
+                                      ? ` — rechtzeitig vor Ablauf des ${fristEndeText(selectedYear)}`
+                                      : ` — nach Ablauf des ${fristEndeText(selectedYear)}`}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+                            {isNachzahlung && forderbar.grund && (
+                              <p className="text-xs text-destructive">
+                                Das Schreiben fordert {forderbar.betrag.toFixed(2).replace(".", ",")} € statt{" "}
+                                {abrechnung.saldo.toFixed(2).replace(".", ",")} €: {ausschlussText(selectedYear, forderbar)}.
+                              </p>
+                            )}
+                            {isNachzahlung && eintragbar.grund && (
+                              <p className="text-xs text-muted-foreground">
+                                Als Forderung eintragbar: {eintragbar.betrag.toFixed(2).replace(".", ",")} € —{" "}
+                                {ausschlussText(selectedYear, eintragbar)}.
+                              </p>
+                            )}
+
+                            {/* Kaltmiete später erhöht (Review 30.11.2026): Hinweis, keine Sperre */}
+                            {spaeterErhoeht.length > 0 && (
+                              <p className="text-xs text-muted-foreground">
+                                Kaltmiete später erhöht – Vorauszahlung wie im Vertrag:{" "}
+                                {spaeterErhoeht.map((m) => monatText(m.monat)).join(", ")} (Mietkonto = frühere Kaltmiete
+                                {spaeterErhoeht[0].fruehereKaltmiete !== null &&
+                                  ` ${spaeterErhoeht[0].fruehereKaltmiete.toFixed(2).replace(".", ",")} €`}{" "}
+                                + Vorauszahlung {spaeterErhoeht[0].vertraglich.toFixed(2).replace(".", ",")} €).
+                              </p>
+                            )}
+
+                            {/* Vorauszahlung je Monat (30.11.2026, Befund 2.3) */}
+                            {!traegtVermieter && ungeklaert && (
+                              <div className="rounded-lg border border-warning/40 bg-warning/5 p-3 text-xs space-y-1">
+                                <p className="font-semibold">Vorauszahlung ungeklärt</p>
+                                {abrechnung.vorauszahlungUngeklaert.map((m) => (
+                                  <p key={m.monat} className="text-muted-foreground">
+                                    {monatText(m.monat)}:{" "}
+                                    {m.mietkonto === null
+                                      ? "keine Monatsmiete im Mietkonto"
+                                      : `Mietkonto ${m.mietkonto.toFixed(2).replace(".", ",")} € statt ${(m.kaltmiete + m.vorauszahlung).toFixed(2).replace(".", ",")} € (Kaltmiete ${m.kaltmiete.toFixed(2).replace(".", ",")} € + Vorauszahlung ${m.vorauszahlung.toFixed(2).replace(".", ",")} €)`}
+                                  </p>
+                                ))}
+                                <p>PDF, E-Mail und Forderung sind gesperrt, bis die Vorauszahlung festgestellt ist.</p>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-xs"
+                                  disabled={!!bestaetigtWird}
+                                  onClick={() => bestaetigeVertraglicheVorauszahlung(abrechnung)}
+                                >
+                                  {bestaetigtWird === abrechnung.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                                  {vertraglichText(abrechnung)}
+                                </Button>
+                              </div>
+                            )}
+
                             {!traegtVermieter && (
                               <div className="flex flex-wrap gap-2 pt-2">
+                                {abrechnung.mietvertragId && (
+                                  <Button
+                                    size="sm"
+                                    variant={ungeklaert ? "default" : "outline"}
+                                    className="gap-2"
+                                    onClick={() => setVorauszahlungFuer(abrechnung.id)}
+                                  >
+                                    <Calculator className="h-4 w-4" />
+                                    {ungeklaert ? "Vorauszahlung feststellen" : "Vorauszahlung je Monat"}
+                                  </Button>
+                                )}
                                 <Button
                                   size="sm"
                                   variant="outline"
                                   className="gap-2"
                                   onClick={() => handleDownloadPdf(abrechnung)}
-                                  disabled={isPdfLoading || abrechnungGesperrt}
+                                  disabled={isPdfLoading || abrechnungGesperrt || ungeklaert}
                                   title={
                                     abrechnungGesperrt
                                       ? "Gesperrt: Stammdaten unvollständig — siehe Hinweis oben"
+                                      : ungeklaert
+                                      ? "Gesperrt: Vorauszahlung ungeklärt"
                                       : undefined
                                   }
                                 >
@@ -1577,11 +2092,14 @@ export function NebenkostenStep3Abrechnung({
                                     disabled={
                                       isEmailLoading ||
                                       abrechnung.mieterEmails.length === 0 ||
-                                      abrechnungGesperrt
+                                      abrechnungGesperrt ||
+                                      ungeklaert
                                     }
                                     title={
                                       abrechnungGesperrt
                                         ? "Gesperrt: Stammdaten unvollständig — siehe Hinweis oben"
+                                        : ungeklaert
+                                        ? "Gesperrt: Vorauszahlung ungeklärt"
                                         : abrechnung.mieterEmails.length === 0
                                         ? "Keine E-Mail-Adresse hinterlegt"
                                         : undefined
@@ -1595,34 +2113,14 @@ export function NebenkostenStep3Abrechnung({
                                       <Mail className="h-4 w-4" />
                                     )}
                                     {bereitsVersendet ? "Erneut senden" : "Per E-Mail senden"}
+                                    {letzterFristtag && <span className="text-xs text-warning ml-1">(Frist endet heute)</span>}
                                     {abrechnung.mieterEmails.length > 0 && (
                                       <span className="text-xs text-muted-foreground ml-1">
                                         ({abrechnung.mieterEmails.join(", ")})
                                       </span>
                                     )}
                                   </Button>
-                                  {bereitsVersendet && versandInfo?.versandt_am && (
-                                    <p className="text-xs text-blue-600 flex items-center gap-1 ml-1">
-                                      <CheckCircle2 className="h-3 w-3 shrink-0" />
-                                      Versendet am{" "}
-                                      {format(parseISO(versandInfo.versandt_am), "dd.MM.yyyy, HH:mm", {
-                                        locale: de,
-                                      })}{" "}
-                                      Uhr
-                                    </p>
-                                  )}
-                                  {!bereitsVersendet && versandInfo?.pdf_erstellt_am && (
-                                    <p className="text-xs text-muted-foreground flex items-center gap-1 ml-1">
-                                      <Download className="h-3 w-3 shrink-0" />
-                                      PDF erstellt am{" "}
-                                      {format(
-                                        parseISO(versandInfo.pdf_erstellt_am),
-                                        "dd.MM.yyyy, HH:mm",
-                                        { locale: de }
-                                      )}{" "}
-                                      Uhr
-                                    </p>
-                                  )}
+                                  {/* Versand- und PDF-Datum stehen seit 30.11.2026 im Block „Mitteilung“ darüber */}
                                 </div>
 
                                 {isNachzahlung && (
@@ -1630,12 +2128,25 @@ export function NebenkostenStep3Abrechnung({
                                     size="sm"
                                     variant="outline"
                                     className="gap-2 border-amber-300 text-amber-700 hover:bg-amber-50"
-                                    disabled={einzelForderungMutation.isPending || abrechnungGesperrt || fristAbgelaufen}
-                                    title={fristAbgelaufen ? "Abrechnungsfrist abgelaufen: Nachforderung ausgeschlossen (§ 556 Abs. 3 BGB)" : undefined}
+                                    disabled={
+                                      einzelForderungMutation.isPending ||
+                                      abrechnungGesperrt ||
+                                      ungeklaert ||
+                                      eintragbar.betrag <= 0.01
+                                    }
+                                    title={
+                                      eintragbar.betrag <= 0.01
+                                        ? `Nicht eintragbar: ${ausschlussText(selectedYear, eintragbar) ?? ""}`
+                                        : ungeklaert
+                                        ? "Gesperrt: Vorauszahlung ungeklärt"
+                                        : undefined
+                                    }
                                     onClick={() => einzelForderungMutation.mutate(abrechnung)}
                                   >
                                     <Receipt className="h-4 w-4" />
-                                    Als Forderung anlegen
+                                    {eintragbar.grund && eintragbar.betrag > 0.01
+                                      ? `${eintragbar.betrag.toFixed(2).replace(".", ",")} € als Forderung anlegen`
+                                      : "Als Forderung anlegen"}
                                   </Button>
                                 )}
                               </div>
@@ -1653,28 +2164,63 @@ export function NebenkostenStep3Abrechnung({
       </Card>
 
       <AlertDialog open={forderungenDialogOpen} onOpenChange={setForderungenDialogOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[90vh] overflow-y-auto">
           <AlertDialogHeader>
             <AlertDialogTitle>BKA-Salden in Forderungsübersicht eintragen?</AlertDialogTitle>
             <AlertDialogDescription asChild>
+              {/* Dieselbe Rechnung wie beim Eintragen (planeBkaForderungen, 30.11.2026): Nachzahlungen, die wegen der
+                  Ausschlussfrist, einer ungeklärten Vorauszahlung oder einer schon eingetragenen Forderung nicht
+                  eingetragen werden, stehen hier mit Mieter, Betrag und Grund — vorher kündigte der Dialog sie an. */}
               <div className="space-y-2 text-sm text-muted-foreground">
-                {nachzahlungAbrechnungen.length > 0 && (
+                {schonEingetragenLaedt ? (
+                  <p className="flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" /> Vorhandene BKA-Forderungen werden geprüft …
+                  </p>
+                ) : schonEingetragenFehler ? (
+                  <p className="text-destructive">
+                    Vorhandene BKA-Forderungen konnten nicht geladen werden. Beim Eintragen wird erneut geprüft.
+                  </p>
+                ) : null}
+                {dialogNachzahlungen.length > 0 && (
                   <p>
                     <span className="font-medium text-amber-700">
-                      {nachzahlungAbrechnungen.length} Nachzahlung(en)
+                      {dialogNachzahlungen.length} Nachzahlung(en)
                     </span>{" "}
-                    über insgesamt {gesamtNachzahlungen.toFixed(2)} € werden als Forderung
+                    über insgesamt{" "}
+                    {dialogNachzahlungen.reduce((s, e) => s + e.betrag, 0).toFixed(2)} € werden als Forderung
                     eingetragen.
                   </p>
                 )}
-                {guthabenAbrechnungen.length > 0 && (
+                {dialogNachzahlungen
+                  .filter((e) => e.begrenzt)
+                  .map((e) => (
+                    <p key={e.kandidat.id} className="text-xs">
+                      {e.kandidat.name}: statt {e.kandidat.saldo.toFixed(2)} € nur {e.betrag.toFixed(2)} € —
+                      nach Fristablauf höchstens der rechtzeitig mitgeteilte Betrag.
+                    </p>
+                  ))}
+                {dialogGuthaben.length > 0 && (
                   <p>
                     <span className="font-medium text-green-700">
-                      {guthabenAbrechnungen.length} Guthaben
+                      {dialogGuthaben.length} Guthaben
                     </span>{" "}
-                    über insgesamt {gesamtGuthaben.toFixed(2)} € werden als Guthaben eingetragen
-                    (negativer Betrag).
+                    über insgesamt{" "}
+                    {Math.abs(dialogGuthaben.reduce((s, e) => s + e.betrag, 0)).toFixed(2)} € werden als
+                    Guthaben eingetragen (negativer Betrag).
                   </p>
+                )}
+                {dialogPlan.uebersprungen.length > 0 && (
+                  <div className="rounded-md border border-destructive/30 bg-destructive/5 p-2 space-y-1">
+                    <p className="font-medium text-destructive">Nicht eingetragen werden:</p>
+                    <ul className="list-disc pl-4 text-xs space-y-0.5">
+                      {dialogPlan.uebersprungen.map((u) => (
+                        <li key={u.kandidat.id}>{uebersprungZeile(u, selectedYear)}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {dialogPlan.eintragen.length === 0 && !schonEingetragenLaedt && (
+                  <p>Es gibt nichts einzutragen.</p>
                 )}
                 <p>
                   Alle Einträge werden mit Typ „BKA" und Sollmonat 12/{selectedYear} gespeichert.
@@ -1686,8 +2232,12 @@ export function NebenkostenStep3Abrechnung({
           <AlertDialogFooter>
             <AlertDialogCancel>Abbrechen</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => createForderungenMutation.mutate()}
-              disabled={createForderungenMutation.isPending}
+              onClick={(e) => {
+                // Offen lassen, bis die Meldung mit den übersprungenen Mietern kommt
+                e.preventDefault();
+                createForderungenMutation.mutate();
+              }}
+              disabled={createForderungenMutation.isPending || schonEingetragenLaedt || dialogPlan.eintragen.length === 0}
             >
               {createForderungenMutation.isPending && (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -1697,6 +2247,36 @@ export function NebenkostenStep3Abrechnung({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {zugangAbrechnung?.mietvertragId && (
+        <NebenkostenZugangDialog
+          offen={!!zugangAbrechnung}
+          onClose={() => setZugangFuer(null)}
+          onGespeichert={() =>
+            queryClient.invalidateQueries({ queryKey: ["nebenkosten-abrechnungen-status", immobilieId, selectedYear] })
+          }
+          mietvertragId={zugangAbrechnung.mietvertragId}
+          mieterName={mieterNamenText(zugangAbrechnung.mieterNamen)}
+          abrechnungsjahr={selectedYear}
+          saldo={(() => {
+            const zeile = getVersandInfo(zugangAbrechnung.mietvertragId);
+            return zeile && zeile.saldo !== null ? Number(zeile.saldo) : null;
+          })()}
+          pdfErstelltAm={getVersandInfo(zugangAbrechnung.mietvertragId)?.pdf_erstellt_am ?? null}
+        />
+      )}
+
+      {vorauszahlungDialogAbrechnung?.mietvertragId && (
+        <NebenkostenVorauszahlungDialog
+          offen={!!vorauszahlungDialogAbrechnung}
+          onClose={() => setVorauszahlungFuer(null)}
+          onGespeichert={() => queryClient.invalidateQueries({ queryKey: festgestellteVorauszahlungKey(immobilieId, selectedYear) })}
+          mietvertragId={vorauszahlungDialogAbrechnung.mietvertragId}
+          mieterName={mieterNamenText(vorauszahlungDialogAbrechnung.mieterNamen)}
+          abrechnungsjahr={selectedYear}
+          monate={vorauszahlungDialogAbrechnung.vorauszahlungsMonate}
+        />
+      )}
     </div>
   );
 }

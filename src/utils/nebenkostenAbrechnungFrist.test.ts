@@ -91,3 +91,45 @@ describe('Abrechnungs-PDF Rechenweg und Gutschriften (28.10.2026)', () => {
     expect(text).not.toContain('× Zeitanteil');
   });
 });
+
+describe('Abrechnungs-PDF: Leerstand und Ausschlussfrist (Abnahmeprüfung 30.11.2026)', () => {
+  const basis = {
+    immobilieAdresse: 'Musterweg 1, 31319 Sehnde', empfaengerName: 'Anna Beispiel', empfaengerAdresse: ['Musterweg 1', '31319 Sehnde'],
+    gesamtFlaeche: 120, anzahlWohneinheiten: 1, gesamtPersonentage: 365, leerstandPersonentage: 181, immobilieKosten: [],
+    immobilieGesamtkosten: 1000, einheitBezeichnung: 'Haus', qm: 120, anzahlPersonen: null, personentageEinheit: 184,
+    mieterName: 'Anna Beispiel', abrechnungsjahr: 2025, abrechnungszeitraumVon: '01.01.2025', abrechnungszeitraumBis: '31.12.2025',
+    nutzungVon: '01.07.2025', nutzungBis: '31.12.2025',
+    kostenDetails: [{ kategorieName: 'Wasser', gesamtKosten: 1000, verteilerschluessel: 'alleinnutzung', anteilProzent: 50.41, anteilBetrag: 504.11, einheitenGesamt: 365, ihreEinheiten: 184, nutzungsdauerProzent: 50.41 }],
+    monatlicheVorauszahlung: 50, anzahlMonate: 6, vorauszahlungenGesamt: 300, kostenAnteilGesamt: 504.11, saldo: 204.11,
+    abrechnungsDatum: '04.01.2027',
+  };
+  const text = async (daten: Parameters<typeof import('./nebenkostenAbrechnungPdfGenerator')['generateNebenkostenAbrechnungPdf']>[0]) => {
+    const { generateNebenkostenAbrechnungPdf } = await import('./nebenkostenAbrechnungPdfGenerator');
+    const blob = await generateNebenkostenAbrechnungPdf(daten);
+    return new TextDecoder('latin1').decode(new Uint8Array(await blob.arrayBuffer()));
+  };
+
+  it('weist den Leerstand in den Personentagen als Vermieteranteil aus', async () => {
+    const { personentageText, leerstandHinweis } = await import('./nebenkostenAbrechnungPdfGenerator');
+    expect(personentageText(549, 181)).toBe('549 (davon 181 Leerstand)');
+    expect(personentageText(365, 0)).toBe('365');
+    expect(personentageText(null, 181)).toBe('—');
+    expect(leerstandHinweis(181)).toContain('trägt der Vermieter');
+    expect(leerstandHinweis(0)).toBeNull();
+    const t = await text(basis);
+    expect(t).toContain('365 \\(davon 181 Leerstand\\)');
+    expect(t).toContain('Nutzungstage');
+  });
+
+  it('fordert nach Fristablauf ohne rechtzeitige Mitteilung keine Nachzahlung', async () => {
+    const { nachzahlungAbsatz } = await import('./nebenkostenAbrechnungPdfGenerator');
+    expect(nachzahlungAbsatz(204.11, undefined, '3. Februar 2027')).toContain('Wir bitten um Ausgleich');
+    const nichts = nachzahlungAbsatz(204.11, 0, '3. Februar 2027', 'Frist abgelaufen');
+    expect(nichts).toContain('machen wir nicht geltend (Frist abgelaufen)');
+    expect(nichts).not.toContain('bitten um Ausgleich');
+    expect(nachzahlungAbsatz(450, 300, '3. Februar 2027')).toContain('nur 300,00 €');
+    const t = await text({ ...basis, nachzahlungGefordert: 0, nachzahlungHinweis: 'Frist abgelaufen' });
+    expect(t).toContain('Davon gefordert');
+    expect(t).not.toContain('bitten um Ausgleich');
+  });
+});

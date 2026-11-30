@@ -42,6 +42,11 @@ export interface NebenkostenAbrechnungPdfData {
   anzahlWohneinheiten: number;
   /** null, wenn keine Personenzahl gepflegt ist — dann steht im Druck ein Strich. */
   gesamtPersonentage: number | null;
+  /**
+   * Darin enthaltene Personentage des Leerstands (fiktive Person je Tag, seit 30.11.2026). Ihr Anteil bleibt beim
+   * Vermieter; Seite 2 und 3 weisen ihn aus, wie bei Fläche und Einheit die leere Einheit im Nenner steht.
+   */
+  leerstandPersonentage?: number | null;
   immobilieKosten: NebenkostenImmobilieKostenRow[];
   immobilieGesamtkosten: number;
 
@@ -65,6 +70,14 @@ export interface NebenkostenAbrechnungPdfData {
   vorauszahlungenGesamt: number;
   kostenAnteilGesamt: number;
   saldo: number;
+  /**
+   * Nachzahlung, die gefordert wird (seit 30.11.2026). Fehlt sie, der ganze Saldo. Nach Ablauf der Abrechnungsfrist
+   * ohne rechtzeitige Mitteilung 0, nach einer rechtzeitigen höchstens der damals mitgeteilte Saldo (§ 556 Abs. 3 S. 3
+   * BGB, utils/nebenkostenFrist.ts) — bis dahin verlangte das PDF die volle Nachzahlung auch nach Fristablauf.
+   */
+  nachzahlungGefordert?: number;
+  /** Begründung, wenn weniger als der Saldo gefordert wird */
+  nachzahlungHinweis?: string | null;
   abrechnungsDatum: string;
 }
 
@@ -78,9 +91,8 @@ const LIGHT: [number, number, number] = [245, 245, 245];
 const SCHLUESSEL_LABEL: Record<string, string> = {
   qm: 'Wohnfläche',
   personen: 'Personentage',
-  // Kein eigener Schlüssel, nur eine Beschriftung: Gibt es im Zeitraum nur einen
-  // Nutzer, trägt er die nach Personentagen verteilten Kosten vollständig. Ohne
-  // gepflegte Personenzahl gäbe es sonst eine Zeile ganz ohne Bezugsgröße.
+  // Kein eigener Schlüssel, nur eine Beschriftung: Der einzige Mieter im Zeitraum hat keine Personenzahl und zählt
+  // wie eine Person — seine Einheiten sind seine Nutzungstage (seit 30.11.2026; vorher pauschal 100 %).
   alleinnutzung: 'Alleinnutzung',
   gleich: 'Einheit',
   verbrauch: 'Verbrauch',
@@ -90,6 +102,39 @@ const SCHLUESSEL_LABEL: Record<string, string> = {
 /** Zahl oder Gedankenstrich — nie eine erfundene Null im Schriftstück. */
 function zahlOderStrich(wert: number | null | undefined): string {
   return wert === null || wert === undefined ? '—' : `${wert}`;
+}
+
+/** „549 (davon 181 Leerstand)“ — der Leerstandsanteil im Personenschlüssel (seit 30.11.2026). */
+export function personentageText(gesamt: number | null | undefined, leerstand: number | null | undefined): string {
+  if (gesamt === null || gesamt === undefined) return '—';
+  return leerstand && leerstand > 0 ? `${gesamt} (davon ${leerstand} Leerstand)` : `${gesamt}`;
+}
+
+/** Hinweis unter der Gesamtaufstellung, wenn Leerstand in den Personentagen steckt. */
+export function leerstandHinweis(leerstand: number | null | undefined): string | null {
+  return leerstand && leerstand > 0
+    ? `Personentage: Leerstehende Einheiten zählen mit einer Person je Tag (${leerstand} Personentage). ` +
+      'Der darauf entfallende Anteil wird nicht umgelegt, ihn trägt der Vermieter.'
+    : null;
+}
+
+/**
+ * Absatz im Anschreiben zur Nachzahlung. Seit 30.11.2026 mit Ausschlussfrist: Ist nichts oder weniger zu fordern,
+ * nennt das Schreiben den Saldo laut Abrechnung, den geforderten Betrag und den Grund.
+ */
+export function nachzahlungAbsatz(saldo: number, gefordert: number | undefined, frist: string, hinweis?: string | null): string {
+  const verlangt = gefordert === undefined ? saldo : Math.max(0, Math.min(gefordert, saldo));
+  if (verlangt >= saldo - 0.005) {
+    return `Wir bitten um Ausgleich des ausgewiesenen Nachzahlungsbetrags bis spätestens ${frist} auf das bekannte Mietkonto.`;
+  }
+  const grund = hinweis ? ` (${hinweis})` : '';
+  if (verlangt <= 0.005) {
+    return `Die Abrechnung weist eine Nachzahlung von ${formatEur(saldo)} aus. Diese machen wir nicht geltend${grund}.`;
+  }
+  return (
+    `Die Abrechnung weist eine Nachzahlung von ${formatEur(saldo)} aus. Wir fordern davon nur ${formatEur(verlangt)}${grund} ` +
+    `und bitten um Ausgleich bis spätestens ${frist} auf das bekannte Mietkonto.`
+  );
 }
 
 let logoCache: string | null = null;
@@ -164,7 +209,8 @@ export function rechenwegHinweis(details: readonly NebenkostenKostenDetail[]): s
     saetze.push('Bei Personentagen ist der Zeitanteil schon in Ihren Einheiten enthalten: Ihre Kosten = Preis/E × Ihre Einheiten.');
   }
   if (alleinnutzung) {
-    saetze.push('Bei Alleinnutzung tragen Sie die Kosten der Art vollständig.');
+    // Seit 30.11.2026 nach Nutzungstagen: Leerstand im Jahr trägt der Vermieter (vorher pauschal 100 %)
+    saetze.push('Bei Alleinnutzung zählen Sie wie eine Person: Ihre Einheiten sind Ihre Nutzungstage, Leerstandstage trägt der Vermieter.');
   }
   if (verbrauch) {
     saetze.push('Beim Verbrauch gilt der in Ihrem Nutzungszeitraum erfasste Verbrauch: Ihre Kosten = Preis/E × Ihr Verbrauch.');
@@ -320,9 +366,7 @@ async function seite1(
   if (isGuthaben) {
     p2Text += 'Das ausgewiesene Guthaben wird Ihnen umgehend überwiesen.';
   } else if (isNachzahlung) {
-    p2Text +=
-      `Wir bitten um Ausgleich des ausgewiesenen Nachzahlungsbetrags bis spätestens ${deadline} ` +
-      'auf das bekannte Mietkonto.';
+    p2Text += nachzahlungAbsatz(data.saldo, data.nachzahlungGefordert, deadline, data.nachzahlungHinweis);
   } else {
     p2Text += 'Vorauszahlungen und Kosten gleichen sich aus, es ergibt sich kein Saldo.';
   }
@@ -402,7 +446,7 @@ function seite2(
     ['Abrechnungszeitraum', `${data.abrechnungszeitraumVon}  –  ${data.abrechnungszeitraumBis}`],
     ['Gesamt-Fläche', `${data.gesamtFlaeche.toFixed(0)} m²`],
     ['Gesamtanzahl d. Wohneinheiten', `${data.anzahlWohneinheiten}`],
-    ['Gesamt-Personentage', zahlOderStrich(data.gesamtPersonentage)],
+    ['Gesamt-Personentage', personentageText(data.gesamtPersonentage, data.leerstandPersonentage)],
   ];
   doc.setFontSize(8.5);
   metaRows.forEach(([label, value]) => {
@@ -480,6 +524,14 @@ function seite2(
   doc.text(hinweis, ML, y);
   y += hinweis.length * 3.5 + 2;
 
+  // Leerstand im Personenschlüssel (30.11.2026): Sein Anteil steckt im Nenner und bleibt beim Vermieter
+  const leerstand = leerstandHinweis(data.leerstandPersonentage);
+  if (leerstand) {
+    const zeilen = doc.splitTextToSize(leerstand, CW);
+    doc.text(zeilen, ML, y);
+    y += zeilen.length * 3.5 + 2;
+  }
+
   // Gutschriften der Versorger je Kostenart (28.10.2026): „Betrag gesamt“ steht
   // netto, hier lässt sich nachrechnen, was abgezogen wurde.
   const gutschriften = gutschriftZeilen(data.immobilieKosten);
@@ -538,7 +590,7 @@ function seite3(
     ['Abrechnungszeitraum', `${data.abrechnungszeitraumVon}  –  ${data.abrechnungszeitraumBis}`],
     ['Gesamt-Fläche', `${data.gesamtFlaeche.toFixed(0)} m²`],
     ['Gesamtanzahl WE', `${data.anzahlWohneinheiten}`],
-    ['Gesamt-Personentage', zahlOderStrich(data.gesamtPersonentage)],
+    ['Gesamt-Personentage', personentageText(data.gesamtPersonentage, data.leerstandPersonentage)],
   ];
 
   const metaStartY = y;
@@ -719,6 +771,25 @@ function seite3(
       : `${isNachzahlung ? '+' : ''}${formatEur(Math.abs(data.saldo))}`,
     cx[6] + cW[6], y, { align: 'right' }
   );
+
+  // Nach Ablauf der Abrechnungsfrist wird weniger oder nichts gefordert (30.11.2026): ausdrücklich darunter
+  const gefordert = data.nachzahlungGefordert;
+  if (isNachzahlung && gefordert !== undefined && gefordert < data.saldo - 0.005) {
+    y += 6;
+    doc.setFontSize(9);
+    doc.setTextColor(...DARK);
+    doc.text('Davon gefordert', ML + 2, y);
+    doc.text(formatEur(Math.max(0, gefordert)) === '–' ? '0,00 €' : formatEur(Math.max(0, gefordert)), cx[6] + cW[6], y, { align: 'right' });
+    if (data.nachzahlungHinweis) {
+      y += 4.5;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+      doc.setTextColor(...GRAY);
+      const zeilen = doc.splitTextToSize(data.nachzahlungHinweis, CW - 4);
+      doc.text(zeilen, ML + 2, y);
+      y += (zeilen.length - 1) * 3.5;
+    }
+  }
 
   y += 10;
 

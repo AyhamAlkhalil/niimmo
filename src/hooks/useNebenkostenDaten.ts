@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { kostenAnteilImZeitraum, positionenImZeitraum } from "@/utils/nebenkostenBerechnung";
 import { alleSeiten } from "@/utils/supabaseSeiten";
@@ -273,4 +274,42 @@ export function summeImZeitraum(
         ? findeKategorieNachName(kp.nebenkostenart.name)?.id ?? `custom_${kp.nebenkostenart.id}`
         : null
   );
+}
+
+// ─── Festgestellte Vorauszahlung (Abnahmeprüfung 30.11.2026, Befund 2.3) ─────
+
+export const festgestellteVorauszahlungKey = (immobilieId: string, jahr: number) =>
+  ["bk-vorauszahlung-festgestellt", immobilieId, jahr] as const;
+
+/**
+ * Speichert die Vorauszahlung je Monat (JJJJ-MM) für einen Vertrag in betriebskosten_vorauszahlung_monate — ein Upsert,
+ * also alle Monate oder keiner. Die Tabelle steht noch nicht in types.ts (Migration 20261130150100).
+ */
+export async function speichereFestgestellteVorauszahlung(
+  mietvertragId: string,
+  monate: readonly { monat: string; betrag: number }[]
+): Promise<void> {
+  if (monate.length === 0) return;
+  const { error } = await (supabase as unknown as SupabaseClient)
+    .from("betriebskosten_vorauszahlung_monate")
+    .upsert(
+      monate.map((m) => ({
+        mietvertrag_id: mietvertragId,
+        monat: `${m.monat.slice(0, 7)}-01`,
+        betrag: Math.round(m.betrag * 100) / 100,
+      })),
+      { onConflict: "mietvertrag_id,monat" }
+    );
+  if (error) throw new Error(error.message);
+}
+
+/** Entfernt die festgestellten Vorauszahlungen eines Vertrags im Abrechnungsjahr. */
+export async function entferneFestgestellteVorauszahlung(mietvertragId: string, jahr: number): Promise<void> {
+  const { error } = await (supabase as unknown as SupabaseClient)
+    .from("betriebskosten_vorauszahlung_monate")
+    .delete()
+    .eq("mietvertrag_id", mietvertragId)
+    .gte("monat", `${jahr}-01-01`)
+    .lte("monat", `${jahr}-12-01`);
+  if (error) throw new Error(error.message);
 }

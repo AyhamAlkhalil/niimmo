@@ -39,6 +39,7 @@ import {
   summePositionen,
   teileKategorie,
 } from "@/utils/nebenkostenAufteilung";
+import { EURO_BETRAG_HINWEIS, leseEuroBetrag } from "@/utils/euroBetrag";
 
 interface NebenkostenKategorieTeilenDialogProps {
   open: boolean;
@@ -82,13 +83,18 @@ export function NebenkostenKategorieTeilenDialog({
   }, [open, quelle?.id]);
 
   const summe = useMemo(() => summePositionen(positionen), [positionen]);
-  const zahl = parseFloat(eingabe.replace(",", "."));
+  // Euro-Betrag über leseEuroBetrag (Abnahmeprüfung 30.11.2026, Befund 3.4): parseFloat las „1.200“ still als
+  // 1,20 €. Ein mehrdeutiger Betrag wird abgelehnt statt geraten; der Prozentsatz bleibt eine einfache Zahl.
+  const euro = leseEuroBetrag(eingabe);
+  const mehrdeutig = modus === "betrag" && eingabe.trim() !== "" && euro === undefined;
+  const zahl = modus === "betrag" ? (typeof euro === "number" ? euro : NaN) : parseFloat(eingabe.replace(",", "."));
   const zielBetrag = useMemo(() => {
     if (!Number.isFinite(zahl)) return NaN;
     return modus === "betrag" ? zahl : betragAusProzent(summe, zahl);
   }, [zahl, modus, summe]);
 
-  const eingabeFehler = eingabe.trim() === "" ? null : pruefeAufteilung(positionen, zielBetrag);
+  const eingabeFehler =
+    eingabe.trim() === "" ? null : mehrdeutig ? EURO_BETRAG_HINWEIS : pruefeAufteilung(positionen, zielBetrag);
   const zeilen = useMemo(
     () => (eingabeFehler || !Number.isFinite(zielBetrag) ? [] : teileKategorie(positionen, zielBetrag)),
     [positionen, zielBetrag, eingabeFehler]

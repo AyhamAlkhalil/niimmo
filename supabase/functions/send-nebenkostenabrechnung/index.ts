@@ -2,15 +2,16 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { Buffer } from "node:buffer";
 import nodemailer from "npm:nodemailer@6.9.10";
-
-// Muss mit src/config/company.ts übereinstimmen — Deno kann die Datei nicht importieren.
-const COMPANY = {
-  name: "NiImmo Wohnungsbaugesellschaft mbH",
-  strasse: "Egestorffstraße 11",
-  plzOrt: "31319 Sehnde",
-  telefon: "05138 - 600 72 72",
-  email: "mikyas@niimmo.de",
-};
+// Firmendaten aus _shared/firma.ts statt einer eigenen Kopie (Abnahmeprüfung 30.11.2026, Befund 2.4); Mailtext und
+// Zustellprüfung in mailText.ts, damit Vitest sie prüft
+import { FIRMA } from "../_shared/firma.ts";
+import {
+  absenderAdresse,
+  generateEmailHtml,
+  geforderteNachzahlung,
+  zustellung,
+  type AbrechnungsMailDaten,
+} from "./mailText.ts";
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -26,16 +27,11 @@ function getCorsHeaders(req: Request) {
   };
 }
 
-interface NebenkostenAbrechnungEmailRequest {
+interface NebenkostenAbrechnungEmailRequest extends AbrechnungsMailDaten {
   /** Alle Vertragspartner. `recipientEmail` bleibt für Altaufrufe unterstützt. */
   recipientEmails?: string[];
   recipientEmail?: string;
-  recipientName: string;
   pdfBase64: string;
-  immobilieAdresse: string;
-  einheitBezeichnung: string;
-  abrechnungsjahr: number;
-  saldo: number;
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -45,75 +41,6 @@ function json(body: unknown, status: number, corsHeaders: Record<string, string>
     status,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function generateEmailHtml(data: NebenkostenAbrechnungEmailRequest): string {
-  const isNachzahlung = data.saldo > 0.01;
-  const isGuthaben = data.saldo < -0.01;
-  const betragFormatted = Math.abs(data.saldo).toFixed(2);
-  const headerColor = isNachzahlung ? '#C0392B' : isGuthaben ? '#27AE60' : '#555555';
-  const logoUrl = 'https://dashboard.niimmo.de/nilimmo-logo.png';
-  // Edge Functions laufen in UTC: Zwischen Mitternacht und 1 bzw. 2 Uhr deutscher Zeit stand
-  // bis zum 28.10.2026 noch das Datum des Vortags in der Mail. Deshalb fest Europe/Berlin.
-  const heute = new Date().toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' });
-
-  const ergebnisText = isNachzahlung
-    ? `<strong>Nachzahlungsbetrag: ${betragFormatted} €</strong><br>Bitte überweisen Sie diesen Betrag innerhalb von 30 Tagen auf das bekannte Mietkonto.`
-    : isGuthaben
-    ? `<strong>Guthaben: ${betragFormatted} €</strong><br>Das Guthaben wird Ihnen umgehend erstattet.`
-    : `<strong>Die Abrechnung ist ausgeglichen.</strong><br>Es ergibt sich weder eine Nachzahlung noch ein Guthaben.`;
-
-  const name = escapeHtml(data.recipientName);
-  const adresse = escapeHtml(data.immobilieAdresse);
-  const einheit = escapeHtml(data.einheitBezeichnung);
-
-  return `<!DOCTYPE html>
-<html lang="de">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
-<body style="margin:0;padding:0;background-color:#f4f4f4;font-family:Arial,Helvetica,sans-serif;color:#333;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f4;padding:20px 0;">
-<tr><td align="center">
-<table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
-
-  <tr><td style="background-color:${headerColor};padding:24px 32px;text-align:center;">
-    <img src="${logoUrl}" alt="NiImmo" height="40" style="margin-bottom:12px;display:inline-block;" />
-    <h1 style="color:#ffffff;margin:0;font-size:20px;font-weight:700;">Betriebskostenabrechnung ${data.abrechnungsjahr}</h1>
-  </td></tr>
-
-  <tr><td style="padding:32px;">
-    <p style="margin:0 0 16px;">Sehr geehrte/r ${name},</p>
-    <p style="margin:0 0 20px;">anbei erhalten Sie Ihre Betriebskostenabrechnung für das Jahr <strong>${data.abrechnungsjahr}</strong> für die Einheit <strong>${einheit}</strong>, ${adresse}.</p>
-
-    <div style="background-color:${isNachzahlung ? '#FFF5F5' : isGuthaben ? '#F0FFF4' : '#F7F7F7'};border:2px solid ${headerColor};border-radius:8px;padding:20px;margin:20px 0;text-align:center;">
-      <p style="margin:0;font-size:15px;color:${headerColor};">${ergebnisText}</p>
-    </div>
-
-    <p style="margin:0 0 16px;">Die vollständige Abrechnung mit allen Einzelpositionen finden Sie im beigefügten PDF.</p>
-    <p style="margin:0 0 16px;">Einwendungen gegen die Abrechnung können Sie innerhalb von zwölf Monaten nach Zugang geltend machen (§ 556 Abs. 3 BGB). Die zugrunde liegenden Belege können Sie nach Terminvereinbarung einsehen.</p>
-
-    <p style="margin:24px 0 0;">Mit freundlichen Grüßen,<br>
-    <strong>${COMPANY.name}</strong></p>
-  </td></tr>
-
-  <tr><td style="background-color:#f8f9fa;padding:16px 32px;border-top:1px solid #eee;text-align:center;">
-    <p style="margin:0;font-size:12px;color:#999;">${COMPANY.name} • ${COMPANY.strasse} • ${COMPANY.plzOrt}</p>
-    <p style="margin:4px 0 0;font-size:12px;color:#999;">Tel. ${COMPANY.telefon} • ${COMPANY.email}</p>
-    <p style="margin:4px 0 0;font-size:12px;color:#bbb;">Erstellt am ${heute}</p>
-  </td></tr>
-
-</table>
-</td></tr>
-</table>
-</body>
-</html>`;
 }
 
 // ── Mail-Protokoll (21.09.2026) ───────────────────────────────────────────────
@@ -235,14 +162,12 @@ serve(async (req: Request) => {
     const smtpPort = parseInt(Deno.env.get('MAHNUNG_SMTP_PORT') || '587');
     const smtpUser = Deno.env.get('MAHNUNG_SMTP_USER');
     const smtpPass = Deno.env.get('MAHNUNG_SMTP_PASS');
-    // Eigener Absender, sonst kommt die Abrechnung aus dem Mahnungs-Postfach.
-    const smtpFrom = Deno.env.get('NEBENKOSTEN_SMTP_FROM')
-      || Deno.env.get('MAHNUNG_SMTP_FROM')
-      || 'mahnung@niimmo.de';
 
     if (!smtpHost || !smtpUser || !smtpPass) {
       return json({ error: 'SMTP nicht konfiguriert' }, 500, corsHeaders);
     }
+    // Eigener Absender, wenn eingerichtet; sonst der des Mahnungs-Postfachs (MAHNUNG_SMTP_FROM_EMAIL wie send-mahnung)
+    const smtpFrom = absenderAdresse((name) => Deno.env.get(name), smtpUser);
 
     const transporter = nodemailer.createTransport({
       host: smtpHost,
@@ -280,12 +205,21 @@ serve(async (req: Request) => {
       anhang_pfad: anhangPfad,
       anhang_name: filename,
       erstellt_von: userData.user.id,
-      nutzlast: { abrechnungsjahr: data.abrechnungsjahr, einheit: data.einheitBezeichnung },
+      nutzlast: {
+        abrechnungsjahr: data.abrechnungsjahr,
+        einheit: data.einheitBezeichnung,
+        saldo: data.saldo,
+        // Seit 30.11.2026: was die Mail tatsächlich fordert (Ausschlussfrist § 556 Abs. 3 BGB)
+        gefordert: geforderteNachzahlung(data),
+      },
     });
 
+    let ergebnis: { angenommen: string[]; abgelehnt: string[] };
     try {
-      await transporter.sendMail({
-        from: `"${COMPANY.name}" <${smtpFrom}>`,
+      const info = await transporter.sendMail({
+        from: `"${FIRMA.name}" <${smtpFrom}>`,
+        // Einwendungen und Rückfragen der Mieter gehören in das Postfach der Verwaltung, nicht in das Mahnpostfach
+        replyTo: FIRMA.email,
         to: empfaenger.join(', '),
         subject: betreff,
         html: htmlBody,
@@ -297,6 +231,7 @@ serve(async (req: Request) => {
           },
         ],
       });
+      ergebnis = zustellung(empfaenger, info);
     } catch (versandFehler) {
       await mailAbschliessen(
         serviceClient,
@@ -306,9 +241,25 @@ serve(async (req: Request) => {
       );
       throw versandFehler;
     }
-    await mailAbschliessen(serviceClient, mailId, 'gesendet');
 
-    return json({ success: true, recipients: empfaenger }, 200, corsHeaders);
+    // Abgelehnte Empfänger sind nicht zugestellt (Abnahmeprüfung 30.11.2026, Befund 2.4): bis dahin als gesendet gezählt
+    if (ergebnis.angenommen.length === 0) {
+      await mailAbschliessen(serviceClient, mailId, 'fehler', `Vom Mailserver abgelehnt: ${ergebnis.abgelehnt.join(', ')}`);
+      return json(
+        { error: `Der Mailserver hat alle Empfänger abgelehnt: ${ergebnis.abgelehnt.join(', ')}`, rejected: ergebnis.abgelehnt },
+        502,
+        corsHeaders,
+      );
+    }
+    await mailAbschliessen(
+      serviceClient,
+      mailId,
+      'gesendet',
+      ergebnis.abgelehnt.length > 0 ? `Vom Mailserver abgelehnt: ${ergebnis.abgelehnt.join(', ')}` : undefined,
+    );
+
+    // recipients: nur, wer die Mail angenommen hat (ältere Frontends melden genau diese als Empfänger)
+    return json({ success: true, recipients: ergebnis.angenommen, rejected: ergebnis.abgelehnt }, 200, corsHeaders);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : 'Unbekannter Fehler';
     console.error('[send-nebenkostenabrechnung]', message);

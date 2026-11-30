@@ -9,10 +9,13 @@
  *    sonst kuendigungsdatum (seit 30.10.2026; vorher das frühere der beiden).
  *  - Kostenpositionen werden über ihren Zeitraum-Überlappungsanteil eingerechnet,
  *    nicht nach dem Kalenderjahr gefiltert (Heizperioden laufen jahresübergreifend).
- *  - Der Personen-Schlüssel rechnet über echte Personentage. Der Zeitanteil steckt
+ *  - Der Personen-Schlüssel rechnet über Personentage. Der Zeitanteil steckt
  *    dort bereits in der Bezugsgröße und darf nicht ein zweites Mal multipliziert werden.
  *  - Leerstandszeiträume werden als eigene Zeilen geführt, damit sich alle Anteile
- *    auf 100 % summieren und Leerstandskosten beim Eigentümer bleiben (BGH-Linie).
+ *    auf 100 % summieren und Leerstandskosten beim Eigentümer bleiben (BGH-Linie) —
+ *    bei allen Schlüsseln, auch nach Personen: Leerstand zählt dort mit einer fiktiven
+ *    Person je Tag (LEERSTAND_PERSONEN). Bis zum 30.11.2026 trug er 0 Personentage, und die
+ *    Mieter teilten sich seinen Anteil (Abnahmeprüfung 30.11.2026, Befund 2.2).
  */
 
 import { differenceInCalendarDays, format, parseISO } from "date-fns";
@@ -125,9 +128,9 @@ export interface Nutzungsperiode {
    */
   personenGepflegt: boolean;
   /**
-   * true, wenn die Periode Leerstand ist. Leerstand steuert keine Personentage
-   * bei — daran hängt, ob eine fehlende Personenzahl das Ergebnis überhaupt
-   * verändern kann.
+   * true, wenn die Periode Leerstand ist. Leerstand zählt im Personenschlüssel mit
+   * einer fiktiven Person je Tag (rechnerischePersonen); sein Anteil bleibt beim
+   * Vermieter.
    */
   istLeerstand: boolean;
   von: Date;
@@ -140,12 +143,42 @@ export interface Bezugsgroessen {
   qm: number;
   /** Anzahl Einheiten der Immobilie. */
   einheiten: number;
-  /** Summe aus Personen × Tage über alle Nutzungsperioden inkl. Leerstand. */
+  /** Summe der rechnerischen Personen × Tage über alle Nutzungsperioden inkl. Leerstand. */
   personentage: number;
+  /** Darin enthaltene Personentage des Leerstands (fiktive Person je Tag) — trägt der Vermieter. */
+  leerstandPersonentage: number;
   /** Tage des Abrechnungszeitraums. */
   gesamtTage: number;
   /** Nutzungsperioden mit Mietvertrag, also ohne Leerstand. */
   belegtePerioden: number;
+}
+
+/**
+ * Fiktive Belegung einer leerstehenden Einheit im Personenschlüssel (Abnahmeprüfung 30.11.2026, Befund 2.2): Das
+ * Leerstandsrisiko trägt der Vermieter, also geht der Leerstand mit einer Person je Tag in den Nenner, und sein Anteil
+ * bleibt bei ihm. Bis dahin zählte er 0 — im Einfamilienhaus mit Einzug am 01.07.2025 zahlte der Mieter 100 % der
+ * Wasserkosten 2025 statt rund 50 %, bei drei Wohnungen mit einer leeren jeder Mieter 50 % statt 33,3 %.
+ */
+export const LEERSTAND_PERSONEN = 1;
+
+/**
+ * Personen, mit denen eine Nutzungsperiode im Personenschlüssel zählt.
+ *
+ * - Leerstand: LEERSTAND_PERSONEN.
+ * - Vertrag mit gepflegter Personenzahl: diese Zahl.
+ * - Einziger Vertrag im Abrechnungszeitraum ohne Personenzahl (Einfamilienhaus, Kundenmeldung 10.09.2026): eine
+ *   Person. Er trägt damit die Kosten für seine Nutzungstage (Zeitanteil), der Leerstand den Rest. Bis zum 30.11.2026
+ *   trug er dann pauschal 100 %, auch bei Einzug zur Jahresmitte. Eine Person ist die kleinste Belegung — die
+ *   fehlende Angabe geht also nie zulasten des Mieters.
+ * - Sonst 0: Ab zwei belegten Perioden fehlt die Bezugsgröße, Schritt 3 sperrt (personenzahlErforderlich).
+ */
+export function rechnerischePersonen(
+  periode: Pick<Nutzungsperiode, "personen" | "istLeerstand">,
+  belegtePerioden: number
+): number {
+  if (periode.istLeerstand) return LEERSTAND_PERSONEN;
+  if (periode.personen > 0) return periode.personen;
+  return belegtePerioden === 1 ? 1 : 0;
 }
 
 export function berechneBezugsgroessen(
@@ -153,12 +186,15 @@ export function berechneBezugsgroessen(
   perioden: Nutzungsperiode[],
   gesamtTage: number
 ): Bezugsgroessen {
+  const belegtePerioden = perioden.filter((p) => !p.istLeerstand).length;
+  const personentage = (p: Nutzungsperiode) => rechnerischePersonen(p, belegtePerioden) * p.tage;
   return {
     qm: einheiten.reduce((sum, e) => sum + (e.qm || 0), 0),
     einheiten: einheiten.length,
-    personentage: perioden.reduce((sum, p) => sum + p.personen * p.tage, 0),
+    personentage: perioden.reduce((sum, p) => sum + personentage(p), 0),
+    leerstandPersonentage: perioden.filter((p) => p.istLeerstand).reduce((sum, p) => sum + personentage(p), 0),
     gesamtTage,
-    belegtePerioden: perioden.filter((p) => !p.istLeerstand).length,
+    belegtePerioden,
   };
 }
 
@@ -185,14 +221,11 @@ export function berechneAnteil(
       if (!verbrauch || verbrauch.eigen === null || !(verbrauch.gesamt > 0)) return 0;
       return verbrauch.eigen / verbrauch.gesamt;
     case "personen":
-      if (bezug.personentage > 0) {
-        return (periode.personen * periode.tage) / bezug.personentage;
-      }
-      // Gibt es im Abrechnungszeitraum nur eine belegte Periode, trägt sie die
-      // nach Personentagen verteilten Kosten zwangsläufig allein — Leerstand
-      // steuert 0 Personentage bei. Der Schlüssel ist dann auch ohne gepflegte
-      // Personenzahl eindeutig (Kundenmeldung 10.09.2026, Einfamilienhaus).
-      return bezug.belegtePerioden === 1 && !periode.istLeerstand ? 1 : 0;
+      // Leerstand zählt mit einer fiktiven Person je Tag, der einzige Vertrag ohne Personenzahl mit einer
+      // (rechnerischePersonen, 30.11.2026). Vorher bekam der einzige Vertrag pauschal 100 %, Leerstand 0.
+      return bezug.personentage > 0
+        ? (rechnerischePersonen(periode, bezug.belegtePerioden) * periode.tage) / bezug.personentage
+        : 0;
     case "gleich":
       return bezug.einheiten > 0 ? (1 / bezug.einheiten) * zeitanteil : 0;
     case "qm":
@@ -212,7 +245,10 @@ export function bezugsgroesseFuerSchluessel(
     case "verbrauch":
       return { gesamt: verbrauch?.gesamt ?? 0, anteilig: verbrauch?.eigen ?? 0 };
     case "personen":
-      return { gesamt: bezug.personentage, anteilig: periode.personen * periode.tage };
+      return {
+        gesamt: bezug.personentage,
+        anteilig: rechnerischePersonen(periode, bezug.belegtePerioden) * periode.tage,
+      };
     case "gleich":
       return { gesamt: bezug.einheiten, anteilig: 1 };
     case "qm":
@@ -222,40 +258,45 @@ export function bezugsgroesseFuerSchluessel(
 }
 
 /**
- * Trägt diese Periode die nach Personentagen verteilten Kosten allein, weil es
- * im Abrechnungszeitraum keine zweite belegte Periode gibt?
+ * Zählt diese Periode im Personenschlüssel nur mit ihrer Nutzungsdauer, weil sie der einzige Vertrag im Zeitraum ist
+ * und keine Personenzahl hat (rechnerischePersonen: eine Person)?
  *
- * Nur für die Beschriftung im Schriftstück gedacht: Der gespeicherte
- * Verteilerschlüssel bleibt `personen`. Im Druck steht statt einer leeren
- * Bezugsgröße "Alleinnutzung" — sonst sähe der Mieter einen Betrag ohne jede
- * Begründung, weil es ohne gepflegte Personenzahl keine Personentage gibt.
+ * Nur für die Beschriftung im Schriftstück gedacht: Der gespeicherte Verteilerschlüssel bleibt `personen`. Im Druck
+ * steht „Alleinnutzung“ statt einer Personenzahl, die nie erfasst wurde. Seit 30.11.2026 trägt diese Periode nicht
+ * mehr pauschal 100 %, sondern ihre Nutzungstage gegen die Leerstandstage (Abnahmeprüfung, Befund 2.2).
  */
 export function istAlleinnutzung(
   schluessel: VerteilerSchluessel,
   periode: Nutzungsperiode,
   bezug: Bezugsgroessen
 ): boolean {
-  // Bewusst als Verneinung von "> 0" formuliert, exakt wie die Fallunterscheidung
-  // in berechneAnteil — sonst könnten Beschriftung und Betrag auseinanderlaufen.
+  // Dieselbe Fallunterscheidung wie rechnerischePersonen, sonst liefen Beschriftung und Betrag auseinander
   return (
     schluessel === "personen" &&
-    !(bezug.personentage > 0) &&
     bezug.belegtePerioden === 1 &&
-    !periode.istLeerstand
+    !periode.istLeerstand &&
+    !(periode.personen > 0)
   );
 }
 
 /**
- * Ist die Personenzahl der Mietverträge für diese Abrechnung überhaupt nötig?
+ * Ist die Personenzahl der Mietverträge für diese Abrechnung zwingend nötig?
  *
- * Nein, solange nur eine einzige belegte Nutzungsperiode im Zeitraum liegt: Sie
- * trägt die nach Personentagen verteilten Kosten dann zu 100 %, gleich wie viele
- * Personen dort wohnen. Erst ab zwei belegten Perioden bestimmt die Zahl das
- * Verhältnis untereinander — dann fehlt ohne sie die Bezugsgröße und es wird
- * bewusst nichts geschätzt.
+ * Nein, solange nur eine einzige belegte Nutzungsperiode im Zeitraum liegt: Ohne Zahl zählt sie wie eine Person
+ * (rechnerischePersonen), das geht nie zulasten des Mieters. Erst ab zwei belegten Perioden bestimmt die Zahl das
+ * Verhältnis untereinander — dann fehlt ohne sie die Bezugsgröße und es wird bewusst nichts geschätzt.
  */
 export function personenzahlErforderlich(bezug: Bezugsgroessen): boolean {
   return bezug.belegtePerioden > 1;
+}
+
+/**
+ * Ändert eine eingetragene Personenzahl beim einzigen Vertrag das Ergebnis? Ja, sobald daneben Leerstand im
+ * Zeitraum liegt (seit 30.11.2026): Dann bestimmt sie das Verhältnis zur fiktiven Leerstandsperson. Ohne Leerstand
+ * trägt der einzige Vertrag 100 %, gleich wie viele Personen dort wohnen.
+ */
+export function personenzahlAendertErgebnis(bezug: Bezugsgroessen): boolean {
+  return bezug.belegtePerioden > 1 || (bezug.belegtePerioden === 1 && bezug.leerstandPersonentage > 0);
 }
 
 /**
@@ -465,9 +506,14 @@ export function ermittlePerioden(
   return { vertragsPerioden, leerstandsPerioden, ueberschneidungen };
 }
 
-/** Ende der Einwendungsfrist nach § 556 Abs. 3 BGB: 12 Monate nach Ablauf des Zeitraums. */
+/**
+ * Ende der Abrechnungsfrist nach § 556 Abs. 3 S. 2 BGB: Ablauf des 31.12. des Folgejahres, also 23:59:59,999 Uhr
+ * deutscher Zeit. Bis zum 30.11.2026 stand hier 31.12. 0:00 Uhr Ortszeit — am letzten Tag der Frist galt sie schon als
+ * abgelaufen (Abnahmeprüfung 30.11.2026, Befund 2.1). Im Dezember gilt immer MEZ (UTC+1), deshalb als feste UTC-Zeit:
+ * gleich, in welcher Zeitzone der Browser läuft. Dieselbe Rechnung steht in send-nebenkostenabrechnung/mailText.ts.
+ */
 export function abrechnungsfristEnde(abrechnungsjahr: number): Date {
-  return new Date(abrechnungsjahr + 1, 11, 31);
+  return new Date(Date.UTC(abrechnungsjahr + 1, 11, 31, 22, 59, 59, 999));
 }
 
 /**
@@ -498,6 +544,10 @@ export function ohneBetriebskostenabrechnung(
   return modus === 'pauschale' || modus === 'inklusiv' ? modus : null;
 }
 
+/**
+ * Ist die Abrechnungsfrist vorbei? Ob eine Nachforderung damit ausgeschlossen ist, entscheidet nicht dieser Zeitpunkt,
+ * sondern ob die Abrechnung vorher mitgeteilt wurde (forderbareNachzahlung in nebenkostenFrist.ts, seit 30.11.2026).
+ */
 export function istAbrechnungsfristAbgelaufen(
   abrechnungsjahr: number,
   heute: Date = new Date()

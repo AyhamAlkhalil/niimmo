@@ -23,6 +23,10 @@ import {
   type VerteilerSchluessel,
   istAbrechnungsjahrAbgelaufen,
   traegtBetriebskosten,
+  abrechnungsfristEnde,
+  personenzahlAendertErgebnis,
+  rechnerischePersonen,
+  LEERSTAND_PERSONEN,
 } from './nebenkostenBerechnung';
 
 // ---------------------------------------------------------------------------
@@ -292,8 +296,9 @@ describe('berechneAnteil', () => {
   );
 
   it('gewichtet den Personen-Schlüssel über Personentage', () => {
-    // e1: 4 Personen × 365 = 1460; e2: 2 × 181 = 362; Leerstand: 0
-    expect(bezug.personentage).toBe(4 * 365 + 2 * 181);
+    // e1: 4 Personen × 365 = 1460; e2: 2 × 181 = 362; Leerstand e2: 1 fiktive Person × 184 (seit 30.11.2026)
+    expect(bezug.personentage).toBe(4 * 365 + 2 * 181 + 1 * 184);
+    expect(bezug.leerstandPersonentage).toBe(184);
 
     const mieterE1 = p1.vertragsPerioden[0];
     expect(berechneAnteil(mieterE1, 'personen', bezug)).toBeCloseTo(
@@ -315,12 +320,13 @@ describe('berechneAnteil', () => {
     );
   });
 
-  it('lässt flächenbezogene Leerstandskosten beim Eigentümer', () => {
+  it('lässt Leerstandskosten bei jedem Schlüssel beim Eigentümer', () => {
     const leerstand = p2.leerstandsPerioden[0];
     expect(berechneAnteil(leerstand, 'qm', bezug)).toBeGreaterThan(0);
     expect(berechneAnteil(leerstand, 'gleich', bezug)).toBeGreaterThan(0);
-    // Nach Personentagen trägt Leerstand nichts: dort hat niemand verbraucht.
-    expect(berechneAnteil(leerstand, 'personen', bezug)).toBe(0);
+    // Seit 30.11.2026 auch nach Personentagen: eine fiktive Person je Tag (Abnahmeprüfung, Befund 2.2). Vorher 0 —
+    // die Mieter teilten sich den Leerstandsanteil.
+    expect(berechneAnteil(leerstand, 'personen', bezug)).toBeCloseTo(184 / bezug.personentage, 9);
   });
 });
 
@@ -333,22 +339,25 @@ describe('Personenschlüssel ohne gepflegte Personenzahl', () => {
     von: ABR_VON, bis: ABR_BIS, tage,
   });
 
-  it('trägt bei einer einzigen belegten Periode die Kosten voll — Einfamilienhaus', () => {
+  it('trägt bei einer einzigen belegten Periode ohne Leerstand die Kosten voll — Einfamilienhaus', () => {
     const periode = ohneZahl('e1');
     const bezug = berechneBezugsgroessen([einheit('e1', 100)], [periode], GESAMT_TAGE);
 
     expect(personenzahlErforderlich(bezug)).toBe(false);
+    expect(personenzahlAendertErgebnis(bezug)).toBe(false);
     expect(berechneAnteil(periode, 'personen', bezug)).toBe(1);
   });
 
-  it('lässt Leerstand daneben trotzdem außen vor', () => {
+  it('rechnet den einzigen Vertrag neben Leerstand mit dem Zeitanteil (30.11.2026, vorher 100 %)', () => {
     const vertrag = ohneZahl('e1', 200);
     const leerstand = ohneZahl('e1', 165, true);
     const bezug = berechneBezugsgroessen([einheit('e1', 100)], [vertrag, leerstand], GESAMT_TAGE);
 
     expect(personenzahlErforderlich(bezug)).toBe(false);
-    expect(berechneAnteil(vertrag, 'personen', bezug)).toBe(1);
-    expect(berechneAnteil(leerstand, 'personen', bezug)).toBe(0);
+    // Ohne Zahl zählt er wie eine Person — eine eingetragene Zahl würde das Verhältnis zum Leerstand ändern
+    expect(personenzahlAendertErgebnis(bezug)).toBe(true);
+    expect(berechneAnteil(vertrag, 'personen', bezug)).toBeCloseTo(200 / 365, 9);
+    expect(berechneAnteil(leerstand, 'personen', bezug)).toBeCloseTo(165 / 365, 9);
   });
 
   it('bleibt ab zwei belegten Perioden unbestimmt — dort wird nichts geschätzt', () => {
@@ -400,6 +409,67 @@ describe('Personenschlüssel ohne gepflegte Personenzahl', () => {
 
     expect(berechneAnteil(periode, 'personen', bezug)).toBe(1);
     expect(bezugsgroesseFuerSchluessel('personen', periode, bezug).gesamt).toBe(1460);
+  });
+
+  it('weist bei Alleinnutzung die Nutzungstage als Bezugsgröße aus', () => {
+    const vertrag = ohneZahl('e1', 184);
+    const leerstand = ohneZahl('e1', 181, true);
+    const bezug = berechneBezugsgroessen([einheit('e1', 100)], [vertrag, leerstand], GESAMT_TAGE);
+    expect(istAlleinnutzung('personen', vertrag, bezug)).toBe(true);
+    expect(bezugsgroesseFuerSchluessel('personen', vertrag, bezug)).toEqual({ gesamt: 365, anteilig: 184 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Leerstand im Personenschlüssel (Abnahmeprüfung 30.11.2026, Befund 2.2)
+// ---------------------------------------------------------------------------
+describe('Personenschlüssel mit Leerstand', () => {
+  it('zählt Leerstand mit einer fiktiven Person je Tag', () => {
+    expect(LEERSTAND_PERSONEN).toBe(1);
+    const leer: Nutzungsperiode = {
+      einheitId: 'e1', qm: 80, personen: 0, personenGepflegt: true, istLeerstand: true, von: ABR_VON, bis: ABR_BIS, tage: 365,
+    };
+    expect(rechnerischePersonen(leer, 2)).toBe(1);
+    expect(rechnerischePersonen({ ...leer, istLeerstand: false, personen: 3 }, 2)).toBe(3);
+    // Ab zwei belegten Perioden wird eine fehlende Zahl nicht ersetzt (Schritt 3 sperrt)
+    expect(rechnerischePersonen({ ...leer, istLeerstand: false, personen: 0 }, 2)).toBe(0);
+    expect(rechnerischePersonen({ ...leer, istLeerstand: false, personen: 0 }, 1)).toBe(1);
+  });
+
+  it('Einfamilienhaus, Einzug 01.07.2025: Mieter trägt rund 50,4 % statt 100 %', () => {
+    const e = einheit('haus', 120);
+    for (const personen of [null, 1]) {
+      const p = ermittlePerioden(e, [vertrag('v1', '2025-07-01', null, personen)], ABR_VON, ABR_BIS);
+      const perioden = [...p.vertragsPerioden, ...p.leerstandsPerioden];
+      const bezug = berechneBezugsgroessen([e], perioden, GESAMT_TAGE);
+      const mieter = berechneAnteil(p.vertragsPerioden[0], 'personen', bezug);
+      expect(mieter).toBeCloseTo(184 / 365, 9);
+      expect(Math.round(mieter * 1000) / 10).toBe(50.4);
+      expect(berechneAnteil(p.leerstandsPerioden[0], 'personen', bezug)).toBeCloseTo(181 / 365, 9);
+      expect(perioden.reduce((s, x) => s + berechneAnteil(x, 'personen', bezug), 0)).toBeCloseTo(1, 9);
+    }
+  });
+
+  it('Einfamilienhaus mit gepflegter Zahl: Personentage gegen die fiktive Leerstandsperson', () => {
+    const e = einheit('haus', 120);
+    const p = ermittlePerioden(e, [vertrag('v1', '2025-07-01', null, 2)], ABR_VON, ABR_BIS);
+    const bezug = berechneBezugsgroessen([e], [...p.vertragsPerioden, ...p.leerstandsPerioden], GESAMT_TAGE);
+    expect(berechneAnteil(p.vertragsPerioden[0], 'personen', bezug)).toBeCloseTo(368 / 549, 9);
+    expect(istAlleinnutzung('personen', p.vertragsPerioden[0], bezug)).toBe(false);
+  });
+
+  it('drei Wohnungen, eine leer: je Mieter 33,3 % statt 50 %', () => {
+    const e = [einheit('e1', 70), einheit('e2', 70), einheit('e3', 70)];
+    const p1 = ermittlePerioden(e[0], [vertrag('v1', '2024-01-01', null, 1)], ABR_VON, ABR_BIS);
+    const p2 = ermittlePerioden(e[1], [vertrag('v2', '2024-01-01', null, 1)], ABR_VON, ABR_BIS);
+    const p3 = ermittlePerioden(e[2], [], ABR_VON, ABR_BIS);
+    const perioden = [...p1.vertragsPerioden, ...p2.vertragsPerioden, ...p3.leerstandsPerioden];
+    const bezug = berechneBezugsgroessen(e, perioden, GESAMT_TAGE);
+    expect(berechneAnteil(p1.vertragsPerioden[0], 'personen', bezug)).toBeCloseTo(1 / 3, 9);
+    expect(berechneAnteil(p2.vertragsPerioden[0], 'personen', bezug)).toBeCloseTo(1 / 3, 9);
+    // Den Rest trägt der Vermieter
+    expect(berechneAnteil(p3.leerstandsPerioden[0], 'personen', bezug)).toBeCloseTo(1 / 3, 9);
+    expect(bezug.leerstandPersonentage).toBe(365);
   });
 });
 
@@ -458,6 +528,13 @@ describe('berechneVorauszahlungen', () => {
 describe('istAbrechnungsfristAbgelaufen', () => {
   it('ist innerhalb der 12 Monate nicht abgelaufen', () => {
     expect(istAbrechnungsfristAbgelaufen(2025, new Date(2026, 11, 31))).toBe(false);
+  });
+
+  it('läuft bis 31.12. 23:59:59 deutscher Zeit — bis 30.11.2026 galt sie am 31.12. schon als abgelaufen', () => {
+    expect(istAbrechnungsfristAbgelaufen(2025, new Date('2026-12-31T12:00:00+01:00'))).toBe(false);
+    expect(istAbrechnungsfristAbgelaufen(2025, new Date('2026-12-31T23:59:59+01:00'))).toBe(false);
+    expect(istAbrechnungsfristAbgelaufen(2025, new Date('2027-01-01T00:00:00+01:00'))).toBe(true);
+    expect(abrechnungsfristEnde(2025).toISOString()).toBe('2026-12-31T22:59:59.999Z');
   });
 
   it('ist nach dem 31.12. des Folgejahres abgelaufen', () => {
