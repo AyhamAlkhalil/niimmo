@@ -13,7 +13,7 @@
 import { format } from 'date-fns';
 
 import { supabase } from '@/integrations/supabase/client';
-import type { Json, Tables } from '@/integrations/supabase/types';
+import type { Json, Tables, TablesInsert } from '@/integrations/supabase/types';
 import { dateiendung } from '@/utils/storagePfad';
 import { alleSeiten } from '@/utils/supabaseSeiten';
 import {
@@ -183,30 +183,95 @@ export async function speichereEntwurf(a: SpeichernArgs): Promise<SpeicherErgebn
         .insert({ id: a.id, ...zeile, erstellt_von: user.user?.id ?? null })
         .select('aktualisiert_am')
         .single();
-      if (error) throw new Error(`Entwurf konnte nicht gespeichert werden: ${error.message}`);
-      aktualisiertAm = data.aktualisiert_am;
-    } else {
-      let anfrage = supabase.from('mietvertrag_entwuerfe').update(zeile).eq('id', a.id);
-      if (a.aktualisiertAm) anfrage = anfrage.eq('aktualisiert_am', a.aktualisiertAm);
-      const { data, error } = await anfrage.select('id, aktualisiert_am');
-      if (error) throw new Error(`Entwurf konnte nicht gespeichert werden: ${error.message}`);
-      // Ein Update ohne Treffer ist kein Fehler für PostgREST — für uns schon.
-      if (!data || data.length === 0) {
-        throw new Error(
-          'Der Entwurf wurde inzwischen geändert, aktiviert oder verworfen. Bitte schließen und neu öffnen — es wurde nichts überschrieben.'
-        );
+      if (error?.code === '23505') {
+        // Abnahmeprüfung 30.11.2026 (3.7): Ein früheres Speichern hat die Zeile angelegt, nur seine Antwort kam nicht
+        // an — der Dialog hält den Entwurf weiter für neu, und jeder weitere Versuch scheiterte am doppelten Schlüssel.
+        // Die ID entsteht im Dialog; steht die Zeile noch unverändert so da, wie sie angelegt wurde, ist es die eigene.
+        aktualisiertAm = await eigeneNeueZeileFortschreiben(a.id, zeile, error.message);
+      } else if (error) {
+        throw new Error(`Entwurf konnte nicht gespeichert werden: ${error.message}`);
+      } else {
+        aktualisiertAm = data.aktualisiert_am;
       }
-      aktualisiertAm = data[0].aktualisiert_am;
+    } else {
+      aktualisiertAm = await zeileFortschreiben(a.id, zeile, a.aktualisiertAm);
     }
   } catch (e) {
-    await entfernen(neuHochgeladen);
-    throw e;
+    // Abnahmeprüfung 30.11.2026 (3.7): Kam nur die Antwort nicht an, steht die Zeile schon und nennt die neuen
+    // Dateien — sie jetzt zu löschen hieße, der Entwurf zeigt auf Dateien, die es nicht mehr gibt.
+    const stand = await standNachFehler(a.id, neuHochgeladen);
+    if (stand === 'unklar') {
+      const grund = e instanceof Error ? e.message : String(e);
+      throw new Error(
+        `${grund} Ob der Entwurf doch gespeichert wurde, ließ sich nicht prüfen; die hochgeladenen Dateien bleiben deshalb liegen. Bitte schließen und neu öffnen.`
+      );
+    }
+    if (stand === null) {
+      await entfernen(neuHochgeladen);
+      throw e;
+    }
+    aktualisiertAm = stand.aktualisiertAm;
   }
 
   // Erst jetzt: ohne gespeicherte Zeile wäre das alte PDF die einzige Fassung.
   const belegt = await belegtePfade(ersetztesPdf).catch(() => new Set(ersetztesPdf));
   await entfernen(ersetztesPdf.filter(p => !belegt.has(p)));
   return { dateien, aktualisiertAm };
+}
+
+type EntwurfSchreibzeile = Omit<TablesInsert<'mietvertrag_entwuerfe'>, 'id' | 'erstellt_von'>;
+
+/** Schreibt eine bestehende Zeile fort — mit Sperrprüfung, wenn der zuletzt gelesene Stand bekannt ist. */
+async function zeileFortschreiben(id: string, zeile: EntwurfSchreibzeile, stand: string | null | undefined): Promise<string> {
+  let anfrage = supabase.from('mietvertrag_entwuerfe').update(zeile).eq('id', id);
+  if (stand) anfrage = anfrage.eq('aktualisiert_am', stand);
+  const { data, error } = await anfrage.select('id, aktualisiert_am');
+  if (error) throw new Error(`Entwurf konnte nicht gespeichert werden: ${error.message}`);
+  // Ein Update ohne Treffer ist kein Fehler für PostgREST — für uns schon.
+  if (!data || data.length === 0) {
+    throw new Error(
+      'Der Entwurf wurde inzwischen geändert, aktiviert oder verworfen. Bitte schließen und neu öffnen — es wurde nichts überschrieben.'
+    );
+  }
+  return data[0].aktualisiert_am;
+}
+
+/**
+ * Nach „doppelter Schlüssel“ beim Anlegen: Die Zeile mit dieser ID wird fortgeschrieben, wenn sie seit dem Anlegen
+ * niemand geändert hat (`aktualisiert_am` = `erstellt_am`; der Trigger setzt `aktualisiert_am` nur beim Update). Hat sie
+ * jemand geändert, wird nichts überschrieben.
+ */
+async function eigeneNeueZeileFortschreiben(id: string, zeile: EntwurfSchreibzeile, meldung: string): Promise<string> {
+  const { data: vorhanden, error } = await supabase
+    .from('mietvertrag_entwuerfe')
+    .select('erstellt_am, aktualisiert_am')
+    .eq('id', id)
+    .maybeSingle();
+  if (error) throw new Error(`Entwurf konnte nicht gespeichert werden: ${error.message}`);
+  // Der Schlüssel war ein anderer (oder die Zeile ist inzwischen weg): wie bisher melden
+  if (!vorhanden) throw new Error(`Entwurf konnte nicht gespeichert werden: ${meldung}`);
+  if (vorhanden.aktualisiert_am !== vorhanden.erstellt_am) {
+    throw new Error(
+      'Der Entwurf wurde inzwischen an anderer Stelle geändert. Bitte schließen und neu öffnen — es wurde nichts überschrieben.'
+    );
+  }
+  return zeileFortschreiben(id, zeile, vorhanden.aktualisiert_am);
+}
+
+/**
+ * Steht nach einem Fehler beim Speichern die Zeile mit den neuen Dateien? Die Pfade tragen Datum und Uhrzeit und sind
+ * neu — nennt die Zeile alle, ist genau dieses Speichern angekommen. Ohne neue Dateien ist nichts aufzuräumen (null).
+ * `'unklar'`: Die Prüfung selbst scheiterte.
+ */
+async function standNachFehler(id: string, neuePfade: string[]): Promise<{ aktualisiertAm: string } | null | 'unklar'> {
+  if (neuePfade.length === 0) return null;
+  const { data, error } = await supabase.from('mietvertrag_entwuerfe').select('dateien, aktualisiert_am').eq('id', id).maybeSingle();
+  if (error) return 'unklar';
+  if (!data) return null;
+  const gespeichert = new Set(
+    (Array.isArray(data.dateien) ? data.dateien : []).map(d => (d as { pfad?: unknown } | null)?.pfad).filter((p): p is string => typeof p === 'string')
+  );
+  return neuePfade.every(p => gespeichert.has(p)) ? { aktualisiertAm: data.aktualisiert_am } : null;
 }
 
 // ─── Verwerfen ──────────────────────────────────────────────────────────────

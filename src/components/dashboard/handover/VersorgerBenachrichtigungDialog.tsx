@@ -5,12 +5,15 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
-import { Loader2, Zap, Flame, Droplets, Mail, Copy, Check, Send, CheckCircle2, AlertCircle, RotateCcw } from "lucide-react";
+import { Loader2, Zap, Flame, Droplets, Mail, Copy, Check, Send, CheckCircle2, AlertCircle, AlertTriangle, RotateCcw } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { format } from "date-fns";
 import { de } from "date-fns/locale";
 import { COMPANY } from '@/config/company';
 import { funktionsFehlertext, mailadressen, versandAuswerten } from '@/utils/uebergabeMail';
+import { anhangAusAntwort } from '@/utils/uebergabePdfGroesse';
+import { cn } from '@/lib/utils';
+import { AnhangHinweis } from './AnhangHinweis';
 
 interface VersorgerInfo {
   typ: 'strom' | 'gas' | 'wasser';
@@ -38,6 +41,8 @@ interface VersorgerBenachrichtigungDialogProps {
   initialSelected?: Set<string>;
   /** Storage-Pfad des gespeicherten Protokolls — der Dialog öffnet erst nach dem Speichern */
   pdfPfad: string;
+  /** Größe des Protokolls in Byte, wenn bekannt — für den Hinweis vor dem Versand (Abnahmeprüfung 30.11.2026) */
+  pdfBytes?: number | null;
   /** Meldet die Versorger (typ), die tatsächlich benachrichtigt wurden */
   onVersendet?: (typen: string[]) => void;
   /**
@@ -64,6 +69,7 @@ export const VersorgerBenachrichtigungDialog = ({
   contractIds = [],
   initialSelected,
   pdfPfad,
+  pdfBytes = null,
   onVersendet,
   bereitsZugestellt,
 }: VersorgerBenachrichtigungDialogProps) => {
@@ -77,7 +83,8 @@ export const VersorgerBenachrichtigungDialog = ({
   // Öffnen die Texte neu und verwarf Bearbeitungen und die Versandanzeige.
   const [ladezustand, setLadezustand] = useState<Ladezustand>("offen");
   const [isSending, setIsSending] = useState(false);
-  const [sentResult, setSentResult] = useState<{ sent: string[]; failed: string[] } | null>(null);
+  // ohneAnhang/anhangHinweis: Rückmeldung von send-uebergabe-email zur Größe des Protokolls (seit 30.11.2026)
+  const [sentResult, setSentResult] = useState<{ sent: string[]; failed: string[]; ohneAnhang: boolean; anhangHinweis: string | null } | null>(null);
   // Versorger, die in diesem Dialog schon benachrichtigt wurden (Bezeichnung)
   const [bereitsBenachrichtigt, setBereitsBenachrichtigt] = useState<string[]>(() =>
     Object.entries(bereitsZugestellt ?? {})
@@ -186,6 +193,8 @@ Tel. ${COMPANY.ansprechpartner.telefon}`;
     const sent: string[] = [];
     const sentTypen: string[] = [];
     const failed: string[] = [];
+    let ohneAnhang = false;
+    let anhangHinweis: string | null = null;
 
     try {
       for (const v of selectedVersorger) {
@@ -209,6 +218,11 @@ Tel. ${COMPANY.ansprechpartner.telefon}`;
           // Den Grund zeigen: Bis zum 23.10.2026 hieß es nur „konnte nicht versendet werden“
           if (response.error) throw new Error(await funktionsFehlertext(response.error, "Versand fehlgeschlagen"));
           const { gesendet, fehlgeschlagen, gruende } = versandAuswerten(response.data, adressen);
+          // Ab 20 MB ohne Protokoll, mit Hinweis in der Mail. Der Versorger gilt trotzdem als benachrichtigt: Er braucht
+          // die Zählerstände, und die stehen im Text (Abnahmeprüfung 30.11.2026)
+          const anhang = anhangAusAntwort(response.data);
+          if (anhang.weggelassen) ohneAnhang = true;
+          if (anhang.hinweis) anhangHinweis = anhang.hinweis;
           if (gesendet.length > 0) setZugestellt((vorher) => ({ ...vorher, [v.typ]: [...(vorher[v.typ] ?? []), ...gesendet] }));
           // Teilversand ist kein Erfolg: Der Versorger bleibt offen, bis jede Adresse die Mail hat
           if (fehlgeschlagen.length > 0 || gesendet.length === 0) {
@@ -222,7 +236,7 @@ Tel. ${COMPANY.ansprechpartner.telefon}`;
         }
       }
 
-      setSentResult({ sent, failed });
+      setSentResult({ sent, failed, ohneAnhang, anhangHinweis });
       if (sentTypen.length > 0) {
         setBereitsBenachrichtigt((vorher) => [...new Set([...vorher, ...selectedVersorger.filter((v) => sentTypen.includes(v.typ)).map((v) => v.label)])]);
         // Erfolgreich benachrichtigte abwählen: „Zurück und erneut senden“ schickte
@@ -256,6 +270,21 @@ Tel. ${COMPANY.ansprechpartner.telefon}`;
                 <div>
                   <p className="text-sm font-medium text-green-800">Erfolgreich versendet</p>
                   <p className="text-sm text-green-700">{sentResult.sent.join(", ")}</p>
+                </div>
+              </div>
+            )}
+            {sentResult.sent.length > 0 && sentResult.anhangHinweis && (
+              <div
+                role="status"
+                className={cn(
+                  "flex items-start gap-3 rounded-lg border p-3 text-sm text-foreground",
+                  sentResult.ohneAnhang ? "border-destructive/40 bg-destructive/10" : "border-warning/40 bg-warning/10"
+                )}
+              >
+                <AlertTriangle className={cn("mt-0.5 h-5 w-5 flex-shrink-0", sentResult.ohneAnhang ? "text-destructive" : "text-warning")} />
+                <div className="space-y-1">
+                  {sentResult.ohneAnhang && <p className="font-medium">Ohne Protokoll versendet — die Zählerstände stehen im Text</p>}
+                  <p>{sentResult.anhangHinweis}</p>
                 </div>
               </div>
             )}
@@ -317,10 +346,7 @@ Tel. ${COMPANY.ansprechpartner.telefon}`;
               </div>
             )}
 
-            <div className="flex items-center gap-2 bg-green-50 border border-green-200 rounded-lg p-3 text-sm text-green-700">
-              <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
-              PDF-Protokoll wird als Anhang mitgesendet
-            </div>
+            <AnhangHinweis bytes={pdfBytes} />
 
             {versorger.map((v) => {
               const Icon = v.icon;

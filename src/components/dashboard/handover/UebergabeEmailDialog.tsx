@@ -6,11 +6,13 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
-import { Loader2, Mail, Send, AlertCircle, CheckCircle2, Plus, X } from "lucide-react";
+import { Loader2, Mail, Send, AlertCircle, AlertTriangle, CheckCircle2, Plus, X } from "lucide-react";
 import { format, isToday } from "date-fns";
 import { cn } from "@/lib/utils";
 import { de } from "date-fns/locale";
 import { funktionsFehlertext, mailadressen, versandAuswerten } from "@/utils/uebergabeMail";
+import { AnhangHinweis } from "./AnhangHinweis";
+import { anhangAusAntwort } from "@/utils/uebergabePdfGroesse";
 
 interface Mieter {
   id: string;
@@ -43,11 +45,14 @@ interface UebergabeEmailDialogProps {
   mieterName: string;
   /** Storage-Pfad des gespeicherten Protokolls — der Dialog öffnet erst nach dem Speichern */
   pdfPfad: string;
+  /** Größe des Protokolls in Byte, wenn bekannt — für den Hinweis vor dem Versand (Abnahmeprüfung 30.11.2026) */
+  pdfBytes?: number | null;
   /**
    * Meldet die Adressen, an die tatsächlich versendet wurde, und ob ein Mieter
    * darunter war — eine angekommene CC-Kopie allein informiert den Mieter nicht.
+   * `ohneAnhang`: Das Protokoll lag nicht bei (zu groß, seit 30.11.2026) — dann ist `anMieter` immer false.
    */
-  onVersendet?: (adressen: string[], anMieter: boolean) => void;
+  onVersendet?: (adressen: string[], anMieter: boolean, ohneAnhang?: boolean) => void;
   /**
    * Adressen, die das Protokoll laut Mail-Protokoll schon haben (nachträglicher Versand,
    * 28.10.2026). Ohne sie sähe der Dialog nach dem Wiederöffnen nichts vom ersten Versand
@@ -60,6 +65,10 @@ interface VersandErgebnis {
   gesendet: string[];
   fehlgeschlagen: string[];
   gruende: Record<string, string>;
+  /** send-uebergabe-email hat das Protokoll nicht angehängt (ab 20 MB, seit 30.11.2026) */
+  ohneAnhang: boolean;
+  /** Hinweis der Function zur Größe des Anhangs */
+  anhangHinweis: string | null;
 }
 
 /**
@@ -80,6 +89,7 @@ export const UebergabeEmailDialog = ({
   uebergabeDatum,
   mieterName,
   pdfPfad,
+  pdfBytes = null,
   onVersendet,
   bereitsVersendet,
 }: UebergabeEmailDialogProps) => {
@@ -216,6 +226,9 @@ Ihre Hausverwaltung`
       // Die Function meldet je Adresse, ob sie angenommen wurde. Bis zum
       // 19.10.2026 zählte der Dialog einfach alle Empfänger als versendet.
       const { gesendet, fehlgeschlagen, gruende } = versandAuswerten(response.data, allRecipients.map((r) => r.email));
+      // Ab 20 MB geht die Mail ohne Protokoll hinaus — dann hat der Mieter die Mail, aber nicht das Protokoll
+      // (Abnahmeprüfung 30.11.2026)
+      const anhang = anhangAusAntwort(response.data);
       if (gesendet.length > 0) {
         setBisherVersendet((vorher) => ({
           adressen: [...new Set([...(vorher?.adressen ?? []), ...gesendet])],
@@ -226,10 +239,10 @@ Ihre Hausverwaltung`
         const beliefertKlein = new Set([...(bisherVersendet?.adressen ?? []), ...gesendet].map((a) => a.toLowerCase()));
         const mieterAdressen = alleEmpfaenger.filter((r) => r.mieterId !== "cc").map((r) => r.email.toLowerCase());
         const anMieter = mieterAdressen.length > 0 && mieterAdressen.every((a) => beliefertKlein.has(a));
-        onVersendet?.(gesendet, anMieter);
+        onVersendet?.(gesendet, anMieter && !anhang.weggelassen, anhang.weggelassen);
       }
       // Zuerst das Ergebnis: Scheitert danach die Übernahme in die Stammdaten, ist die Mail trotzdem raus
-      setErgebnis({ gesendet, fehlgeschlagen, gruende });
+      setErgebnis({ gesendet, fehlgeschlagen, gruende, ohneAnhang: anhang.weggelassen, anhangHinweis: anhang.hinweis });
 
       // Nur ausdrücklich gewünschte und tatsächlich angenommene Adressen übernehmen
       const nichtGespeichert: string[] = [];
@@ -271,6 +284,23 @@ Ihre Hausverwaltung`
                 <div>
                   <p className="text-sm font-medium text-green-800">Versendet an</p>
                   <p className="text-sm text-green-700 break-all">{ergebnis.gesendet.join(", ")}</p>
+                </div>
+              </div>
+            )}
+            {ergebnis.gesendet.length > 0 && (ergebnis.ohneAnhang || ergebnis.anhangHinweis) && (
+              <div
+                role="status"
+                className={cn(
+                  "flex items-start gap-3 rounded-lg border p-3 text-sm",
+                  ergebnis.ohneAnhang ? "border-destructive/40 bg-destructive/10" : "border-warning/40 bg-warning/10"
+                )}
+              >
+                <AlertTriangle className={cn("mt-0.5 h-5 w-5 flex-shrink-0", ergebnis.ohneAnhang ? "text-destructive" : "text-warning")} />
+                <div className="space-y-1">
+                  {ergebnis.ohneAnhang && (
+                    <p className="font-medium text-foreground">Ohne Protokoll versendet — der Mieter gilt nicht als informiert</p>
+                  )}
+                  {ergebnis.anhangHinweis && <p className="text-foreground">{ergebnis.anhangHinweis}</p>}
                 </div>
               </div>
             )}
@@ -330,10 +360,7 @@ Ihre Hausverwaltung`
               </div>
             )}
 
-            <div className="flex items-center gap-2 bg-green-50 border border-green-200 rounded-lg p-3 text-green-700 text-sm">
-              <CheckCircle2 className="h-4 w-4" />
-              <span>PDF-Protokoll wird als Anhang mitgesendet</span>
-            </div>
+            <AnhangHinweis bytes={pdfBytes} />
 
             {/* Mieter Recipients */}
             <div className="space-y-3">

@@ -56,6 +56,7 @@ import { VersorgerBenachrichtigungDialog } from "./VersorgerBenachrichtigungDial
 import { generateUebergabePdf, protokollMittelVorladen, UnterschriftFehler, type UebergabePdfData } from "@/utils/uebergabePdfGenerator";
 import { mailadressen } from "@/utils/uebergabeMail";
 import { blobToPdfImage, type PdfImage } from "@/utils/pdfImageUtils";
+import { istZuGrossFehler, mailAnhangHinweis, mailAnhangStufe, protokollZuGross, protokollZuGrossText } from "@/utils/uebergabePdfGroesse";
 import { sanitizeZaehlerstand, zaehlerstandText } from "@/utils/zaehlerstandUtils";
 import { getVertragsende } from "@/utils/contractUtils";
 import { alleSeiten } from "@/utils/supabaseSeiten";
@@ -276,7 +277,7 @@ export const UebergabeDialog = ({
       .select("id, zaehlerarten_einheiten")
       .in("id", objektIdsSchluessel.split(","))
       .then(({ data, error }) => {
-        if (!aktiv || error || !data) return;
+        if (!aktiv || error || !Array.isArray(data)) return;
         setZaehlerKonfig(Object.fromEntries(data.map((o) => [o.id, o])));
       });
     return () => {
@@ -412,6 +413,8 @@ export const UebergabeDialog = ({
 
   // Gespeicherter PDF-Pfad (nach handleSubmit) — wird an Email/Versorger-Dialog weitergegeben
   const [savedPdfPath, setSavedPdfPath] = useState<string | null>(null);
+  // Größe des gespeicherten PDFs für den Hinweis vor dem Mailversand (Abnahmeprüfung 30.11.2026); null = unbekannt
+  const [savedPdfBytes, setSavedPdfBytes] = useState<number | null>(null);
 
   // Protokoll wurde gespeichert
   const [isSaved, setIsSaved] = useState(false);
@@ -423,6 +426,8 @@ export const UebergabeDialog = ({
   const [mailVersendetAn, setMailVersendetAn] = useState<string[]>([]);
   // Ein Mieter selbst hat die Mail — eine angekommene CC-Kopie allein zählt nicht
   const [mieterBeliefert, setMieterBeliefert] = useState(false);
+  // Adressen, die eine Mail ohne das zu große Protokoll bekamen (ab 20 MB, Review 30.11.2026) — nicht beliefert
+  const [mailOhneProtokollAn, setMailOhneProtokollAn] = useState<string[]>([]);
   // Versorger (typ), die schon benachrichtigt sind
   const [versorgerBenachrichtigt, setVersorgerBenachrichtigt] = useState<Set<string>>(() => new Set());
 
@@ -855,6 +860,7 @@ export const UebergabeDialog = ({
     setPdfBlob(null);
     setVorschauFehler(false);
     setSavedPdfPath(null);
+    setSavedPdfBytes(null);
     setIsSaved(false);
     setFormResetKey((k) => k + 1);
     setUnterschriftVerworfen(false);
@@ -1062,6 +1068,11 @@ export const UebergabeDialog = ({
   // sich nicht schließen. Ein Zeitlimit zählt als Netzfehler — dann greift „Ausgang unklar“.
   const db = <T,>(arbeit: PromiseLike<T>, was: string): Promise<T> => mitZeitlimit(arbeit, DB_ZEITLIMIT_MS, was);
 
+  /** Fotos im Protokoll (Zähler und Zustand) — für die Meldung, wenn das PDF zu groß wird */
+  const fotosImProtokoll = () =>
+    contracts.reduce((summe, c) => summe + METER_TYPEN.reduce((s, typ) => s + (meterPhotosPerContract[c.id]?.[typ]?.length ?? 0), 0), 0) +
+    notizenPhotos.length;
+
   const handleSubmit = async (ohneFehlendeFotos = false) => {
     if (!uebergabeDatum) {
       melden({ art: "fehler", titel: "Kein Datum", text: "Bitte wählen Sie ein Übergabedatum aus." });
@@ -1074,6 +1085,8 @@ export const UebergabeDialog = ({
     setIsSubmitting(true);
     // Der Stand beim Klick; das Formular ist während des Speicherns gesperrt
     const stand = pdfStand;
+    // Größe des PDFs dieses Laufs — für die Meldung bei 413 und den Hinweis vor dem Mailversand
+    let pdfBytes: number | null = null;
     try {
       // Noch vor dem ersten Schreibzugriff: Ein Zeitlimit ist hier ein klarer Fehler, kein offener
       // Ausgang (die Meldung enthält bewusst kein „Zeitlimit“, das istNetzfehler als offen wertet)
@@ -1109,6 +1122,14 @@ export const UebergabeDialog = ({
       if (fehlendeFotos > 0 && !ohneFehlendeFotos) {
         // Noch ist nichts geschrieben
         setFotoFrage(fehlendeFotos);
+        return;
+      }
+      pdfBytes = aktuellesPdf.size;
+      // Abnahmeprüfung 30.11.2026: Ein PDF über der Upload-Grenze des Speichers scheiterte erst beim Upload, nach den
+      // Zählerständen am Vertrag, mit „bitte erneut speichern“ — was nie half. Jetzt vor dem ersten Schreibzugriff,
+      // mit Ursache und Abhilfe.
+      if (protokollZuGross(aktuellesPdf.size)) {
+        melden({ art: "fehler", titel: "Protokoll zu groß", text: protokollZuGrossText(aktuellesPdf.size, fotosImProtokoll()) });
         return;
       }
 
@@ -1413,7 +1434,7 @@ export const UebergabeDialog = ({
         if (dokError) throw Object.assign(dokError, { status: dokStatus });
       }
 
-      alsGespeichertUebernehmen(filePath);
+      alsGespeichertUebernehmen(filePath, aktuellesPdf.size);
       const nachSpeichern = [
         fehlendeFotos > 0 &&
           `${fehlendeFotos === 1 ? "1 Foto fehlt" : `${fehlendeFotos} Fotos fehlen`} im Protokoll-PDF. Die Fotos selbst sind beim Vertrag unter Dokumente eingetragen.`,
@@ -1452,7 +1473,7 @@ export const UebergabeDialog = ({
           const lauf = rueckbauRef.current;
           if ((await rueckbauAusfuehren(lauf, behalten)) === "gespeichert" && lauf.pdfPfad) {
             // Der Dokumenteintrag kam an, nur die Antwort ging verloren
-            alsGespeichertUebernehmen(lauf.pdfPfad);
+            alsGespeichertUebernehmen(lauf.pdfPfad, pdfBytes);
             return;
           }
           rueckbauRef.current = behalten ? { historieIds: [], zeilen: [], pdfPfad: behalten } : null;
@@ -1465,6 +1486,17 @@ export const UebergabeDialog = ({
       if (!zurueckgenommen) setAusgangUnklar(true);
       // Die eigene Meldung der Anmeldeprüfung erreichte bis zum 27.10.2026 nur die Konsole
       const anmeldeMeldung = error instanceof Error && error.message.startsWith("Die Anmeldung ließ sich nicht prüfen") ? error.message : null;
+      // HTTP 413 vom Speicher (Abnahmeprüfung 30.11.2026): Ein zweiter Versuch mit demselben PDF scheitert genauso
+      if (istZuGrossFehler(error)) {
+        melden({
+          art: "fehler",
+          titel: "Protokoll zu groß",
+          text: zurueckgenommen
+            ? protokollZuGrossText(pdfBytes, fotosImProtokoll())
+            : `Der Speicher hat das Protokoll-PDF als zu groß abgewiesen, und ein Teil stand schon in der Datenbank. Bitte bei Verbindung auf „Erneut prüfen“ tippen; danach doppelte oder unscharfe Fotos entfernen und erneut speichern.`,
+        });
+        return;
+      }
       melden({
         art: "fehler",
         titel: "Nicht gespeichert",
@@ -1552,12 +1584,13 @@ export const UebergabeDialog = ({
   };
 
   /** Gespeichert — auch, wenn sich das erst beim Rückbau eines scheinbar gescheiterten Laufs zeigt */
-  const alsGespeichertUebernehmen = (pfad: string) => {
+  const alsGespeichertUebernehmen = (pfad: string, bytes: number | null = null) => {
     gespeichertRef.current = true;
     rueckbauRef.current = null;
     setOffenerRueckbau(null);
     hochgeladenesPdfRef.current = null;
     setSavedPdfPath(pfad);
+    setSavedPdfBytes(bytes);
     setIsSaved(true);
     setGespeichertAm(new Date());
     entwurfLoeschen(ablage, entwurfKey);
@@ -2156,7 +2189,23 @@ export const UebergabeDialog = ({
     unterschriften: schrittUnterschriften,
   };
 
+  // Vor dem Mailversand (Abnahmeprüfung 30.11.2026): Ein großes Protokoll wiesen Postfächer ab, die App zeigte
+  // trotzdem „zugestellt“. Ab 20 MB hängt send-uebergabe-email es nicht mehr an.
+  const anhangHinweis = mailAnhangHinweis(savedPdfBytes);
   const inhalt = isSaved && gespeichertAm ? (
+    <div className="space-y-4">
+    {anhangHinweis && (
+      <div
+        role="status"
+        className={cn(
+          "flex items-start gap-2.5 rounded-lg border p-3 text-sm",
+          mailAnhangStufe(savedPdfBytes) === "ohne_anhang" ? "border-destructive bg-destructive/10" : "border-warning/40 bg-warning/10"
+        )}
+      >
+        <AlertTriangle className={cn("mt-0.5 h-4 w-4 shrink-0", mailAnhangStufe(savedPdfBytes) === "ohne_anhang" ? "text-destructive" : "text-warning")} />
+        <span className="flex-1">{anhangHinweis}</span>
+      </div>
+    )}
     <UebergabeAbschluss
       isEinzug={isEinzug}
       gespeichertAm={gespeichertAm}
@@ -2164,6 +2213,7 @@ export const UebergabeDialog = ({
       mieterVorhanden={mieterData.length > 0}
       mailVersendetAn={mailVersendetAn}
       mieterBeliefert={mieterBeliefert}
+      ohneProtokollAn={mailOhneProtokollAn}
       onMail={() => setShowEmailDialog(true)}
       versorger={versorgerData}
       benachrichtigt={versorgerBenachrichtigt}
@@ -2171,6 +2221,7 @@ export const UebergabeDialog = ({
       ladefehler={{ mieter: ladeFehler.mieter, versorger: ladeFehler.versorger }}
       onNeuLaden={() => setLadeVersuch((v) => v + 1)}
     />
+    </div>
   ) : (
     <div className="space-y-5">
       {hinweisKarten}
@@ -2332,7 +2383,13 @@ export const UebergabeDialog = ({
       uebergabeDatum={uebergabeDatum}
       mieterName={mieterName || ""}
       pdfPfad={savedPdfPath}
-      onVersendet={(adressen, anMieter) => {
+      pdfBytes={savedPdfBytes}
+      onVersendet={(adressen, anMieter, ohneAnhang) => {
+        // Ohne Anhang (ab 20 MB) hat der Mieter die Mail, aber nicht das Protokoll (Abnahmeprüfung 30.11.2026)
+        if (ohneAnhang) {
+          setMailOhneProtokollAn((vorher) => [...new Set([...vorher, ...adressen])]);
+          return;
+        }
         setMailVersendetAn((vorher) => [...new Set([...vorher, ...adressen])]);
         if (anMieter) setMieterBeliefert(true);
       }}
@@ -2362,6 +2419,7 @@ export const UebergabeDialog = ({
       contractIds={vertragIds}
       initialSelected={versorgerSelected}
       pdfPfad={savedPdfPath}
+      pdfBytes={savedPdfBytes}
       onVersendet={(typen) => setVersorgerBenachrichtigt((vorher) => new Set([...vorher, ...typen]))}
     />
   );

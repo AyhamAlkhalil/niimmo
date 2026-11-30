@@ -25,6 +25,12 @@ interface UebergabeAbschlussProps {
   mailVersendetAm?: Date | null;
   /** Ein Mieter selbst hat die Mail; sonst kam höchstens eine CC-Kopie an */
   mieterBeliefert: boolean;
+  /**
+   * Adressen, die eine Mail OHNE das Protokoll bekamen — es war zu groß für den Anhang (ab 20 MB, seit 30.11.2026).
+   * Der Mieter ist dann angeschrieben, aber nicht beliefert: Das Protokoll muss gesondert zu ihm.
+   */
+  ohneProtokollAn?: string[];
+  ohneProtokollAm?: Date | null;
   onMail: () => void;
   versorger: Versorger[];
   benachrichtigt: Set<string>;
@@ -66,6 +72,8 @@ export const UebergabeAbschluss = ({
   mailVersendetAn,
   mailVersendetAm,
   mieterBeliefert,
+  ohneProtokollAn = [],
+  ohneProtokollAm = null,
   onMail,
   versorger,
   benachrichtigt,
@@ -77,6 +85,7 @@ export const UebergabeAbschluss = ({
   const mitAdresse = versorger.filter((v) => v.email);
   const offen = mitAdresse.filter((v) => !benachrichtigt.has(v.typ));
   const versendetAm = mailVersendetAm ? ` am ${format(mailVersendetAm, "dd.MM.yyyy, HH:mm")} Uhr` : "";
+  const ohneProtokollZeit = ohneProtokollAm ? ` am ${format(ohneProtokollAm, "dd.MM.yyyy, HH:mm")} Uhr` : "";
 
   return (
     <div className="mx-auto max-w-2xl space-y-5">
@@ -111,6 +120,14 @@ export const UebergabeAbschluss = ({
                 Versendet an {mailVersendetAn.join(", ")}
                 {versendetAm}
               </p>
+            ) : ohneProtokollAn.length > 0 ? (
+              // Review 30.11.2026: Eine Mail ohne Anhang ist kein „der Mieter hat die Mail noch nicht“ — er hat sie,
+              // nur ohne Protokoll. Das muss auf anderem Weg zu ihm.
+              <p className="flex items-start gap-1.5 break-all text-sm text-warning">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                Ohne Protokoll versendet an {ohneProtokollAn.join(", ")}
+                {ohneProtokollZeit} — das Protokoll war zu groß für den Mailanhang. Bitte gesondert übergeben, z. B. ausgedruckt.
+              </p>
             ) : mailVersendetAn.length > 0 ? (
               // Bis zum 24.10.2026 galt eine angekommene CC-Kopie als „Mieter informiert“
               <p className="flex items-start gap-1.5 break-all text-sm text-warning">
@@ -128,7 +145,7 @@ export const UebergabeAbschluss = ({
         {mieterVorhanden && (
           <Button variant="outline" onClick={onMail} disabled={aktionenGesperrt} className="h-11 w-full">
             <Mail className="h-4 w-4" />
-            {mailVersendetAn.length > 0 ? "E-Mail erneut senden" : "E-Mail senden"}
+            {mailVersendetAn.length > 0 || ohneProtokollAn.length > 0 ? "E-Mail erneut senden" : "E-Mail senden"}
           </Button>
         )}
       </section>

@@ -19,6 +19,7 @@ import {
 import { Seitenkopf } from "@/components/dashboard/Seitenkopf";
 import { darlehenStand, summiereDarlehen, type DarlehenStand } from "@/utils/darlehenBerechnung";
 import { formatIsoDatum } from "@/utils/zahlungenAnsicht";
+import { EURO_BETRAG_HINWEIS, istUngueltigerEuroBetrag, leseEuroBetrag } from "@/utils/euroBetrag";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -115,6 +116,7 @@ function formatIBAN(raw: string | null | undefined): string {
   return clean.replace(/(.{4})/g, "$1 ").trim();
 }
 
+/** Nur für Prozentsätze: Variable Sätze haben drei oder vier Nachkommastellen („3.839"), dort ist der Punkt Dezimaltrenner. */
 function parseNum(s: string): number {
   const v = parseFloat(s.replace(",", "."));
   return isNaN(v) ? 0 : v;
@@ -125,9 +127,39 @@ function zahlOderNull(s: string): number | null {
   return s.trim() === "" ? null : parseNum(s);
 }
 
+// Abnahmeprüfung 30.11.2026 (3.4): Darlehensbetrag, Restschuld und Rate liefen über parseNum, „1.200" wurde
+// still zu 1,20 €. Euro-Felder lesen jetzt über leseEuroBetrag; ein mehrdeutiger Betrag sperrt das Speichern.
+const EURO_FELDER = ["darlehensbetrag", "restschuld", "monatliche_rate"] as const;
+
+/** Euro-Feld für Anzeige und Vorschau: leer oder unlesbar zählt als 0. */
+function euroVorschau(s: string): number {
+  return leseEuroBetrag(s) ?? 0;
+}
+
+/** Euro-Feld zum Speichern: leer → null; ein unlesbarer Wert ist vorher in handleSave abgefangen. */
+function euroZumSpeichern(s: string): number | null {
+  const betrag = leseEuroBetrag(s);
+  if (betrag === undefined) throw new Error(EURO_BETRAG_HINWEIS);
+  return betrag;
+}
+
 // Der Tilgungsplan stand bis zum 22.10.2026 hier und begann jeden Monat neu mit der gespeicherten
 // Restschuld. Zins, Tilgung und Restschuld heute rechnet jetzt utils/darlehenBerechnung.ts — dieselbe
 // Rechnung wie in der Objektansicht.
+
+/** Markierung eines abgelehnten Euro-Felds, wie in der Direkterfassung. */
+function euroFeldPruefung(wert: string) {
+  const ungueltig = istUngueltigerEuroBetrag(wert);
+  return {
+    "aria-invalid": ungueltig || undefined,
+    className: ungueltig ? "border-destructive focus-visible:border-destructive" : undefined,
+  };
+}
+
+function EuroFeldHinweis({ wert }: { wert: string }) {
+  if (!istUngueltigerEuroBetrag(wert)) return null;
+  return <p className="text-xs text-destructive">{EURO_BETRAG_HINWEIS}</p>;
+}
 
 function berechneAutoRate(darlehensbetrag: number, zinssatz: number, tilgungssatz: number): number {
   return (darlehensbetrag * (zinssatz + tilgungssatz)) / 100 / 12;
@@ -213,12 +245,13 @@ export function DarlehenVerwaltung({ onBack }: DarlehenVerwaltungProps) {
         bezeichnung: data.bezeichnung.trim(),
         bank: data.bank.trim() || null,
         kontonummer: data.kontonummer.trim().replace(/\s/g, "") || null,
-        darlehensbetrag: parseNum(data.darlehensbetrag),
-        restschuld: zahlOderNull(data.restschuld),
+        // Spalte ist NOT NULL DEFAULT 0 — leer bleibt wie bisher 0
+        darlehensbetrag: euroZumSpeichern(data.darlehensbetrag) ?? 0,
+        restschuld: euroZumSpeichern(data.restschuld),
         restschuld_stichtag: data.restschuld.trim() ? data.restschuld_stichtag || null : null,
         zinssatz_prozent: zahlOderNull(data.zinssatz_prozent),
         tilgungssatz_prozent: zahlOderNull(data.tilgungssatz_prozent),
-        monatliche_rate: zahlOderNull(data.monatliche_rate),
+        monatliche_rate: euroZumSpeichern(data.monatliche_rate),
         start_datum: data.start_datum || null,
         ende_datum: data.ende_datum || null,
         notizen: data.notizen.trim() || null,
@@ -359,6 +392,10 @@ export function DarlehenVerwaltung({ onBack }: DarlehenVerwaltungProps) {
       toast.error("Bitte Bezeichnung angeben");
       return;
     }
+    if (EURO_FELDER.some((feld) => istUngueltigerEuroBetrag(form[feld]))) {
+      toast.error("Betrag prüfen", { description: EURO_BETRAG_HINWEIS });
+      return;
+    }
     if (form.restschuld.trim() && !form.restschuld_stichtag) {
       toast.error("Bitte angeben, zu welchem Tag die Restschuld gilt");
       return;
@@ -375,7 +412,7 @@ export function DarlehenVerwaltung({ onBack }: DarlehenVerwaltungProps) {
   }
 
   function handleAutoRate() {
-    const db = parseNum(form.darlehensbetrag);
+    const db = euroVorschau(form.darlehensbetrag);
     const zins = parseNum(form.zinssatz_prozent);
     const tilg = parseNum(form.tilgungssatz_prozent);
     if (!db || !zins || !tilg) {
@@ -1010,7 +1047,9 @@ export function DarlehenVerwaltung({ onBack }: DarlehenVerwaltungProps) {
                     type="number"
                     value={form.darlehensbetrag}
                     onChange={(e) => setForm((f) => ({ ...f, darlehensbetrag: e.target.value }))}
+                    {...euroFeldPruefung(form.darlehensbetrag)}
                   />
+                  <EuroFeldHinweis wert={form.darlehensbetrag} />
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-xs text-gray-600">Restschuld (€)</Label>
@@ -1022,7 +1061,9 @@ export function DarlehenVerwaltung({ onBack }: DarlehenVerwaltungProps) {
                     onChange={(e) =>
                       setForm((f) => ({ ...f, restschuld: e.target.value, restschuld_stichtag: format(new Date(), "yyyy-MM-dd") }))
                     }
+                    {...euroFeldPruefung(form.restschuld)}
                   />
+                  <EuroFeldHinweis wert={form.restschuld} />
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-xs text-gray-600">Zinssatz (% p.a.)</Label>
@@ -1079,15 +1120,17 @@ export function DarlehenVerwaltung({ onBack }: DarlehenVerwaltungProps) {
                   step="0.01"
                   value={form.monatliche_rate}
                   onChange={(e) => setForm((f) => ({ ...f, monatliche_rate: e.target.value }))}
+                  {...euroFeldPruefung(form.monatliche_rate)}
                 />
-                {parseNum(form.darlehensbetrag) > 0 &&
+                <EuroFeldHinweis wert={form.monatliche_rate} />
+                {euroVorschau(form.darlehensbetrag) > 0 &&
                   parseNum(form.zinssatz_prozent) > 0 &&
                   parseNum(form.tilgungssatz_prozent) > 0 && (
                     <div className="text-xs text-gray-400">
                       Berechnet:{" "}
                       {formatEuro(
                         berechneAutoRate(
-                          parseNum(form.darlehensbetrag),
+                          euroVorschau(form.darlehensbetrag),
                           parseNum(form.zinssatz_prozent),
                           parseNum(form.tilgungssatz_prozent),
                         ),

@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { Buffer } from "node:buffer";
 import nodemailer from "npm:nodemailer@6.9.10";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { mailAnhangHinweis, mailAnhangStufe, mailHinweisOhneAnhang, nurAnVersorger, zustellErgebnis } from "../_shared/uebergabeAnhang.ts";
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -89,7 +90,7 @@ async function mailAbschliessen(
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Zeichen, die in den gespeicherten Protokollpfaden vorkommen (am 28.10.2026 live gezaehlt:
 // Buchstaben, Ziffern, . _ - / , und Leerzeichen) — kein %, kein \, keine Steuerzeichen
-const PFAD_ZEICHEN = /^[A-Za-z0-9_.,\/ -]+$/;
+const PFAD_ZEICHEN = /^[A-Za-z0-9_.,/ -]+$/;
 const ANHANG_UNZULAESSIG = 'Als Anhang ist nur das Übergabeprotokoll dieses Vertrags zulässig.';
 // Ohne ( ) : \ [ ]: nodemailer liest sonst „bcc:b@y.de“ als Gruppe oder Kommentar
 const ADRESSE = /^[^\s@<>,;"():\\[\]]+@[^\s@<>,;"():\\[\]]+\.[^\s@<>,;"():\\[\]]+$/;
@@ -335,6 +336,11 @@ serve(async (req) => {
 
     // Load PDF attachment if path provided
     let pdfBuffer: Buffer | null = null;
+    // Abnahmeprüfung 30.11.2026: Ein Protokoll ab 20 MB (rund 27 MB als Mail) wiesen viele Postfächer ab, und die
+    // App zeigte „zugestellt“. Es geht dann ohne Anhang hinaus, mit festem Hinweis vor dem Text (_shared/uebergabeAnhang.ts
+    // begründet, warum kein Download-Link). Die Grenze gilt hier, nicht im Browser — auch für ältere Oberflächen.
+    let anhangBytes: number | null = null;
+    let ohneAnhang = false;
     if (pdfPath) {
       // Pfad ist oben geprueft: Form (anfrageFehler) und Eintrag in dokumente (protokollVertrag)
       const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
@@ -350,10 +356,18 @@ serve(async (req) => {
           JSON.stringify({ error: 'Das Übergabeprotokoll konnte nicht geladen werden. Es wurde nichts versendet.' }),
           { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       } else if (fileData) {
-        const arrayBuffer = await fileData.arrayBuffer();
-        pdfBuffer = Buffer.from(arrayBuffer);
+        anhangBytes = fileData.size;
+        ohneAnhang = mailAnhangStufe(anhangBytes) === 'ohne_anhang';
+        // download() hat das Blob schon geladen; ohne Anhang entfällt nur die Kopie in einen Buffer
+        if (!ohneAnhang) {
+          const arrayBuffer = await fileData.arrayBuffer();
+          pdfBuffer = Buffer.from(arrayBuffer);
+        }
       }
     }
+    // Der Hinweis steht vor dem Text aus dem Dialog: Der schlägt „Eine Kopie des Protokolls finden Sie im Anhang“ vor
+    const versandText =
+      ohneAnhang && anhangBytes !== null ? `${mailHinweisOhneAnhang(anhangBytes, nurAnVersorger(rollen))}\n\n${body}` : body;
 
     // Create nodemailer transporter
     const transporter = nodemailer.createTransport({
@@ -368,7 +382,7 @@ serve(async (req) => {
 
     const sentEmails: string[] = [];
     const failedEmails: { email: string; error: string; ursache: Ursache }[] = [];
-    const htmlBody = htmlMaskieren(body).replace(/\n/g, "<br>");
+    const htmlBody = htmlMaskieren(versandText).replace(/\n/g, "<br>");
 
     // Dateiname mit dem Übergabedatum aus der Anfrage; bis zum 27.10.2026 stand dort der UTC-Tag des
     // Versands (zwischen 0 und 2 Uhr deutscher Zeit der Vortag). Der Ersatz ohne Datum nahm bis zum
@@ -382,15 +396,22 @@ serve(async (req) => {
     const anhangName = `Uebergabeprotokoll_${tag}.pdf`;
     // Vertrag, Rollen und spaeter das Ergebnis je Adresse (28.10.2026): Bis dahin liess sich
     // nach dem Schliessen des Dialogs nicht mehr feststellen, ob und an wen das Protokoll ging.
-    const nutzlast: Record<string, unknown> = { vertrag_ids: contractIds, uebergabe_datum: tag, empfaenger: rollen };
+    const nutzlast: Record<string, unknown> = {
+      vertrag_ids: contractIds,
+      uebergabe_datum: tag,
+      empfaenger: rollen,
+      // Ohne Anhang steht der Pfad nur hier: anhang_pfad bleibt leer, damit der Versandstand des Protokolls
+      // (useUebergabeVersand liest mails nach anhang_pfad) diese Mail nicht als „Protokoll erhalten“ zählt
+      ...(pdfPath ? { protokoll_pfad: pdfPath, anhang_bytes: anhangBytes, anhang_weggelassen: ohneAnhang } : {}),
+    };
     const mailId = await mailVormerken(rollenClient, {
       typ: 'uebergabe',
       status: 'entwurf',
       betreff: subject,
-      text: body,
+      text: versandText,
       html: htmlBody,
       empfaenger: recipients.map((r) => r.email),
-      anhang_pfad: pdfPath ?? null,
+      anhang_pfad: ohneAnhang ? null : (pdfPath ?? null),
       anhang_name: pdfBuffer ? anhangName : null,
       mietvertrag_id: protokollVertragId,
       nutzlast,
@@ -404,7 +425,7 @@ serve(async (req) => {
           // Als Objekt: So parst nodemailer die Adresse nicht noch einmal
           to: { name: '', address: recipient.email },
           subject: subject,
-          text: body,
+          text: versandText,
           html: htmlBody,
         };
 
@@ -416,7 +437,15 @@ serve(async (req) => {
           }];
         }
 
-        await transporter.sendMail(mailOptions);
+        const info = await transporter.sendMail(mailOptions);
+        // Abnahmeprüfung 30.11.2026: Lehnt der Server den Empfänger ab, wirft sendMail nicht immer — die Ablehnung
+        // steht dann nur in info.rejected. Bis dahin zählte jede solche Adresse als zugestellt.
+        const ergebnis = zustellErgebnis(info, recipient.email);
+        if (!ergebnis.angenommen) {
+          console.error('Versand abgelehnt:', { rejected: true });
+          failedEmails.push({ email: recipient.email, error: ergebnis.grund ?? 'abgelehnt', ursache: 'empfaenger' });
+          continue;
+        }
         sentEmails.push(recipient.email);
       } catch (emailError) {
         // Ins Log nur Codes: Die Meldung des Mailservers enthaelt meist die Adresse
@@ -460,13 +489,18 @@ serve(async (req) => {
       return json({ error: meldung, success: false }, 502);
     }
 
+    // Neue Felder sind optional: Ältere Oberflächen lesen nur sentEmails/failedEmails
+    const hinweis = mailAnhangHinweis(anhangBytes);
     return json({
       success: true,
       sentEmails,
       failedEmails: failedEmails.map((f) => ({ email: f.email, error: URSACHE_TEXT[f.ursache] })),
+      anhangWeggelassen: ohneAnhang,
+      anhangBytes,
+      hinweis,
       message: `${sentEmails.length} E-Mail(s) erfolgreich versendet${
         failedEmails.length > 0 ? `, ${failedEmails.length} fehlgeschlagen` : ""
-      }`,
+      }${ohneAnhang ? " – ohne Anhang, das Protokoll ist zu groß für den Mailversand" : ""}`,
     }, 200);
   } catch (error) {
     // Keine internen Meldungen (SMTP, Storage) an den Browser

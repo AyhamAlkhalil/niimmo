@@ -283,8 +283,14 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
       }
 
       // Handle numeric fields (kaltmiete, betriebskosten, ruecklastschrift_gebuehr)
-      const numericValue = parseFloat(value);
-      if (isNaN(numericValue)) {
+      // Abnahmeprüfung 30.11.2026 (3.4): parseFloat las „1.200“ still als 1,20 €. Ein mehrdeutiger Betrag wird
+      // abgelehnt statt geraten, wie in der Gesamtbearbeitung; ein leeres Feld ist hier kein Betrag.
+      const numericValue = leseEuroBetrag(value);
+      if (numericValue === undefined) {
+        toast({ title: "Betrag prüfen", description: EURO_BETRAG_HINWEIS, variant: "destructive" });
+        return;
+      }
+      if (numericValue === null) {
         toast({ title: "Fehler", description: "Bitte geben Sie einen gültigen Betrag ein.", variant: "destructive" });
         return;
       }

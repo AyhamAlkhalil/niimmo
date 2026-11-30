@@ -5,7 +5,7 @@ import type { Database } from "@/integrations/supabase/types";
 import { Button } from "@/components/ui/button";
 import { EinheitCard } from "./EinheitCard";
 import { HausangabenFuerVertraege } from "./HausangabenFuerVertraege";
-import { ArrowLeft, MapPin, Calendar, Info, Loader2, Pencil, Check, X, Droplets, Zap, Flame, Search } from "lucide-react";
+import { AlertTriangle, ArrowLeft, MapPin, Calendar, Info, Loader2, Pencil, Check, X, Droplets, Zap, Flame, Search, RotateCcw } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useEffect, useRef, useState } from "react";
@@ -79,21 +79,26 @@ export const ImmobilienDetail = ({
   } = useEditableField();
   const {
     data: immobilie,
-    isLoading: immobilieLoading
+    isLoading: immobilieLoading,
+    isError: immobilieFehler,
+    refetch: immobilieNeuLaden
   } = useQuery({
     queryKey: ['immobilie', immobilieId],
     queryFn: async () => {
       const {
         data,
         error
-      } = await supabase.from('immobilien').select('*').eq('id', immobilieId).single();
+      } = await supabase.from('immobilien').select('*').eq('id', immobilieId).maybeSingle();
       if (error) throw error;
+      // null: Das Objekt gibt es nicht mehr — kein Ladefehler (30.11.2026; mit single() kam PGRST116 als Fehler)
       return data;
     }
   });
   const {
     data: einheiten,
-    isLoading: einheitenLoading
+    isLoading: einheitenLoading,
+    isError: einheitenFehler,
+    refetch: einheitenNeuLaden
   } = useQuery({
     queryKey: ['einheiten', immobilieId],
     queryFn: async () => {
@@ -115,7 +120,9 @@ export const ImmobilienDetail = ({
     }
   });
   const {
-    data: mietvertraege
+    data: mietvertraege,
+    isError: vertraegeFehler,
+    refetch: vertraegeNeuLaden
   } = useQuery({
     queryKey: ['mietvertrag-detail', immobilieId, einheiten?.map(e => e.id).join(',')],
     queryFn: async () => {
@@ -248,6 +255,40 @@ export const ImmobilienDetail = ({
         <Loader2 className="h-8 w-8 animate-spin" />
       </div>;
   }
+  // Abnahmeprüfung 30.11.2026: Ein Ladefehler sah aus wie ein leeres Objekt („Keine Einheiten … gefunden“, 0 m²).
+  // Ohne das Objekt selbst gibt es nichts anzuzeigen — dann nur Fehler und Weg zurück. Aber nur, solange noch keine
+  // Daten da sind: Scheitert bloß das Nachladen im Hintergrund (Fensterfokus), bliebe sonst von der Seite nichts übrig,
+  // und offene Dialoge (Vertragsdetails, Direkterfassung, Entwurf) gingen samt Eingaben zu (Review 30.11.2026).
+  if (!immobilie) {
+    return <div className="min-h-screen flex items-center justify-center p-4">
+        <div role="alert" className="w-full max-w-md rounded-md border border-destructive/40 bg-destructive/10 p-6 text-center">
+          <AlertTriangle className="mx-auto h-8 w-8 text-destructive" aria-hidden="true" />
+          <p className="mt-3 text-sm text-foreground">
+            {immobilieFehler ? 'Das Objekt konnte nicht geladen werden. Bitte die Verbindung prüfen und erneut laden.' : 'Dieses Objekt gibt es nicht mehr.'}
+          </p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <Button variant="outline" onClick={handleBackClick}>
+              <ArrowLeft className="mr-1.5 h-4 w-4" />
+              Zurück zur Übersicht
+            </Button>
+            {immobilieFehler && (
+              <Button onClick={() => { void immobilieNeuLaden(); void einheitenNeuLaden(); }}>
+                <RotateCcw className="mr-1.5 h-4 w-4" />
+                Erneut laden
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>;
+  }
+  // Ein späterer Ladefehler lässt die zuletzt geladenen Daten stehen — dann gelten sie weiter, mit Hinweis
+  const einheitenBekannt = !!einheiten;
+  const nachladenFehlgeschlagen = immobilieFehler || (einheitenFehler && !!einheiten) || (vertraegeFehler && !!mietvertraege);
+  const allesNeuLaden = () => {
+    void immobilieNeuLaden();
+    void einheitenNeuLaden();
+    void vertraegeNeuLaden();
+  };
   const freiImObjekt = einheiten && alleMietvertraege ? freieEinheiten(einheiten.map((e) => e.id), alleMietvertraege) : 0;
   const ueberzeile = [immobilie?.ort, immobilie?.objekttyp].filter(Boolean).join(" · ") || "Objekt";
 
@@ -268,6 +309,16 @@ export const ImmobilienDetail = ({
             <span className="h-3 w-px bg-border" aria-hidden="true" />
             <span className="eyebrow">Portfolio</span>
           </div>
+          {nachladenFehlgeschlagen && (
+            <div role="status" className="mt-4 flex flex-wrap items-center gap-3 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+              <span className="flex-1 text-foreground">Aktualisieren fehlgeschlagen — angezeigt wird der zuletzt geladene Stand.</span>
+              <Button variant="outline" size="sm" onClick={allesNeuLaden}>
+                <RotateCcw className="mr-1.5 h-4 w-4" />
+                Erneut laden
+              </Button>
+            </div>
+          )}
 
           <div className="mt-6 grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:items-end lg:gap-14">
             <div className="min-w-0">
@@ -281,7 +332,7 @@ export const ImmobilienDetail = ({
               </p>
               <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-3">
                 <Badge variant="outline" className="px-2.5 py-1 text-sm tabular-nums">
-                  {einheiten?.length || 0} von {immobilie?.einheiten_anzahl} Einheiten
+                  {einheitenBekannt ? einheiten.length : '—'} von {immobilie?.einheiten_anzahl} Einheiten
                 </Badge>
                   <div
                     className="flex items-center gap-2 cursor-pointer group"
@@ -325,7 +376,7 @@ export const ImmobilienDetail = ({
           <dl className="mt-10 grid grid-cols-2 border-t border-foreground sm:grid-cols-4 [&>div]:min-w-0 [&>div]:pb-1 [&>div]:pr-4 [&>div]:pt-4 [&>div:nth-child(even)]:border-l [&>div:nth-child(even)]:border-border [&>div:nth-child(even)]:pl-4 sm:[&>div+div]:border-l sm:[&>div+div]:border-border sm:[&>div+div]:pl-5">
             <div>
               <dt className="eyebrow">Fläche</dt>
-              <dd className="mt-2 whitespace-nowrap text-2xl font-light leading-none tabular-nums text-foreground sm:text-3xl">{gesamtQm.toLocaleString('de-DE')} <span className="text-sm font-normal text-muted-foreground">m²</span></dd>
+              <dd className="mt-2 whitespace-nowrap text-2xl font-light leading-none tabular-nums text-foreground sm:text-3xl">{einheitenBekannt ? gesamtQm.toLocaleString('de-DE') : '—'} <span className="text-sm font-normal text-muted-foreground">m²</span></dd>
             </div>
             <div>
               <dt className="eyebrow">Kaltmiete</dt>
@@ -537,6 +588,19 @@ export const ImmobilienDetail = ({
               />
             </div>
 
+            {/* Ohne Verträge stünde jede Einheit ohne Mieter da — das darf nicht wie Leerstand aussehen (30.11.2026) */}
+            {vertraegeFehler && !mietvertraege && (
+              <div role="alert" className="mb-4 flex flex-wrap items-center gap-3 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+                <span className="flex-1 text-foreground">
+                  Die Mietverträge konnten nicht geladen werden. Die Einheiten erscheinen deshalb ohne Mieter — das heißt nicht, dass sie frei sind.
+                </span>
+                <Button variant="outline" size="sm" onClick={() => void vertraegeNeuLaden()}>
+                  <RotateCcw className="mr-1.5 h-4 w-4" />
+                  Erneut laden
+                </Button>
+              </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {(() => {
                 // Nummer aus allen Einheiten, nicht aus dem Suchergebnis: Bis zum 24.11.2026 hieß
@@ -595,7 +659,16 @@ export const ImmobilienDetail = ({
               })}
             </div>
             
-            {(!einheiten || einheiten.length === 0) && (
+            {einheitenFehler && !einheiten && (
+              <div role="alert" className="mx-auto max-w-md rounded-md border border-destructive/40 bg-destructive/10 p-6 text-center">
+                <p className="text-sm text-foreground">Die Einheiten konnten nicht geladen werden. Bitte die Verbindung prüfen und erneut laden.</p>
+                <Button variant="outline" size="sm" className="mt-3" onClick={() => void einheitenNeuLaden()}>
+                  <RotateCcw className="mr-1.5 h-4 w-4" />
+                  Erneut laden
+                </Button>
+              </div>
+            )}
+            {(einheiten ? einheiten.length === 0 : !einheitenFehler) && (
               <div className="text-center py-12">
                 <div className="glass-card p-8 max-w-md mx-auto rounded-2xl">
                   <p className="text-gray-500">

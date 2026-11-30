@@ -33,6 +33,8 @@ import { useUebergabeVersand, uebergabeVersandKey, type UebergabeVersandDaten } 
 import { UebergabeAbschluss } from "./UebergabeAbschluss";
 import { UebergabeEmailDialog } from "./UebergabeEmailDialog";
 import { VersorgerBenachrichtigungDialog } from "./VersorgerBenachrichtigungDialog";
+import { AnhangHinweis } from "./AnhangHinweis";
+import { mailAnhangStufe, megabyteText } from "@/utils/uebergabePdfGroesse";
 
 interface UebergabeProtokollVersandProps {
   isOpen: boolean;
@@ -224,7 +226,14 @@ const VersandInhalt = ({
   onVersorgerZu,
   onVersendet,
 }: VersandInhaltProps) => {
-  const { vertrag, mieter, versorger, ablesungen, mails } = daten;
+  const { vertrag, mieter, versorger, ablesungen, mails, protokolle, ohneProtokoll } = daten;
+  // Größe je Protokoll aus `dokumente.groesse_bytes` (Abnahmeprüfung 30.11.2026): Ab 15 MB warnt die Ansicht, ab 20 MB
+  // geht die Mail ohne Anhang. Dieselbe Datei kann doppelt eingetragen sein — die erste bekannte Größe gilt.
+  const groesseJePfad = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const z of protokolle) if (z.pfad && typeof z.groesse_bytes === "number" && !m.has(z.pfad)) m.set(z.pfad, z.groesse_bytes);
+    return m;
+  }, [protokolle]);
   // Rückfrage vor dem Senden, wenn ein früherer Lauf nie abgeschlossen wurde; je Protokoll und Ziel einmal
   const [rueckfrage, setRueckfrage] = useState<"mail" | "versorger" | null>(null);
   const [bestaetigt, setBestaetigt] = useState<Set<string>>(() => new Set());
@@ -244,6 +253,9 @@ const VersandInhalt = ({
   // Stabil halten: Der Versorger-Dialog baut seine Texte beim ersten Öffnen aus diesen Werten
   const zaehlerstaende = useMemo(() => (pfad ? versorgerStaende(ablesungen, pfad, vertrag.id) : {}), [ablesungen, pfad, vertrag.id]);
   const stand = pfad ? staende.get(pfad) : undefined;
+  const pdfBytes = pfad ? groesseJePfad.get(pfad) ?? null : null;
+  // Mieter, die eine Mail ohne das (zu große) Protokoll bekamen — angeschrieben, nicht beliefert (Review 30.11.2026)
+  const ohneProtokollStand = pfad ? ohneProtokoll[pfad] ?? null : null;
 
   const mieterName = mieter.map((m) => namenText(m)).filter(Boolean).join(", ");
   // Nur der eigene Vertrag: Die Function prüft, dass das Protokoll an ihm eingetragen ist
@@ -261,10 +273,14 @@ const VersandInhalt = ({
     }) ||
     vertrag.einheit.etage ||
     undefined;
-  const bereitsVersendet = useMemo(
-    () => (stand && stand.mieter.adressen.length > 0 ? { adressen: stand.mieter.adressen, am: stand.mieter.am ?? new Date() } : null),
-    [stand]
-  );
+  // Wer eine Mail ohne Protokoll hat, bekommt sie nicht noch einmal ohne Protokoll — außer auf ausdrücklichen Wunsch
+  const bereitsVersendet = useMemo(() => {
+    const adressen = [...(stand?.mieter.adressen ?? [])];
+    for (const a of ohneProtokollStand?.adressen ?? []) if (!adressen.some((x) => x.toLowerCase() === a.toLowerCase())) adressen.push(a);
+    if (adressen.length === 0) return null;
+    const zeiten = [stand?.mieter.am, ohneProtokollStand?.am].filter((d): d is Date => !!d);
+    return { adressen, am: zeiten.length > 0 ? new Date(Math.max(...zeiten.map((d) => d.getTime()))) : new Date() };
+  }, [stand, ohneProtokollStand]);
   const bereitsZugestellt = useMemo(
     () => Object.fromEntries(Object.entries(stand?.versorger ?? {}).map(([typ, v]) => [typ, v.adressen])),
     [stand]
@@ -332,6 +348,8 @@ const VersandInhalt = ({
             const mitStaenden = ablesungen.some((a) => a.protokoll_pfad === p.pfad);
             const id = `protokoll-${p.pfad}`;
             const versorgerFertig = Object.keys(s?.versorger ?? {}).length;
+            const bytes = groesseJePfad.get(p.pfad) ?? null;
+            const anhangStufe = mailAnhangStufe(bytes);
             return (
               <div
                 key={p.pfad}
@@ -353,10 +371,22 @@ const VersandInhalt = ({
                       <Gauge className="h-3 w-3" />
                       {mitStaenden ? "mit Zählerständen" : "ohne erfasste Zählerstände"}
                     </span>
-                    <span className={cn(s?.mieter.beliefert && "text-success")}>
-                      {s?.mieter.beliefert ? "Mieter informiert" : s && s.mieter.adressen.length > 0 ? "nur in Kopie versendet" : "an Mieter nicht versendet"}
+                    <span className={cn(s?.mieter.beliefert && "text-success", !s?.mieter.beliefert && ohneProtokoll[p.pfad] && "text-warning")}>
+                      {s?.mieter.beliefert
+                        ? "Mieter informiert"
+                        : ohneProtokoll[p.pfad]
+                          ? "ohne Protokoll angeschrieben"
+                          : s && s.mieter.adressen.length > 0
+                            ? "nur in Kopie versendet"
+                            : "an Mieter nicht versendet"}
                     </span>
                     {versorgerFertig > 0 && <span className="text-success">Versorger: {versorgerFertig} benachrichtigt</span>}
+                    {bytes !== null && anhangStufe !== "ok" && (
+                      <span className={anhangStufe === "ohne_anhang" ? "text-destructive" : "text-warning"}>
+                        {megabyteText(bytes)}
+                        {anhangStufe === "ohne_anhang" ? " – zu groß für den Mailanhang" : " – groß für einen Mailanhang"}
+                      </span>
+                    )}
                   </span>
                 </Label>
                 <Button variant="ghost" size="sm" className="h-8 shrink-0" onClick={() => onVorschau(p.pfad)} aria-label="Protokoll ansehen">
@@ -414,6 +444,8 @@ const VersandInhalt = ({
         </p>
       )}
 
+      {/* Vor dem Versand, aus der tatsächlichen Größe (Abnahmeprüfung 30.11.2026) */}
+      {versandBereit && stand && mailAnhangStufe(pdfBytes) !== "ok" && <AnhangHinweis bytes={pdfBytes} />}
       {versandBereit && stand && (
         <UebergabeAbschluss
           isEinzug={art === "einzug"}
@@ -421,6 +453,8 @@ const VersandInhalt = ({
           mailVersendetAn={stand.mieter.adressen}
           mailVersendetAm={stand.mieter.am}
           mieterBeliefert={stand.mieter.beliefert}
+          ohneProtokollAn={ohneProtokollStand?.adressen}
+          ohneProtokollAm={ohneProtokollStand?.am}
           onMail={() => oeffnen("mail")}
           versorger={versorger}
           benachrichtigt={stand.benachrichtigt}
@@ -459,6 +493,7 @@ const VersandInhalt = ({
           uebergabeDatum={uebergabeDatum!}
           mieterName={mieterName}
           pdfPfad={protokoll!.pfad}
+          pdfBytes={pdfBytes}
           bereitsVersendet={bereitsVersendet}
           onVersendet={onVersendet}
         />
@@ -477,6 +512,7 @@ const VersandInhalt = ({
           isEinzug={art === "einzug"}
           contractIds={[vertrag.id]}
           pdfPfad={protokoll!.pfad}
+          pdfBytes={pdfBytes}
           bereitsZugestellt={bereitsZugestellt}
           onVersendet={onVersendet}
         />

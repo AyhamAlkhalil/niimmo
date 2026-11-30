@@ -3,6 +3,14 @@ import { supabase } from "@/integrations/supabase/client";
 import { alleSeiten } from "@/utils/supabaseSeiten";
 import { istProtokollPdf, type ProtokollZeile } from "@/utils/uebergabeProtokolle";
 import type { ProtokollAblesung, VersandMail } from "@/utils/uebergabeVersand";
+import { ohneAnhangAuswerten, type OhneProtokoll } from "@/utils/uebergabePdfGroesse";
+
+/**
+ * Ein Protokoll mit seiner Größe (Abnahmeprüfung 30.11.2026): Ab 15 MB soll die Oberfläche vor dem Versand warnen,
+ * ab 20 MB geht es ohne Anhang hinaus (`mailAnhangHinweis` in utils/uebergabePdfGroesse.ts). Die Größe steht in
+ * `dokumente.groesse_bytes`; null bei Altbestand ohne Angabe — dann misst send-uebergabe-email selbst.
+ */
+export type VersandProtokollZeile = ProtokollZeile & { groesse_bytes: number | null };
 
 export interface VersandMieter {
   id: string;
@@ -35,10 +43,15 @@ export interface UebergabeVersandDaten {
   vertrag: VersandVertrag;
   mieter: VersandMieter[];
   versorger: VersandVersorger[];
-  protokolle: ProtokollZeile[];
+  protokolle: VersandProtokollZeile[];
   ablesungen: ProtokollAblesung[];
-  /** Mails mit einem der Protokolle als Anhang, mit Pfad */
+  /**
+   * Mails mit einem der Protokolle als Anhang, mit Pfad — dazu je Mail ohne Anhang (ab 20 MB) eine Zeile nur mit den
+   * Versorger-Empfängern: Die Zählerstände stehen im Text, sie gelten als benachrichtigt (30.11.2026).
+   */
   mails: Array<VersandMail & { anhang_pfad: string | null }>;
+  /** Je Protokollpfad: Mieter (und Kopien), die eine Mail ohne das zu große Protokoll bekamen — nicht beliefert */
+  ohneProtokoll: Record<string, OhneProtokoll>;
 }
 
 export const uebergabeVersandKey = (mietvertragId: string) => ["uebergabe-versand", mietvertragId] as const;
@@ -106,10 +119,10 @@ export function useUebergabeVersand(mietvertragId: string, aktiv: boolean) {
         .filter((m): m is VersandMieter => !!m);
 
       // Seitenweise, mit stabiler Reihenfolge: PostgREST schneidet sonst still bei 1000 Zeilen ab
-      const dokumente = await alleSeiten<ProtokollZeile>((von, bis, mitZaehlung) =>
+      const dokumente = await alleSeiten<VersandProtokollZeile>((von, bis, mitZaehlung) =>
         supabase
           .from("dokumente")
-          .select("mietvertrag_id, titel, pfad, dateityp, hochgeladen_am", { count: mitZaehlung ? "exact" : undefined })
+          .select("mietvertrag_id, titel, pfad, dateityp, hochgeladen_am, groesse_bytes", { count: mitZaehlung ? "exact" : undefined })
           .eq("mietvertrag_id", mietvertragId)
           .eq("kategorie", "Übergabeprotokoll")
           .eq("geloescht", false)
@@ -142,6 +155,20 @@ export function useUebergabeVersand(mietvertragId: string, aktiv: boolean) {
             .range(von, bis)
         )
       );
+      // Mails ohne Anhang (Protokoll ab 20 MB, Review 30.11.2026): anhang_pfad ist leer, der Pfad steht in der Nutzlast
+      const ohneAnhang = await jeGruppe(pfade, (gruppe) =>
+        alleSeiten<UebergabeVersandDaten["mails"][number]>((von, bis, mitZaehlung) =>
+          supabase
+            .from("mails")
+            .select("anhang_pfad, status, empfaenger, gesendet_am, erstellt_am, fehler, nutzlast", { count: mitZaehlung ? "exact" : undefined })
+            .eq("typ", "uebergabe")
+            .is("anhang_pfad", null)
+            .in("nutzlast->>protokoll_pfad", gruppe)
+            .order("id")
+            .range(von, bis)
+        )
+      );
+      const { versorgerMails, ohneProtokoll } = ohneAnhangAuswerten(ohneAnhang);
 
       return {
         vertrag: {
@@ -160,7 +187,8 @@ export function useUebergabeVersand(mietvertragId: string, aktiv: boolean) {
         versorger,
         protokolle,
         ablesungen,
-        mails,
+        mails: [...mails, ...versorgerMails],
+        ohneProtokoll,
       };
     },
   });

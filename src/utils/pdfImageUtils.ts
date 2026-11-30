@@ -19,8 +19,30 @@ export interface PdfImage {
   height: number;
 }
 
-const MAX_EDGE = 1600;
-const JPEG_QUALITY = 0.82;
+/**
+ * Kantenlänge und JPEG-Qualität der Fotos im Protokoll.
+ *
+ * Bis zum 30.11.2026 1600 px bei 0,82. Gemessen am Protokoll vom 26.11.2026 (10 Fotos): 147–1013 KB je Foto,
+ * im Mittel 490 KB — 30 Fotos hätten im Mittel 15 MB, im ungünstigen Fall über 30 MB ergeben, und ab 50 MB scheitert
+ * der Upload (Abnahmeprüfung 30.11.2026). 1200 px bei 0,72 sparen an echten Handyfotos (4032 × 3024) 54–57 %
+ * (Messung an zwei Zähler- und zwei Zustandsfotos, 30.11.2026): 30 Fotos landen im Mittel bei rund 7 MB, im
+ * ungünstigen Fall bei rund 14 MB — deutlich unter 25 MB.
+ *
+ * Lesbarkeit: Auf 1200 px bleiben Rollenzählwerk (5 Ziffern), Zählernummer und die 0,001-Zeiger eines Wasserzählers
+ * sowie die Anzeige eines Stromzählers in Originalpixeln klar lesbar (am 30.11.2026 angesehen). Im PDF steht ein
+ * Foto höchstens rund 80 mm breit — 1200 px sind dort über 350 dpi, mehr als Druck und Bildschirm zeigen.
+ */
+export const MAX_EDGE = 1200;
+export const JPEG_QUALITY = 0.72;
+
+/** Zielmaße nach dem Verkleinern: längste Kante höchstens MAX_EDGE, nie vergrößern, mindestens 1 px. */
+export function zielMasse(width: number, height: number): { width: number; height: number } {
+  const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
 
 interface DecodedImage {
   source: CanvasImageSource;
@@ -98,9 +120,7 @@ export async function blobToPdfImage(blob: Blob): Promise<PdfImage | null> {
     const { source, width, height } = decoded;
     if (!width || !height) return null;
 
-    const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
-    const targetW = Math.max(1, Math.round(width * scale));
-    const targetH = Math.max(1, Math.round(height * scale));
+    const { width: targetW, height: targetH } = zielMasse(width, height);
 
     const canvas = document.createElement("canvas");
     canvas.width = targetW;
@@ -112,6 +132,10 @@ export async function blobToPdfImage(blob: Blob): Promise<PdfImage | null> {
       // Weißer Grund, damit transparente PNGs im PDF nicht schwarz werden
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, targetW, targetH);
+      // Beim Verkleinern um den Faktor 3–4 glättet Chrome sonst nur grob: Ziffern bekommen Treppen und Rauschen,
+      // und Rauschen macht das JPEG größer (30.11.2026). Firefox kennt die Einstellung nicht und ignoriert sie.
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
       ctx.drawImage(source, 0, 0, targetW, targetH);
 
       return {

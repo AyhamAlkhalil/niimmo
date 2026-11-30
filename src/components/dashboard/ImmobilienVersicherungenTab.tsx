@@ -16,6 +16,7 @@ import { PdfPreviewModal } from "./PdfPreviewModal";
 import { Progress } from "@/components/ui/progress";
 import { Plus, Shield, Pencil, Trash2, Upload, FileText, Download, Eye, Building2, Phone, Mail, User } from "lucide-react";
 import { toast } from "sonner";
+import { EURO_BETRAG_HINWEIS, istUngueltigerEuroBetrag, leseEuroBetrag } from "@/utils/euroBetrag";
 
 interface ImmobilienVersicherungenTabProps {
   immobilieId: string;
@@ -107,6 +108,14 @@ export const ImmobilienVersicherungenTab = ({ immobilieId }: ImmobilienVersicher
       return;
     }
 
+    // Abnahmeprüfung 30.11.2026 (3.4): parseFloat las „1.200" still als 1,20 €. Mehrdeutige Beträge werden
+    // abgelehnt statt geraten, wie in Vertrag, Kaution und Mahnung.
+    const jahresbeitrag = leseEuroBetrag(formData.jahresbeitrag);
+    if (jahresbeitrag === undefined) {
+      toast.error("Jahresbeitrag prüfen", { description: EURO_BETRAG_HINWEIS });
+      return;
+    }
+
     const payload = {
       immobilie_id: immobilieId,
       typ: formData.typ,
@@ -115,7 +124,7 @@ export const ImmobilienVersicherungenTab = ({ immobilieId }: ImmobilienVersicher
       email: formData.email || null,
       telefon: formData.telefon || null,
       vertragsnummer: formData.vertragsnummer || null,
-      jahresbeitrag: formData.jahresbeitrag ? parseFloat(formData.jahresbeitrag) : null,
+      jahresbeitrag,
       notizen: formData.notizen || null,
     };
 
@@ -311,7 +320,18 @@ export const ImmobilienVersicherungenTab = ({ immobilieId }: ImmobilienVersicher
                 </div>
                 <div>
                   <Label>Jahresbeitrag (€)</Label>
-                  <Input type="number" step="0.01" value={formData.jahresbeitrag} onChange={(e) => setFormData((p) => ({ ...p, jahresbeitrag: e.target.value }))} placeholder="0,00" />
+                  <Input
+                    type="number"
+                    step="0.01"
+                    value={formData.jahresbeitrag}
+                    onChange={(e) => setFormData((p) => ({ ...p, jahresbeitrag: e.target.value }))}
+                    placeholder="0,00"
+                    aria-invalid={istUngueltigerEuroBetrag(formData.jahresbeitrag) || undefined}
+                    className={istUngueltigerEuroBetrag(formData.jahresbeitrag) ? "border-destructive focus-visible:border-destructive" : undefined}
+                  />
+                  {istUngueltigerEuroBetrag(formData.jahresbeitrag) && (
+                    <p className="text-xs text-destructive mt-1">{EURO_BETRAG_HINWEIS}</p>
+                  )}
                 </div>
               </div>
               <div>

@@ -30,6 +30,9 @@ import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useMietvertragAnlagen } from '@/hooks/useMietvertragAnlagen';
 import { useVermieterUnterzeichnerVorschlag } from '@/hooks/useVermieterUnterzeichnerVorschlag';
 import { useMietvertragPdfDaten } from '@/hooks/useMietvertragPdfDaten';
+import { useSchliessenMitRueckfrage } from '@/hooks/useSchliessenMitRueckfrage';
+import { nachDokumentFehlerText, raeumeNachDokumentFehlerAuf } from '@/services/dokumentZeile';
+import { mieterRueckschreibungen } from '@/utils/mietvertrag/mieterRueckschreiben';
 import { supabase } from '@/integrations/supabase/client';
 import { hatBlocker, pruefeVertragsdaten, type Befund } from '@/utils/mietvertrag/pflichtpruefung';
 import VermieterStammdatenDialog from '@/components/dashboard/VermieterStammdatenDialog';
@@ -37,7 +40,7 @@ import { AENDERUNGEN } from '@/utils/mietvertrag/wohnraumKlauseln';
 import { schluesselFuerDb } from '@/utils/mietvertrag/entwurf';
 import { vertragsTitel } from '@/utils/mietvertrag/fassungen';
 import { brauchtUnterzeichnerWahl, gewaehlterUnterzeichner } from '@/utils/mietvertrag/vertretung';
-import { positionFuerDb, VORLAGE_VERSION, type MietvertragDaten } from '@/utils/mietvertrag/typen';
+import { positionFuerDb, VORLAGE_VERSION, type MieterDaten, type MietvertragDaten } from '@/utils/mietvertrag/typen';
 import { schriftstueckPfad } from '@/utils/storagePfad';
 import { useVertragsvorschau } from '@/hooks/useVertragsvorschau';
 import { PruefungsHinweise, UngueltigeZahlFelder, VertragsVorschau } from './mietvertrag-formular/Bausteine';
@@ -72,6 +75,12 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
 
   const [entwurf, setEntwurfRoh] = useState<MietvertragDaten | null>(null);
   const [speichert, setSpeichert] = useState(false);
+  // Escape oder Klick daneben verwarf bis zum 30.11.2026 alle Eingaben ohne Rückfrage (Abnahmeprüfung, Abschnitt 6)
+  const { versucheSchliessen, eingabeErfassen, markiereGeaendert, rueckfrageDialog } = useSchliessenMitRueckfrage({
+    offen: isOpen,
+    onClose,
+    sperre: speichert,
+  });
   // Sperrt sofort, nicht erst nach dem nächsten Rendern: Ein Doppelklick legte zwei Verträge an (Besprechung 12.11.2026)
   const speichertGerade = useRef(false);
   const [zeigeVermieter, setZeigeVermieter] = useState(false);
@@ -103,21 +112,36 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
   // ganzen Entwurf zurück — etwa nach „PDF ansehen“ im neuen Tab (Fenster wieder im Vordergrund): Eingaben waren weg
   // (Review 11.11.2026). Später nachgeladen werden nur die Vermieter-Stammdaten, die man hier ergänzen kann.
   const uebernommen = useRef(false);
+  // Mieter und ihre IDs aus derselben Abfrage, gemerkt im selben Moment wie der Entwurf (Abnahmeprüfung 30.11.2026,
+  // 3.6): Ein späteres Neuladen ändert daran nichts — sonst könnten Formular und IDs auseinanderlaufen
+  const ausgangMieter = useRef<{ mieter: MieterDaten[]; mieterIds: string[] } | null>(null);
   useEffect(() => {
-    if (!isOpen) uebernommen.current = false;
+    if (!isOpen) {
+      uebernommen.current = false;
+      ausgangMieter.current = null;
+    }
   }, [isOpen]);
   useEffect(() => {
     if (!geladen || isFetching) return;
+    const { mieterIds, ...daten } = geladen;
     if (!uebernommen.current) {
       uebernommen.current = true;
-      setEntwurfRoh(geladen);
+      ausgangMieter.current = { mieter: daten.mieter, mieterIds };
+      setEntwurfRoh(daten);
       return;
     }
-    setEntwurfRoh(d => (d ? { ...d, vermieter: geladen.vermieter } : geladen));
+    setEntwurfRoh(d => (d ? { ...d, vermieter: daten.vermieter } : d));
   }, [geladen, isFetching]);
 
-  const setEntwurf = (aenderung: (d: MietvertragDaten) => MietvertragDaten) =>
+  // Jede Änderung im Formular zählt für die Rückfrage beim Schließen — auch Auswahlfelder ohne natives Element
+  const setEntwurf = (aenderung: (d: MietvertragDaten) => MietvertragDaten) => {
+    markiereGeaendert();
     setEntwurfRoh(d => (d ? aenderung(d) : d));
+  };
+  const aendereAnlagen: typeof setAnlagen = wert => {
+    markiereGeaendert();
+    setAnlagen(wert);
+  };
 
   // Wer für den Vermieter unterschrieben hat, steht nicht am Vertrag — beim Nachdruck wird bewusst
   // gewählt statt mit dem Angemeldeten vorbelegt, sonst stünde womöglich der Falsche darin (Review 03.11.2026).
@@ -181,6 +205,10 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
     // Für die Fehlermeldung: Neue Anlagen liegen dann schon in den Dokumenten des Vertrags
     let neueAnlagenAbgelegt = 0;
     try {
+      // Vor jedem Schreibzugriff: Passen Formular und gemerkte Mieter-IDs nicht zusammen, wird gar nichts gespeichert
+      const ausgang = ausgangMieter.current;
+      const mieterAenderungen = geladen && ausgang ? mieterRueckschreibungen(entwurf.mieter, ausgang.mieter, ausgang.mieterIds) : [];
+
       const { data: user } = await supabase.auth.getUser();
 
       // Pfad nie aus Namen bauen: Umlaute lässt der Storage nicht zu (storagePfad.ts) — der Titel trägt die Namen
@@ -225,7 +253,7 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
             .from('dokumente')
             .upload(anlagePfad, a.datei!, { contentType: 'application/pdf', upsert: false });
           if (anlageUpload) throw new Error(`Die Anlage „${a.titel}“ wurde nicht abgelegt: ${anlageUpload.message}`);
-          const { data: zeile, error: anlageZeile } = await supabase
+          const { data: eingefuegt, error: anlageZeile } = await supabase
             .from('dokumente')
             .insert({
               titel: `Anlage zum Mietvertrag – ${a.titel}`,
@@ -240,9 +268,14 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
             })
             .select('id')
             .single();
+          let zeile = eingefuegt;
           if (anlageZeile || !zeile) {
-            await supabase.storage.from('dokumente').remove([anlagePfad]);
-            throw new Error(`Die Anlage „${a.titel}“ wurde nicht abgelegt: ${anlageZeile?.message ?? 'ohne Antwort'}`);
+            // Erst nachsehen, dann entfernen: Kam nur die Antwort nicht an, steht die Zeile (Abnahmeprüfung 30.11.2026, 3.7)
+            const nach = await raeumeNachDokumentFehlerAuf(anlagePfad);
+            if (nach.art !== 'steht') {
+              throw new Error(`Die Anlage „${a.titel}“ wurde nicht abgelegt: ${anlageZeile?.message ?? 'ohne Antwort'} ${nachDokumentFehlerText(nach)}`);
+            }
+            zeile = { id: nach.zeile.id };
           }
           anlagenIds.push(zeile.id);
           neueAnlagenAbgelegt += 1;
@@ -268,9 +301,10 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
         geloescht: false,
       });
       if (dokError) {
-        // Ohne Zeile in `dokumente` wäre die Datei unsichtbar
-        await supabase.storage.from('dokumente').remove([pfad]);
-        throw dokError;
+        // Ohne Zeile in `dokumente` wäre die Datei unsichtbar — aber erst entfernen, wenn die Zeile wirklich fehlt:
+        // Kam nur die Antwort nicht an, steht der Vertrag schon in den Dokumenten (Abnahmeprüfung 30.11.2026, 3.7)
+        const nach = await raeumeNachDokumentFehlerAuf(pfad);
+        if (nach.art !== 'steht') throw new Error(`${dokError.message} ${nachDokumentFehlerText(nach)}`);
       }
 
       // Die im Dialog getroffenen Entscheidungen am Vertrag festhalten,
@@ -364,36 +398,11 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
           if (objektError) throw objektError;
         }
 
-        const { data: verknuepfungen } = await supabase
-          .from('mietvertrag_mieter')
-          .select('mieter_id, position')
-          .eq('mietvertrag_id', vertragId)
-          .order('position');
-
-        for (const [i, m] of entwurf.mieter.entries()) {
-          const alt = geladen.mieter[i];
-          const geaendert =
-            !alt ||
-            m.strasse !== alt.strasse ||
-            m.hausnummer !== alt.hausnummer ||
-            m.plz !== alt.plz ||
-            m.ort !== alt.ort ||
-            (m.ausweisnummer ?? null) !== (alt.ausweisnummer ?? null);
-          const mieterId = verknuepfungen?.[i]?.mieter_id;
-          if (geaendert && mieterId) {
-            const { error: mieterError } = await supabase
-              .from('mieter')
-              .update({
-                strasse: m.strasse,
-                hausnummer: m.hausnummer,
-                plz: m.plz,
-                ort: m.ort,
-                // Besprechung 12.11.2026 — Firmen haben keine
-                ausweisnummer: m.istUnternehmen ? null : m.ausweisnummer?.trim() || null,
-              })
-              .eq('id', mieterId);
-            if (mieterError) throw mieterError;
-          }
+        // Über die mitgeladene Mieter-ID, nicht über die Listenposition einer zweiten Abfrage (Abnahmeprüfung
+        // 30.11.2026, 3.6: bei position [1, 1] landete die Anschrift womöglich beim anderen Mieter)
+        for (const { mieterId, aenderung } of mieterAenderungen) {
+          const { error: mieterError } = await supabase.from('mieter').update(aenderung).eq('id', mieterId);
+          if (mieterError) throw mieterError;
         }
       }
 
@@ -430,9 +439,12 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
 
   return (
     <>
-    <Dialog open={isOpen} onOpenChange={o => !o && onClose()}>
+    <Dialog open={isOpen} onOpenChange={o => !o && versucheSchliessen()}>
       {/* Handy: ganzer Bildschirm, Höhe in dvh — mit vh verdeckte die Browserleiste die Fußleiste (wie der Vermietungsdialog) */}
-      <DialogContent className="flex h-[100dvh] max-w-full flex-col gap-0 border-0 p-0 sm:h-[92vh] sm:max-w-[95vw] sm:border">
+      <DialogContent
+        className="flex h-[100dvh] max-w-full flex-col gap-0 border-0 p-0 sm:h-[92vh] sm:max-w-[95vw] sm:border"
+        {...eingabeErfassen}
+      >
         <DialogHeader className="border-b py-3 pl-4 pr-12 text-left sm:px-6 sm:py-4">
           <DialogTitle className="flex items-center gap-2">
             <FileText className="h-5 w-5 shrink-0" />
@@ -493,7 +505,7 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
                   <Separator />
                   <PdfAnlagenFelder
                     anlagen={anlagen}
-                    setAnlagen={setAnlagen}
+                    setAnlagen={aendereAnlagen}
                     kandidaten={anlagenDaten.data?.kandidaten ?? []}
                     laedt={anlagenDaten.isLoading}
                     fehler={anlagenDaten.isError}
@@ -522,7 +534,7 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
                   <Eye className="h-4 w-4" />
                   PDF ansehen
                 </Button>
-                <Button variant="outline" onClick={onClose} disabled={speichert}>
+                <Button variant="outline" onClick={versucheSchliessen} disabled={speichert}>
                   Abbrechen
                 </Button>
                 <Button onClick={speichern} disabled={blockiert || zahlFehler || !aktuell || speichert}>
@@ -544,6 +556,7 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
         onClose={() => setZeigeVermieter(false)}
         onGespeichert={() => setZeigeVermieter(false)}
       />
+      {rueckfrageDialog}
     </>
   );
 }

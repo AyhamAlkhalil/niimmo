@@ -8,11 +8,17 @@ import { supabase } from '@/integrations/supabase/client';
 import { vertragsDaten } from '@/utils/mietvertrag/datenAusDb';
 import type { MietvertragDaten } from '@/utils/mietvertrag/typen';
 
+/**
+ * Die Vertragsdaten plus die Mieter-IDs in derselben Reihenfolge wie `mieter` (Abnahmeprüfung 30.11.2026, 3.6):
+ * Der Dialog schreibt geänderte Anschrift und Ausweisnummer über diese IDs zurück, nicht über eine zweite Abfrage.
+ */
+export type MietvertragPdfDaten = MietvertragDaten & { mieterIds: string[] };
+
 export function useMietvertragPdfDaten(vertragId: string | null, aktiv: boolean) {
   return useQuery({
     queryKey: ['mietvertrag-pdf-daten', vertragId],
     enabled: aktiv && !!vertragId,
-    queryFn: async (): Promise<MietvertragDaten> => {
+    queryFn: async (): Promise<MietvertragPdfDaten> => {
       const { data: vertrag, error: vertragError } = await supabase
         .from('mietvertrag')
         .select('*')
@@ -41,12 +47,16 @@ export function useMietvertragPdfDaten(vertragId: string | null, aktiv: boolean)
       const { data: vermieter, error: vermieterError } = await vermieterQuery;
       if (vermieterError) throw vermieterError;
 
+      // Zweiter Sortierschlüssel: Alle Mehrpersonenverträge haben live position [1, 1] (30.11.2026) — ohne ihn
+      // wechselte die Reihenfolge der Mieter zwischen zwei Abfragen
       const { data: mieterRows, error: mieterError } = await supabase
         .from('mietvertrag_mieter')
-        .select('rolle, position, mieter:mieter_id (*)')
+        .select('rolle, position, mieter_id, mieter:mieter_id (*)')
         .eq('mietvertrag_id', vertragId!)
-        .order('position');
+        .order('position')
+        .order('mieter_id');
       if (mieterError) throw mieterError;
+      const mieter = (mieterRows ?? []).map(r => r.mieter).filter((m): m is NonNullable<typeof m> => !!m);
 
       // Beide Abfragen liefen bis zum 28.10.2026 ohne Fehlerprüfung: Scheiterte die erste, galten alle
       // BetrKV-Positionen als „nicht umgelegt", und MietvertragErstellungModal speicherte diesen
@@ -65,12 +75,12 @@ export function useMietvertragPdfDaten(vertragId: string | null, aktiv: boolean)
         .eq('rolle', 'nebenobjekt');
       if (nebenobjektError) throw nebenobjektError;
 
-      return vertragsDaten({
+      const daten = vertragsDaten({
         vertrag,
         einheit,
         immobilie,
         vermieter,
-        mieter: (mieterRows ?? []).map(r => r.mieter).filter((m): m is NonNullable<typeof m> => !!m),
+        mieter,
         nebenkostenarten: nebenkostenarten ?? [],
         nebenobjekte: (nebenobjektRows ?? []).map(n => ({
           teilmiete: n.teilmiete,
@@ -78,6 +88,7 @@ export function useMietvertragPdfDaten(vertragId: string | null, aktiv: boolean)
           etage: n.einheit?.etage ?? null,
         })),
       });
+      return { ...daten, mieterIds: mieter.map(m => m.id) };
     },
   });
 }
