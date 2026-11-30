@@ -26,6 +26,10 @@ interface ZaehlerFeldProps {
   fotos: string[];
   onFotosChange: (pfade: string[]) => void;
   onUploadingChange: (aktiv: boolean) => void;
+  /** Wie viele Fotos auf eine Verbindung warten (FotoAufnahme) */
+  onWartendChange?: (anzahl: number) => void;
+  /** Warteschlange auf dem Gerät (FotoAufnahme, lib/uebergabeFotoAblage.ts) */
+  ablage?: { entwurf: string; feld: string };
   /** Ein Foto-Upload scheiterte — auch melden, wenn der Schritt schon ausgeblendet ist */
   onFotoFehler?: (text: string) => void;
   /** Zählernummer im Feld: die eingetragene, sonst die aus den Stammdaten der Einheit */
@@ -53,6 +57,8 @@ export const ZaehlerFeld = ({
   fotos,
   onFotosChange,
   onUploadingChange,
+  onWartendChange,
+  ablage,
   onFotoFehler,
   nummer,
   onNummerChange,
@@ -119,6 +125,8 @@ export const ZaehlerFeld = ({
         existingPhotos={fotos}
         onPhotosChange={onFotosChange}
         onUploadingChange={onUploadingChange}
+        onWartendChange={onWartendChange}
+        ablage={ablage}
         onFehler={onFotoFehler}
         vorKnopf={
           <div className="relative flex-1">

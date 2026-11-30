@@ -156,3 +156,44 @@ export async function blobToPdfImage(blob: Blob): Promise<PdfImage | null> {
     decoded.release();
   }
 }
+
+/** Längste Kante der Vorschaubilder im Formular, in Pixeln (für 2× Auflösung bei rund 80 px Kachel) */
+export const VORSCHAU_KANTE = 240;
+
+/**
+ * Kleines Vorschaubild (JPEG) für die Kacheln im Übergabe-Formular, mit angewandter
+ * EXIF-Drehung — oder `null`, wenn das Bild nicht lesbar ist (30.11.2026). Die Kacheln
+ * zeigten bis dahin die Originale; jedes kostete dekodiert rund 48 MB Arbeitsspeicher
+ * (lib/uebergabeFotoAblage.ts).
+ */
+export async function vorschauBild(blob: Blob, kante = VORSCHAU_KANTE): Promise<Blob | null> {
+  let decoded: DecodedImage;
+  try {
+    decoded = await decodeOriented(blob);
+  } catch {
+    return null;
+  }
+  try {
+    const { source, width, height } = decoded;
+    if (!width || !height) return null;
+    const faktor = Math.min(1, kante / Math.max(width, height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * faktor));
+    canvas.height = Math.max(1, Math.round(height * faktor));
+    try {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return await new Promise<Blob | null>((fertig) => canvas.toBlob((b) => fertig(b), "image/jpeg", 0.8));
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  } catch {
+    return null;
+  } finally {
+    decoded.release();
+  }
+}

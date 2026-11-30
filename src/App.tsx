@@ -9,6 +9,7 @@ import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { useRealtimeUpdates } from "@/hooks/useRealtimeUpdates";
 import { useErledigtHinweise } from "@/hooks/useErledigtHinweise";
 import { SchwebendeKnoepfe } from "@/components/dashboard/SchwebendeKnoepfe";
+import { UebergabeWiederaufnahme } from "@/components/dashboard/handover/UebergabeWiederaufnahme";
 import Index from "./pages/Index";
 import Auth from "./pages/Auth";
 import PasswortNeu from "./pages/PasswortNeu";
@@ -46,6 +47,8 @@ const App = () => (
               <Route path="*" element={<NotFound />} />
             </Routes>
             <SchwebendeKnoepfe />
+            {/* Nach dem Neuladen zurück in eine offene Übergabe (30.11.2026) */}
+            <UebergabeWiederaufnahme />
           </BrowserRouter>
         </RealtimeProvider>
       </AuthProvider>

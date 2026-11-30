@@ -8,6 +8,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSichtbereich } from "@/hooks/useSichtbereich";
+import { offeneUebergabeMerken, offeneUebergabeVergessen, type UebergabeVertragInfo } from "@/utils/uebergabeSitzung";
+import { alteFotosAufraeumen, entwurfFotosVerwerfen, fotoAblageVerfuegbar } from "@/lib/uebergabeFotoAblage";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   AlertDialog,
@@ -31,6 +33,7 @@ import {
   CalendarIcon,
   Check,
   CheckCircle2,
+  CloudOff,
   Eye,
   FileDown,
   History,
@@ -40,6 +43,7 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  WifiOff,
   X,
   XCircle,
 } from "lucide-react";
@@ -128,24 +132,8 @@ const METER_LABELS = ZAEHLER_BEZEICHNUNG;
 const ZAEHLER_WARTEZEIT_MS = 6000;
 const ABFRAGE_KLASSE = "max-h-[calc(100dvh-1rem)] overflow-y-auto";
 
-interface ContractInfo {
-  id: string;
-  einheit: {
-    id: string;
-    nummer?: string;
-    etage?: string;
-    /** „Wohnung, 1. OG links, 3 Zimmer, 72,5 m²“ (utils/uebergabeAblauf.ts, mietsacheText) */
-    mietsache?: string;
-    immobilie_id?: string;
-    immobilie: {
-      id?: string;
-      name: string;
-      adresse: string;
-    };
-  };
-  kuendigungsdatum?: string;
-  ende_datum?: string;
-}
+/** Seit 30.11.2026 gemeinsam mit der Wiederaufnahme nach dem Neuladen (utils/uebergabeSitzung.ts) */
+type ContractInfo = UebergabeVertragInfo;
 
 interface MieterData {
   id: string;
@@ -235,7 +223,17 @@ export const UebergabeDialog = ({
   // Verfallene Entwürfe anderer Verträge gleich mit abräumen
   useEffect(() => {
     entwuerfeAufraeumen(ablage);
+    void alteFotosAufraeumen();
   }, [ablage]);
+  // Liegen Fotos bis zur Ankunft auf dem Gerät? (lib/uebergabeFotoAblage.ts) — für die Texte beim Schließen
+  const [fotoAblageOk, setFotoAblageOk] = useState(false);
+  useEffect(() => {
+    let aktiv = true;
+    void fotoAblageVerfuegbar().then((ok) => aktiv && setFotoAblageOk(ok));
+    return () => {
+      aktiv = false;
+    };
+  }, []);
   // Schrift und Logo des Protokolls (seit 12.11.2026 im Bild des Mietvertrags) holen, solange das Netz noch da ist —
   // erst beim Öffnen: Der Dialog ist an jeder Vertragsseite eingehängt (UebergabeButton)
   useEffect(() => {
@@ -497,6 +495,23 @@ export const UebergabeDialog = ({
   const uploadMelden = (feld: string) => (aktiv: boolean) =>
     setLaufendeUploads((vorher) => (!!vorher[feld] === aktiv ? vorher : { ...vorher, [feld]: aktiv }));
   const fotosLaden = Object.values(laufendeUploads).some(Boolean);
+  // Fotos, deren Upload scheiterte und die auf eine Verbindung warten (FotoAufnahme, seit 30.11.2026)
+  const [wartendeFotos, setWartendeFotos] = useState<Record<string, number>>({});
+  const wartendMelden = (feld: string) => (anzahl: number) =>
+    setWartendeFotos((vorher) => ((vorher[feld] ?? 0) === anzahl ? vorher : { ...vorher, [feld]: anzahl }));
+  const fotosWarten = Object.values(wartendeFotos).reduce((a, b) => a + b, 0);
+  // Verbindung laut Browser — nur für Hinweise, gesperrt wird damit nichts (navigator.onLine irrt sich gelegentlich)
+  const [online, setOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine !== false);
+  useEffect(() => {
+    const an = () => setOnline(true);
+    const aus = () => setOnline(false);
+    window.addEventListener("online", an);
+    window.addEventListener("offline", aus);
+    return () => {
+      window.removeEventListener("online", an);
+      window.removeEventListener("offline", aus);
+    };
+  }, []);
 
   // Zeitpunkt des letzten Zwischenspeicherns, sichtbar im Formular
   const [zwischengespeichertAm, setZwischengespeichertAm] = useState<Date | null>(() =>
@@ -569,7 +584,34 @@ export const UebergabeDialog = ({
     const gesichert = entwurfSchreiben(ablage, entwurfKey, eingaben, jetzt);
     setEntwurfGesichert(gesichert);
     if (gesichert) setZwischengespeichertAm(jetzt);
+    // Hält die Wiederaufnahme nach dem Neuladen frisch (WIEDERAUFNAHME_STUNDEN ab der letzten Eingabe)
+    if (isOpen) offenMerken("erfassen");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eingaben, isSaved, ablage, entwurfKey, geladenerEntwurf]);
+
+  // Welche Übergabe offen ist, steht auf dem Gerät (utils/uebergabeSitzung.ts, 30.11.2026): Wirft iOS
+  // den Tab beim Wechsel zur Kamera aus dem Speicher, geht es nach dem Neuladen hier weiter statt bei
+  // „Einzug oder Auszug wählen“. Nach dem Speichern zeigt der Merker auf den Versand.
+  const offenMerken = (phase: "erfassen" | "versand", pdfPfad?: string) =>
+    offeneUebergabeMerken(ablage, {
+      art: isEinzug ? "einzug" : "auszug",
+      vertragIds,
+      vertraege: contracts,
+      mieterName: mieterName ?? "",
+      phase,
+      ...(pdfPfad ? { pdfPfad } : {}),
+    });
+  useEffect(() => {
+    if (!isOpen) return;
+    if (gespeichertRef.current && savedPdfPath) offenMerken("versand", savedPdfPath);
+    else if (!gespeichertRef.current) offenMerken("erfassen");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+  /** Einziger Weg hinaus: Der Merker geht mit — wer schließt, will nach dem Neuladen nicht zurück */
+  const schliessen = () => {
+    offeneUebergabeVergessen(ablage);
+    onClose();
+  };
 
   // Eine Unterschrift gilt für die Angaben, die beim Unterschreiben dastanden. Bis
   // zum 23.10.2026 blieb sie stehen, wenn danach Stände, Schlüssel, Datum oder
@@ -670,23 +712,55 @@ export const UebergabeDialog = ({
   }, []);
 
   // Neu laden oder Tab schließen: nur warnen, wenn sonst wirklich etwas verloren
-  // geht — während des Speicherns, während ein Foto hochlädt (seit 23.10.2026),
+  // geht — während des Speicherns, während ein Foto hochlädt (seit 23.10.2026; seit
+  // 30.11.2026 nur noch, wenn es nicht auf dem Gerät liegt und danach weiterlädt),
   // oder wenn der Entwurf nicht gesichert werden konnte.
   useEffect(() => {
-    if (!isOpen || !(isSubmitting || fotosLaden || (ungespeicherteEingaben && !entwurfGesichert))) return;
+    if (!isOpen || !(isSubmitting || (fotosLaden && !fotoAblageOk) || (ungespeicherteEingaben && !entwurfGesichert))) return;
     const warnen = (ereignis: BeforeUnloadEvent) => {
       ereignis.preventDefault();
       ereignis.returnValue = "";
     };
     window.addEventListener("beforeunload", warnen);
     return () => window.removeEventListener("beforeunload", warnen);
-  }, [isOpen, isSubmitting, fotosLaden, ungespeicherteEingaben, entwurfGesichert]);
+  }, [isOpen, isSubmitting, fotosLaden, fotoAblageOk, ungespeicherteEingaben, entwurfGesichert]);
 
   // Ladefehler bei Mieter-, Versorger- und Zählerdaten. Bis zum 19.10.2026
   // wurden sie verschluckt: Mailadressen, „E-Mail senden“ und die Versorger
   // fehlten dann einfach, als gäbe es sie nicht.
   const [ladeFehler, setLadeFehler] = useState({ mieter: false, versorger: false, zaehler: false });
   const [ladeVersuch, setLadeVersuch] = useState(0);
+  const ladeFehlerRef = useRef(false);
+  ladeFehlerRef.current = ladeFehler.mieter || ladeFehler.versorger || ladeFehler.zaehler;
+  const eingabenRef = useRef(eingaben);
+  eingabenRef.current = eingaben;
+  // App-Wechsel (Kamera, Galerie) und Netz (30.11.2026): Beim Verlassen den Entwurf sofort schreiben —
+  // iOS friert den Tab danach ein oder verwirft ihn. Beim Zurückkehren oder wenn das Netz wiederkommt,
+  // gescheitertes Laden von Mieter-, Versorger- und Zählerdaten von selbst wiederholen.
+  useEffect(() => {
+    if (!isOpen) return;
+    const sichern = () => {
+      if (gespeichertRef.current) return;
+      const e = eingabenRef.current;
+      if (!hatEingaben(e)) return;
+      if (entwurfSchreiben(ablage, entwurfKey, e, new Date())) geschriebenerStandRef.current = JSON.stringify(e);
+    };
+    const neuLadenBeiFehler = () => {
+      if (ladeFehlerRef.current) setLadeVersuch((v) => v + 1);
+    };
+    const sichtbarkeit = () => {
+      if (document.visibilityState === "hidden") sichern();
+      else neuLadenBeiFehler();
+    };
+    document.addEventListener("visibilitychange", sichtbarkeit);
+    window.addEventListener("pagehide", sichern);
+    window.addEventListener("online", neuLadenBeiFehler);
+    return () => {
+      document.removeEventListener("visibilitychange", sichtbarkeit);
+      window.removeEventListener("pagehide", sichern);
+      window.removeEventListener("online", neuLadenBeiFehler);
+    };
+  }, [isOpen, ablage, entwurfKey]);
   const fehlerSetzen = (art: keyof typeof ladeFehler, wert: boolean) =>
     setLadeFehler((f) => (f[art] === wert ? f : { ...f, [art]: wert }));
 
@@ -870,6 +944,9 @@ export const UebergabeDialog = ({
 
   const resetForm = () => {
     entwurfLoeschen(ablage, entwurfKey);
+    // Auch die Fotos, die noch auf dem Gerät auf den Upload warten
+    void entwurfFotosVerwerfen(entwurfKey);
+    setWartendeFotos({});
     setWiederhergestelltAm(null);
     setUebergabeDatum(standardDatum());
     setSchluesselHaustuer("");
@@ -1630,6 +1707,9 @@ export const UebergabeDialog = ({
     setIsSaved(true);
     setGespeichertAm(new Date());
     entwurfLoeschen(ablage, entwurfKey);
+    // Gespeichert wird nur ohne offene Uploads; was noch auf dem Gerät liegt, gehört zu nichts mehr
+    void entwurfFotosVerwerfen(entwurfKey);
+    if (isOpen) offenMerken("versand", pfad);
     inhaltRef.current?.scrollTo({ top: 0 });
   };
 
@@ -1704,7 +1784,7 @@ export const UebergabeDialog = ({
 
   const handleClose = () => {
     onSuccess?.();
-    onClose();
+    schliessen();
   };
 
   // Einziger Weg aus dem Dialog — ob X, Escape, Tippen daneben oder „Fertig“.
@@ -1726,7 +1806,7 @@ export const UebergabeDialog = ({
       return;
     }
     if (isSaved) handleClose();
-    else onClose();
+    else schliessen();
   };
 
   // ============ ABGELEITETES ============
@@ -1813,7 +1893,19 @@ export const UebergabeDialog = ({
     .filter(Boolean)
     .join(" · ");
 
-  const statusZeile = isSaved ? null : !entwurfGesichert && ungespeicherteEingaben ? (
+  // Speicherstand für den Nutzer (30.11.2026 um Netz und wartende Fotos ergänzt): Wichtig ist vor Ort, ob
+  // etwas verloren gehen kann — nicht nur, wann zuletzt gesichert wurde
+  const statusZeile = isSaved ? null : fotosWarten > 0 ? (
+    <span className="flex items-center gap-1.5 text-xs text-warning" role="status">
+      <CloudOff className="h-3.5 w-3.5" />
+      {fotosWarten === 1 ? "1 Foto wartet" : `${fotosWarten} Fotos warten`} auf Verbindung{fotoAblageOk ? " · auf diesem Gerät gesichert" : ""}
+    </span>
+  ) : !online ? (
+    <span className="flex items-center gap-1.5 text-xs text-warning" role="status">
+      <WifiOff className="h-3.5 w-3.5" />
+      Offline{entwurfGesichert && zwischengespeichertAm ? ` · Eingaben auf diesem Gerät gesichert (${format(zwischengespeichertAm, "HH:mm", { locale: de })} Uhr)` : ""}
+    </span>
+  ) : !entwurfGesichert && ungespeicherteEingaben ? (
     <span className="flex items-center gap-1.5 text-xs text-destructive">
       <AlertTriangle className="h-3.5 w-3.5" />
       Nicht zwischengespeichert
@@ -1958,6 +2050,8 @@ export const UebergabeDialog = ({
                 fotos={meterPhotosPerContract[contract.id]?.[typ] ?? []}
                 onFotosChange={(pfade) => updateMeterPhotos(contract.id, typ, pfade)}
                 onUploadingChange={uploadMelden(`${contract.id}-${typ}`)}
+                onWartendChange={wartendMelden(`${contract.id}-${typ}`)}
+                ablage={{ entwurf: entwurfKey, feld: `${contract.id}-${typ}` }}
                 onFotoFehler={(text) => melden({ art: "fehler", titel: `${METER_LABELS[typ]}-Foto`, text })}
                 nummer={nummerEingabe(contract.id, typ) ?? stammNummer(contract.id, typ) ?? ""}
                 onNummerChange={(w) => updateZaehlernummer(contract.id, typ, w)}
@@ -2026,6 +2120,8 @@ export const UebergabeDialog = ({
             existingPhotos={notizenPhotos}
             onPhotosChange={setNotizenPhotos}
             onUploadingChange={uploadMelden("notizen")}
+            onWartendChange={wartendMelden("notizen")}
+            ablage={{ entwurf: entwurfKey, feld: "notizen" }}
             onFehler={(text) => melden({ art: "fehler", titel: "Zustandsfoto", text })}
           />
         </section>
@@ -2100,9 +2196,11 @@ export const UebergabeDialog = ({
         {speichernGesperrt ? (
           <p className="py-8 text-center text-sm text-muted-foreground">Die Vorschau entsteht, sobald kein roter Punkt mehr offen ist.</p>
         ) : fotosLaden ? (
-          <p className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            Fotos werden noch hochgeladen …
+          <p className="flex items-center justify-center gap-2 py-8 text-center text-sm text-muted-foreground">
+            {fotosWarten > 0 ? <CloudOff className="h-4 w-4 shrink-0 text-warning" /> : <Loader2 className="h-4 w-4 shrink-0 animate-spin" />}
+            {fotosWarten > 0
+              ? `${fotosWarten === 1 ? "1 Foto wartet" : `${fotosWarten} Fotos warten`} auf Verbindung. Gespeichert werden kann, sobald ${fotosWarten === 1 ? "es" : "sie"} angekommen ${fotosWarten === 1 ? "ist" : "sind"} — oder beim Foto verwerfen.`
+              : "Fotos werden noch hochgeladen …"}
           </p>
         ) : vorschauFehler ? (
           <div className="flex flex-col items-center gap-2 py-8 text-center text-sm text-destructive">
@@ -2481,7 +2579,9 @@ export const UebergabeDialog = ({
           <AlertDialogDescription>
             {/* Ein laufender Upload wird beim Schließen verworfen — das Foto
                 landet dann nicht im Entwurf, also darf der Text das nicht versprechen. */}
-            {fotosLaden
+            {fotosLaden && fotoAblageOk
+              ? "Fotos werden noch hochgeladen. Sie bleiben auf diesem Gerät und laden weiter, sobald diese Übergabe wieder geöffnet ist."
+              : fotosLaden
               ? "Ein Foto wird gerade noch hochgeladen. Wenn Sie jetzt schließen, fehlt es im Entwurf und muss neu aufgenommen werden."
               : entwurfGesichert
                 ? "Die Eingaben bleiben als Entwurf auf diesem Gerät erhalten. Wenn Sie diesen Vertrag wieder öffnen, geht es an derselben Stelle weiter. Gespeichert ist das Protokoll erst mit „Protokoll speichern“."
@@ -2491,7 +2591,7 @@ export const UebergabeDialog = ({
         <AlertDialogFooter>
           <AlertDialogCancel>Weiter bearbeiten</AlertDialogCancel>
           <AlertDialogAction
-            className={cn((!entwurfGesichert || fotosLaden) && "bg-destructive text-destructive-foreground hover:bg-destructive/90")}
+            className={cn((!entwurfGesichert || (fotosLaden && !fotoAblageOk)) && "bg-destructive text-destructive-foreground hover:bg-destructive/90")}
             onClick={async () => {
               setSchliessenFragen(false);
               if (!entwurfGesichert) {
@@ -2500,10 +2600,10 @@ export const UebergabeDialog = ({
                 // Sonst tauchte beim nächsten Öffnen ein älterer Stand als „fortgesetzt“ auf
                 entwurfLoeschen(ablage, entwurfKey);
               }
-              onClose();
+              schliessen();
             }}
           >
-            {fotosLaden ? "Trotzdem schließen" : entwurfGesichert ? "Schließen" : "Verwerfen und schließen"}
+            {fotosLaden && !fotoAblageOk ? "Trotzdem schließen" : entwurfGesichert ? "Schließen" : "Verwerfen und schließen"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

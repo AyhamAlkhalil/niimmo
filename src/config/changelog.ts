@@ -37,6 +37,14 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.23.0",
+    datum: "2026-11-30",
+    aenderungen: [
+      { art: "neu", titel: "Übergabe geht nach dem Neuladen an derselben Stelle weiter" },
+      { art: "neu", titel: "Übergabe-Fotos warten ohne Netz und laden von selbst hoch" },
+    ],
+  },
+  {
     version: "1.22.0",
     datum: "2026-11-30",
     aenderungen: [

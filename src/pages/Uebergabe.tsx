@@ -23,6 +23,7 @@ import { Seitenkopf } from "@/components/dashboard/Seitenkopf";
 import { cn } from "@/lib/utils";
 import { alleSeiten } from "@/utils/supabaseSeiten";
 import { browserAblage, entwuerfeAuflisten, entwurfLoeschen, type EntwurfEintrag } from "@/utils/uebergabeEntwurf";
+import { offeneUebergabeLesen, offeneUebergabeVergessen, type UebergabeVertragInfo } from "@/utils/uebergabeSitzung";
 import { letzteProtokolle, type ProtokollZeile } from "@/utils/uebergabeProtokolle";
 import { mietsacheText } from "@/utils/uebergabeAblauf";
 import { toast } from "sonner";
@@ -67,10 +68,51 @@ interface ContractWithDetails {
   }>;
 }
 
+/** Was der Übergabe-Dialog anzeigt — aus der Vertragsliste oder aus der Wiederaufnahme nach dem Neuladen */
+interface DialogDaten {
+  vertragIds: string[];
+  vertraege: UebergabeVertragInfo[];
+  mieterName: string;
+}
+
+const dialogDatenAus = (gruppe: ContractWithDetails[]): DialogDaten => ({
+  vertragIds: gruppe.map((c) => c.id),
+  vertraege: gruppe.map((c) => ({
+    id: c.id,
+    einheit: {
+      id: c.einheit.id,
+      nummer: c.einheit.zaehler?.toString(),
+      etage: c.einheit.etage || undefined,
+      mietsache: mietsacheText({
+        einheitentyp: c.einheit.einheitentyp,
+        etage: c.einheit.etage,
+        anzahlZimmer: c.einheit.anzahl_zimmer,
+        qm: c.einheit.qm,
+        bezeichnung: c.einheit.bezeichnung,
+      }),
+      immobilie_id: c.einheit.immobilie.id,
+      immobilie: { id: c.einheit.immobilie.id, name: c.einheit.immobilie.name, adresse: c.einheit.immobilie.adresse },
+    },
+    kuendigungsdatum: c.kuendigungsdatum || undefined,
+    ende_datum: c.ende_datum || undefined,
+  })),
+  mieterName: (gruppe[0]?.mieter ?? []).map((m) => namenText(m)).filter(Boolean).join(", "),
+});
+
 export const Uebergabe = ({ onBack }: UebergabeProps) => {
-  const [uebergabeType, setUebergabeType] = useState<UebergabeType>(null);
-  const [selectedContracts, setSelectedContracts] = useState<ContractWithDetails[]>([]);
-  const [showDialog, setShowDialog] = useState(false);
+  // Nach einem Neuladen mitten in der Übergabe (iOS verwirft den Tab beim Wechsel zur Kamera) geht es
+  // dort weiter, wo der Dialog offen war (utils/uebergabeSitzung.ts, 30.11.2026). Beim Erfassen steht
+  // der Dialog sofort, auch ohne Netz: Alles zum Anzeigen liegt im Merker, die Eingaben im Entwurf.
+  const [wiederaufnahme] = useState(() => offeneUebergabeLesen(browserAblage()));
+  const [uebergabeType, setUebergabeType] = useState<UebergabeType>(wiederaufnahme?.art ?? null);
+  // Stabil: Der Dialog lädt Mieter und Versorger neu, sobald sich diese Werte ändern. Als frische
+  // Arrays je Render lud er bei jedem Neuzeichnen der Seite neu — etwa wenn die Vertragsliste beim
+  // Zurückkehren aus der Kamera-App aktualisiert wird —, und ein kurzer Netzaussetzer zeigte dann einen Ladefehler.
+  const [dialog, setDialog] = useState<DialogDaten | null>(() =>
+    wiederaufnahme?.phase === "erfassen"
+      ? { vertragIds: wiederaufnahme.vertragIds, vertraege: wiederaufnahme.vertraege, mieterName: wiederaufnahme.mieterName }
+      : null
+  );
   const [searchQuery, setSearchQuery] = useState("");
 
   const { data: contracts, isLoading, isError, refetch } = useQuery({
@@ -143,35 +185,6 @@ export const Uebergabe = ({ onBack }: UebergabeProps) => {
     }
   });
 
-  // Stabil halten: Der Dialog lädt Mieter und Versorger neu, sobald sich diese
-  // Werte ändern. Als frische Arrays je Render lud er bei jedem Neuzeichnen der
-  // Seite neu — etwa wenn die Vertragsliste beim Zurückkehren aus der Kamera-App
-  // aktualisiert wird —, und ein kurzer Netzaussetzer zeigte dann einen Ladefehler.
-  const dialogVertragIds = useMemo(() => selectedContracts.map((c) => c.id), [selectedContracts]);
-  const dialogVertraege = useMemo(
-    () =>
-      selectedContracts.map((c) => ({
-        id: c.id,
-        einheit: {
-          id: c.einheit.id,
-          nummer: c.einheit.zaehler?.toString(),
-          etage: c.einheit.etage || undefined,
-          mietsache: mietsacheText({
-            einheitentyp: c.einheit.einheitentyp,
-            etage: c.einheit.etage,
-            anzahlZimmer: c.einheit.anzahl_zimmer,
-            qm: c.einheit.qm,
-            bezeichnung: c.einheit.bezeichnung,
-          }),
-          immobilie_id: c.einheit.immobilie.id,
-          immobilie: { id: c.einheit.immobilie.id, name: c.einheit.immobilie.name, adresse: c.einheit.immobilie.adresse },
-        },
-        kuendigungsdatum: c.kuendigungsdatum || undefined,
-        ende_datum: c.ende_datum || undefined,
-      })),
-    [selectedContracts]
-  );
-
   // Angefangene Übergaben auf diesem Gerät. Der Entwurf liegt nur hier
   // (utils/uebergabeEntwurf.ts) — ohne diese Liste musste man sich merken, bei
   // welchem Vertrag man angefangen hatte.
@@ -216,8 +229,11 @@ export const Uebergabe = ({ onBack }: UebergabeProps) => {
     return m;
   }, [protokolle, uebergabeType]);
 
-  // Vertrag, dessen gespeichertes Protokoll gerade versendet wird (seit 28.10.2026)
-  const [versandVertrag, setVersandVertrag] = useState<ContractWithDetails | null>(null);
+  // Vertrag, dessen gespeichertes Protokoll gerade versendet wird (seit 28.10.2026); nach dem Neuladen
+  // in der Versandphase mit dem eben gespeicherten Protokoll vorgewählt
+  const [versand, setVersand] = useState<{ vertragId: string; pfad: string | null } | null>(() =>
+    wiederaufnahme?.phase === "versand" ? { vertragId: wiederaufnahme.vertragIds[0], pfad: wiederaufnahme.pdfPfad ?? null } : null
+  );
 
   const handleContractClick = (group: { contracts: Array<{ id: string }> }) => {
     // Die Liste reicht die Verträge dieser Seite unverändert zurück, nur schmaler typisiert
@@ -228,19 +244,28 @@ export const Uebergabe = ({ onBack }: UebergabeProps) => {
     // sich nach dem Schließen des Übergabe-Dialogs nicht mehr nachholen. Ein angefangener
     // Entwurf auf diesem Gerät geht vor: Wer ihn hat, will weiter erfassen.
     if (gruppe.length === 1 && vertrag && !entwurfJeVertrag.has(vertrag.id) && protokollJeVertrag.has(vertrag.id)) {
-      setVersandVertrag(vertrag);
+      setVersand({ vertragId: vertrag.id, pfad: null });
       return;
     }
-    setSelectedContracts(gruppe);
-    setShowDialog(true);
+    setDialog(dialogDatenAus(gruppe));
   };
 
   const neuesProtokollStattVersand = () => {
-    const vertrag = versandVertrag;
-    setVersandVertrag(null);
-    if (!vertrag) return;
-    setSelectedContracts([vertrag]);
-    setShowDialog(true);
+    const vertragId = versand?.vertragId;
+    setVersand(null);
+    offeneUebergabeVergessen(browserAblage());
+    const vertrag = contracts?.find((c) => c.id === vertragId);
+    if (!vertrag) {
+      toast.error("Der Vertrag ist noch nicht geladen. Bitte in der Liste erneut wählen.");
+      return;
+    }
+    setDialog(dialogDatenAus([vertrag]));
+  };
+
+  const versandSchliessen = () => {
+    setVersand(null);
+    // Auch der Versand nach dem Neuladen: Wer ihn schließt, ist fertig
+    offeneUebergabeVergessen(browserAblage());
   };
 
   const entwurfOeffnen = (e: EntwurfEintrag) => {
@@ -252,13 +277,11 @@ export const Uebergabe = ({ onBack }: UebergabeProps) => {
       return;
     }
     setUebergabeType(e.isEinzug ? "einzug" : "auszug");
-    setSelectedContracts(gefunden);
-    setShowDialog(true);
+    setDialog(dialogDatenAus(gefunden));
   };
 
   const handleDialogClose = () => {
-    setShowDialog(false);
-    setSelectedContracts([]);
+    setDialog(null);
     setEntwuerfe(entwuerfeAuflisten(browserAblage()));
   };
 
@@ -455,23 +478,24 @@ export const Uebergabe = ({ onBack }: UebergabeProps) => {
         )}
       </div>
 
-      {versandVertrag && (
+      {versand && (
         <UebergabeProtokollVersand
           isOpen
-          onClose={() => setVersandVertrag(null)}
-          mietvertragId={versandVertrag.id}
+          onClose={versandSchliessen}
+          mietvertragId={versand.vertragId}
           art={uebergabeType}
+          pfad={versand.pfad}
           onNeuesProtokoll={neuesProtokollStattVersand}
         />
       )}
 
-      {selectedContracts.length > 0 && (
+      {dialog && (
         <UebergabeDialog
-          isOpen={showDialog}
+          isOpen
           onClose={handleDialogClose}
-          vertragIds={dialogVertragIds}
-          contracts={dialogVertraege}
-          mieterName={selectedContracts[0].mieter.map(m => namenText(m)).filter(Boolean).join(", ")}
+          vertragIds={dialog.vertragIds}
+          contracts={dialog.vertraege}
+          mieterName={dialog.mieterName}
           onSuccess={handleSuccess}
           isEinzug={uebergabeType === "einzug"}
         />
