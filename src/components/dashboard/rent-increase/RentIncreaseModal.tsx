@@ -10,14 +10,16 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Loader2, TrendingUp, Download, Eye, Save, Info, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { generateMieterhoehungPdf, BEGRUENDUNGS_BEZEICHNUNG, type MieterhoehungPdfData, type BegruendungsArt } from "@/utils/mieterhoehungPdfGenerator";
 import { useAktuellerVpi } from "@/hooks/useBasiszinsPerioden";
 import {
-  erhoehungUeberfaellig, kappungsBasis, kappungsgrenzeProzent, maximaleKaltmiete, mehrforderungProMonat, mieteAusVerlangen,
-  mieteSeitVerlangenGeaendert, nachzuberechnendeMonate, neueMieteAusEingabe, offeneVerlangenIds, offenesVerlangen, ueberfaelligGrund,
-  uebernahmeMeldung, vereinbarteErhoehung, wirksamAb, wirksamAbTag, zustimmungHindernis, type ErhoehungsVorgang,
+  erhoehungUeberfaellig, kappungsBasis, kappungsgrenzeProzent, korrigiertesWirksamAb, maximaleKaltmiete, mehrforderungProMonat,
+  mieteAusVerlangen, mieteSeitVerlangenGeaendert, nachzuberechnendeMonate, neueMieteAusEingabe, offeneVerlangenIds, offenesVerlangen,
+  ueberfaelligGrund, uebernahmeMeldung, vereinbarteErhoehung, wirksamAbAusZugang, zugangFehler, zugangVorgabe, zustimmungHindernis,
+  type ErhoehungsVorgang,
 } from '@/utils/mieterhoehungRegeln';
 import { format } from 'date-fns';
 import { schriftstueckPfad } from '@/utils/storagePfad';
@@ -107,14 +109,33 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
   // Liegt die Zustimmung des Mieters bereits vor, wird der Vorgang 'zugestimmt'. Die Vertragsmiete
   // stellt seit 28.10.2026 erst die Datenbank zum wirksam_ab um (§ 558b Abs. 1 BGB), nicht der Dialog.
   const [mieterHatZugestimmt, setMieterHatZugestimmt] = useState(false);
+  // Zugang des Schreibens beim Mieter — ab ihm läuft die Frist des § 558b Abs. 1 BGB, nicht ab dem Speichertag
+  // (Abnahmeprüfung 30.11.2026, Befund 1.6). Vorgabe: Briefdatum + 3 Tage Postlaufzeit wie bei der Mahnung.
+  const [zugangAm, setZugangAm] = useState(() => zugangVorgabe(format(new Date(), 'yyyy-MM-dd')));
+  // Tatsächlicher Zugang eines offenen Verlangens, nur bei Abweichung: korrigiert wirksam_ab vor der Zustimmung
+  const [zugangKorrektur, setZugangKorrektur] = useState("");
+
+  // Rückfrage vor dem Schließen, wenn etwas eingegeben wurde (Abnahmeprüfung 30.11.2026)
+  const { versucheSchliessen, eingabeErfassen, markiereGeaendert, rueckfrageDialog } =
+    useSchliessenMitRueckfrage({ offen: isOpen, onClose, sperre: isSubmitting });
 
   // § 558 Abs. 3 BGB: 15 % bei angespanntem Markt, sonst 20 % in drei Jahren — gerechnet von der
   // Miete drei Jahre vor dem Wirksamwerden (kappungsBasis), nicht von der heutigen.
   const kappungsgrenze = kappungsgrenzeProzent(istAngespannt);
+  const heuteIso = format(new Date(), 'yyyy-MM-dd');
+  // Das Schreiben trägt das heutige Datum; der Zugang liegt frühestens heute
+  // Hat der Mieter schon zugestimmt, ist ihm das Schreiben zugegangen: Zugang spätestens heute (Review 30.11.2026) —
+  // sonst schriebe die Vorgabe „+3 Tage“ wirksam_ab über einen Monatswechsel einen Monat zu spät fest
+  const zugangProblem = mieterHatZugestimmt && zugangAm > heuteIso
+    ? 'Der Mieter hat schon zugestimmt, das Schreiben ist ihm also zugegangen: Der Zugang liegt spätestens heute.'
+    : zugangFehler(zugangAm, heuteIso, mieterHatZugestimmt ? heuteIso : undefined);
+  // § 558b Abs. 1 BGB: geschuldet ab Beginn des dritten Kalendermonats nach Zugang. Ist der Zugang ungültig, rechnen
+  // Vorschau und Kappung mit der Vorgabe weiter; Speichern ist dann gesperrt.
+  const wirksamAbIso = wirksamAbAusZugang(zugangProblem ? zugangVorgabe(heuteIso) : zugangAm);
   // Solange die früheren Erhöhungen nicht geladen sind (oder das Laden scheiterte), ist die Basis
   // unbekannt — bis zum 27.10.2026 galt dann still die heutige Miete als sicher (Review)
   const basisGerechnet = contractData
-    ? kappungsBasis(contractData.current_kaltmiete, wirksamAbTag(new Date()), contractData.letzte_mieterhoehung_am, fruehereErhoehungen)
+    ? kappungsBasis(contractData.current_kaltmiete, wirksamAbIso, contractData.letzte_mieterhoehung_am, fruehereErhoehungen)
     : { betrag: 0, sicher: true };
   const basis = erhoehungenGeladen === 'ok' ? basisGerechnet : { ...basisGerechnet, sicher: false };
   const maxKaltmiete = maximaleKaltmiete(basis.betrag, istAngespannt);
@@ -122,19 +143,22 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
     ? ((parseFloat(neueKaltmiete) - basis.betrag) / basis.betrag * 100)
     : 0;
   const ueberKappung = erhoehungProzent > kappungsgrenze + 1e-9;
-  // § 558b Abs. 1 BGB: geschuldet ab Beginn des dritten Kalendermonats nach Zugang. Bis dahin bleibt
-  // die Vertragsmiete auch mit Zustimmung stehen (seit 28.10.2026).
-  const wirksamAbDatum = wirksamAb(new Date());
-  const erhoehungGiltSpaeter = wirksamAbDatum > new Date();
-  const heuteIso = format(new Date(), 'yyyy-MM-dd');
+  // Bis zum Wirksamwerden bleibt die Vertragsmiete auch mit Zustimmung stehen (seit 28.10.2026).
+  const wirksamAbDatum = new Date(`${wirksamAbIso}T00:00:00`);
+  const erhoehungGiltSpaeter = wirksamAbIso > heuteIso;
   const tagText = (iso: string | null | undefined) => iso ? new Date(`${iso.slice(0, 10)}T00:00:00`).toLocaleDateString('de-DE') : '–';
   const euro = (betrag: number | string | null | undefined) => Number(betrag ?? 0).toLocaleString('de-DE', { style: 'currency', currency: 'EUR' });
   // Offenes Verlangen: dessen Zustimmung wird erfasst, statt ein neues Schreiben anzulegen (28.10.2026)
   const verlangen = erhoehungenGeladen === 'ok' ? offenesVerlangen(fruehereErhoehungen) : null;
-  const verlangenGiltSpaeter = !!verlangen?.wirksam_ab && verlangen.wirksam_ab.slice(0, 10) > heuteIso;
+  // Weicht der tatsächliche Zugang ab, wird wirksam_ab vor der Zustimmung korrigiert (Befund 1.6)
+  const korrektur = verlangen && zugangKorrektur ? korrigiertesWirksamAb(verlangen, zugangKorrektur, heuteIso) : null;
+  const korrekturFehler = korrektur && 'fehler' in korrektur ? korrektur.fehler : null;
+  const korrigiertAuf = korrektur && 'wirksamAb' in korrektur && korrektur.geaendert ? korrektur.wirksamAb : null;
+  const verlangenWirksamAb = korrigiertAuf ?? verlangen?.wirksam_ab ?? null;
+  const verlangenGiltSpaeter = !!verlangenWirksamAb && verlangenWirksamAb.slice(0, 10) > heuteIso;
   const verlangenMiete = verlangen ? mieteAusVerlangen(verlangen) : null;
   const verlangtAmText = tagText(verlangen?.verlangt_am);
-  const verlangenWirksamText = tagText(verlangen?.wirksam_ab);
+  const verlangenWirksamText = tagText(verlangenWirksamAb);
   // Zugestimmt, aber noch nicht übernommen: Bis dahin kein neues Schreiben — die Sperrfrist des
   // § 558 Abs. 1 BGB läuft ab deren Wirksamwerden, ein zweites Verlangen erhöhte doppelt
   const vereinbart = erhoehungenGeladen === 'ok' ? vereinbarteErhoehung(fruehereErhoehungen) : null;
@@ -143,7 +167,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
   const speichernGesperrt = !!vereinbart || erhoehungenGeladen !== 'ok';
   // Was eine Zustimmung mit dem neuen Schreiben ausschließt — die Datenbank lehnt es ebenso ab
   const hakenHindernis = contractData
-    ? zustimmungHindernis({ mietanpassungArt: contractData.mietanpassung_art, vertragsende: contractData.vertragsende, wirksamAbIso: wirksamAbTag(new Date()) })
+    ? zustimmungHindernis({ mietanpassungArt: contractData.mietanpassung_art, vertragsende: contractData.vertragsende, wirksamAbIso })
     : null;
 
   // Neben einem offenen Verlangen gibt es keinen Haken „zugestimmt“: er legte einen zweiten Vorgang mit
@@ -210,6 +234,8 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       setBegruendungText("");
       setMieterHatZugestimmt(false);
       setTrotzAbweichungAngeboten(false);
+      setZugangAm(zugangVorgabe(format(new Date(), 'yyyy-MM-dd')));
+      setZugangKorrektur("");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, contractData?.mietvertrag_id]);
@@ -225,10 +251,9 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
     const heute = new Date();
     const datumStr = heute.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
-    // § 558b Abs. 1 BGB: Beginn des dritten Kalendermonats nach Zugang,
-    // nicht schlicht "heute + 3 Monate".
-    const wirksamDate = wirksamAb(heute);
-    const wirksamStr = wirksamDate.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    // § 558b Abs. 1 BGB: Beginn des dritten Kalendermonats nach Zugang beim Mieter (seit 30.11.2026 aus dem
+    // eingetragenen Zugang, bis dahin aus dem Tag des Erstellens)
+    const wirksamStr = new Date(`${wirksamAbIso}T00:00:00`).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
     return {
       anrede,
@@ -250,7 +275,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       begruendungText,
       unterzeichner,
     };
-  }, [contractData, unterzeichner, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
+  }, [contractData, unterzeichner, wirksamAbIso, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
 
   // Generate PDF preview with debounce
   const regeneratePreview = useCallback(async () => {
@@ -292,9 +317,10 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
     return () => {
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
     };
-    // Begründung und Vertrag gehören dazu: ohne sie blieb die Begründung (§ 558a) im PDF auf dem alten Stand
+    // Begründung und Vertrag gehören dazu: ohne sie blieb die Begründung (§ 558a) im PDF auf dem alten Stand;
+    // wirksamAbIso (aus dem Zugang beim Mieter, 30.11.2026) ändert das Schreiben ebenso
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, contractData?.mietvertrag_id, unterzeichner, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
+  }, [isOpen, contractData?.mietvertrag_id, unterzeichner, wirksamAbIso, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
 
   // Cleanup
   useEffect(() => {
@@ -322,6 +348,10 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
   };
 
   const handleDownload = () => {
+    if (zugangProblem) {
+      toast({ title: "Zugang beim Mieter prüfen", description: zugangProblem, variant: "destructive" });
+      return;
+    }
     if (!pdfBlob || !pruefeNeueMiete()) return;
     const url = URL.createObjectURL(pdfBlob);
     const a = document.createElement('a');
@@ -360,6 +390,10 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
     }
     if (mieterHatZugestimmt && hakenHindernis) {
       toast({ title: "Zustimmung nicht möglich", description: uebernahmeMeldung(hakenHindernis), variant: "destructive" });
+      return;
+    }
+    if (zugangProblem) {
+      toast({ title: "Zugang beim Mieter prüfen", description: zugangProblem, variant: "destructive" });
       return;
     }
     if (speichernGesperrt) {
@@ -418,8 +452,9 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       // Kalendertage lokal: toISOString() lag in deutscher Zeit einen Tag zu früh (27.10.2026)
       const jetzt = new Date();
       const verlangtIso = format(jetzt, 'yyyy-MM-dd');
-      const wirksamDatum = wirksamAb(jetzt);
-      const wirksamIso = wirksamAbTag(jetzt);
+      // Aus dem Zugang beim Mieter (Befund 1.6) — derselbe Wert, den das Schreiben nennt
+      const wirksamDatum = wirksamAbDatum;
+      const wirksamIso = wirksamAbIso;
 
       const { error: vorgangError } = await supabase.from('mieterhoehungen').insert({
         mietvertrag_id: contractData.mietvertrag_id,
@@ -495,8 +530,26 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       toast({ title: "Verlangen unvollständig", description: "Im gespeicherten Verlangen fehlt die neue Miete. Bitte den Vorgang prüfen.", variant: "destructive" });
       return;
     }
+    if (korrekturFehler) {
+      toast({ title: "Zugang prüfen", description: korrekturFehler, variant: "destructive" });
+      return;
+    }
+    const neuesWirksamAb = korrigiertAuf;
+    let korrigiert = false;
     setIsSubmitting(true);
     try {
+      // Tatsächlicher Zugang weicht ab: wirksam_ab zuerst berichtigen (Befund 1.6). Nur solange der Vorgang offen ist —
+      // danach hält der Wächter Beträge und Wirksamkeit fest. 0 Zeilen sind kein Erfolg (RLS oder schon zugestimmt).
+      if (neuesWirksamAb) {
+        const { data: berichtigt, error: berichtigungsFehler } = await supabase.from('mieterhoehungen')
+          .update({ wirksam_ab: neuesWirksamAb })
+          .eq('id', vorgang.id)
+          .eq('status', 'verlangt')
+          .select('id');
+        if (berichtigungsFehler) throw new Error(uebernahmeMeldung(berichtigungsFehler.hint, berichtigungsFehler.message));
+        if (!berichtigt || berichtigt.length === 0) throw new Error('Das Verlangen ist nicht mehr offen. Bitte den Dialog neu öffnen.');
+        korrigiert = true;
+      }
       const { data: ergebnis, error } = await erhoehungsRpc('mieterhoehung_zustimmen', {
         p_mieterhoehung_id: vorgang.id,
         p_trotz_abweichung: trotzAbweichung,
@@ -507,7 +560,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       }
       nachErhoehungNeuLaden(contractData.mietvertrag_id);
 
-      const ab = tagText(ergebnis?.wirksam_ab ?? vorgang.wirksam_ab);
+      const ab = tagText(ergebnis?.wirksam_ab ?? neuesWirksamAb ?? vorgang.wirksam_ab);
       const nachberechnet = ergebnis?.nachberechnete_monate ?? 0;
       toast(ergebnis?.status === 'wirksam'
         ? {
@@ -518,14 +571,21 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
         : {
           title: "Zustimmung erfasst",
           // Am Monatsersten kurz nach Mitternacht rechnet die Datenbank (UTC) noch mit dem Vortag
-          description: (ergebnis?.wirksam_ab ?? vorgang.wirksam_ab).slice(0, 10) <= heuteIso
+          description: (ergebnis?.wirksam_ab ?? neuesWirksamAb ?? vorgang.wirksam_ab).slice(0, 10) <= heuteIso
             ? `Die neue Miete von ${euro(miete.kaltmiete)} kalt gilt ab ${ab} und wird heute früh automatisch übernommen.`
             : `Die neue Miete von ${euro(miete.kaltmiete)} kalt gilt ab ${ab} und wird dann automatisch übernommen. Bis dahin bleiben Vertragsmiete und Forderungen unverändert.`,
         });
       onClose();
     } catch (err: unknown) {
+      // Die Berichtigung von wirksam_ab bleibt stehen — sie gibt den tatsächlichen Zugang wieder
+      if (korrigiert) nachErhoehungNeuLaden(contractData.mietvertrag_id);
       // Dialog bleibt offen: die Meldung muss gelesen werden, ein neuer Versuch bleibt möglich
-      toast({ title: "Zustimmung nicht erfasst", description: err instanceof Error ? err.message : "Zustimmung konnte nicht erfasst werden.", variant: "destructive" });
+      toast({
+        title: "Zustimmung nicht erfasst",
+        description: (err instanceof Error ? err.message : "Zustimmung konnte nicht erfasst werden.")
+          + (korrigiert && neuesWirksamAb ? ` Der Wirksamkeitstag ist auf ${tagText(neuesWirksamAb)} berichtigt.` : ''),
+        variant: "destructive",
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -596,8 +656,8 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
 
   return (
     <>
-      <Dialog open={isOpen} onOpenChange={onClose}>
-        <DialogContent className="max-w-[95vw] w-[1200px] max-h-[90vh] overflow-hidden flex flex-col p-0">
+      <Dialog open={isOpen} onOpenChange={(o) => { if (!o) versucheSchliessen(); }}>
+        <DialogContent className="max-w-[95vw] w-[1200px] max-h-[90vh] overflow-hidden flex flex-col p-0" {...eingabeErfassen}>
           <DialogHeader className="px-4 sm:px-6 pt-4 sm:pt-6 pb-2">
             <DialogTitle className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -620,7 +680,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                   variant="outline"
                   size="sm"
                   onClick={handleDownload}
-                  disabled={!pdfBlob}
+                  disabled={!pdfBlob || !!zugangProblem}
                   className="gap-1.5"
                 >
                   <Download className="h-4 w-4" />
@@ -629,7 +689,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                 <Button
                   size="sm"
                   onClick={() => setShowConfirmSave(true)}
-                  disabled={!pdfBlob || isSubmitting || speichernGesperrt}
+                  disabled={!pdfBlob || isSubmitting || speichernGesperrt || !!zugangProblem}
                   className="gap-1.5"
                 >
                   {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
@@ -664,6 +724,28 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                       Hat der Mieter zugestimmt, hier erfassen — es entsteht kein neues Schreiben.
                       Ein neues Schreiben unten ersetzt dieses Verlangen; es wird dann als zurückgezogen markiert.
                     </p>
+                    <div>
+                      <Label className="text-xs" htmlFor="mh-zugang-korrektur">Tatsächlicher Zugang beim Mieter (nur bei Abweichung)</Label>
+                      <Input
+                        id="mh-zugang-korrektur"
+                        type="date"
+                        value={zugangKorrektur}
+                        min={verlangen.verlangt_am?.slice(0, 10)}
+                        max={heuteIso}
+                        onChange={(e) => setZugangKorrektur(e.target.value)}
+                        className="mt-1 h-8 text-sm"
+                        aria-invalid={!!korrekturFehler}
+                      />
+                      {korrekturFehler ? (
+                        <p className="mt-1 text-xs text-destructive" role="alert">{korrekturFehler}</p>
+                      ) : korrigiertAuf ? (
+                        <p className="mt-1 text-xs text-warning">
+                          Wirksam ab wird mit der Zustimmung von {tagText(verlangen.wirksam_ab)} auf {tagText(korrigiertAuf)} berichtigt (§ 558b Abs. 1 BGB).
+                        </p>
+                      ) : zugangKorrektur ? (
+                        <p className="mt-1 text-xs text-muted-foreground">Der Wirksamkeitstag {tagText(verlangen.wirksam_ab)} passt zu diesem Zugang.</p>
+                      ) : null}
+                    </div>
                     {mieteSeitVerlangenGeaendert(verlangen, contractData.current_kaltmiete, contractData.current_betriebskosten) && (
                       <p className="text-xs text-warning">
                         Kaltmiete oder Betriebskosten am Vertrag haben sich seit dem Verlangen geändert. Bitte prüfen, ob die Zustimmung noch passt.
@@ -674,7 +756,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                       variant="outline"
                       className="w-full"
                       onClick={() => setShowConfirmZustimmung(true)}
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || !!korrekturFehler}
                     >
                       <CheckCircle2 className="h-4 w-4 mr-1.5" />
                       Zustimmung zum Verlangen vom {verlangtAmText} erfassen
@@ -769,6 +851,33 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
 
                 <Separator />
 
+                {/* Zugang beim Mieter (Abnahmeprüfung 30.11.2026, Befund 1.6) */}
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold" htmlFor="mh-zugang">Zugang beim Mieter <span className="text-destructive">*</span></Label>
+                  <Input
+                    id="mh-zugang"
+                    type="date"
+                    value={zugangAm}
+                    min={heuteIso}
+                    max={mieterHatZugestimmt ? heuteIso : undefined}
+                    onChange={(e) => setZugangAm(e.target.value)}
+                    className="h-8 text-sm"
+                    aria-invalid={!!zugangProblem}
+                  />
+                  {zugangProblem ? (
+                    <p className="text-xs text-destructive" role="alert">{zugangProblem}</p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      {mieterHatZugestimmt
+                        ? 'Der Mieter hat schon zugestimmt: der Tag, an dem er das Schreiben erhalten hat (spätestens heute).'
+                        : 'Vorgabe: heute plus drei Tage Postlaufzeit; bei Übergabe durch Boten den Tag der Übergabe.'} Geschuldet ist die
+                      erhöhte Miete ab <strong className="text-foreground">{wirksamAbDatum.toLocaleDateString('de-DE')}</strong> (§ 558b Abs. 1 BGB).
+                    </p>
+                  )}
+                </div>
+
+                <Separator />
+
                 {/* Current rent (read-only) */}
                 <div className="space-y-2">
                   <h3 className="text-sm font-semibold">Aktuelle Miete</h3>
@@ -825,7 +934,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                     <Label className="text-xs font-semibold">
                       Begründung nach § 558a BGB <span className="text-destructive">*</span>
                     </Label>
-                    <Select value={begruendungsart} onValueChange={(v) => setBegruendungsart(v as BegruendungsArt)}>
+                    <Select value={begruendungsart} onValueChange={(v) => { markiereGeaendert(); setBegruendungsart(v as BegruendungsArt); }}>
                       <SelectTrigger className="h-8 text-sm">
                         <SelectValue />
                       </SelectTrigger>
@@ -859,7 +968,13 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                       <input
                         type="checkbox"
                         checked={mieterHatZugestimmt}
-                        onChange={(e) => setMieterHatZugestimmt(e.target.checked)}
+                        onChange={(e) => {
+                          const an = e.target.checked;
+                          setMieterHatZugestimmt(an);
+                          // Mit Zustimmung ist das Schreiben schon zugegangen: Vorgabe heute; ohne wieder die Postlaufzeit
+                          if (an && zugangAm > heuteIso) setZugangAm(heuteIso);
+                          if (!an && zugangAm === heuteIso) setZugangAm(zugangVorgabe(heuteIso));
+                        }}
                         disabled={!!verlangen || !!hakenHindernis}
                         className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
                       />
@@ -986,6 +1101,9 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
             <AlertDialogTitle>Zustimmung des Mieters erfassen?</AlertDialogTitle>
             <AlertDialogDescription>
               Das Verlangen vom {verlangtAmText} wird als zugestimmt erfasst, es entsteht kein neues Schreiben.{' '}
+              {korrigiertAuf && verlangen?.wirksam_ab && (
+                <>Vorher wird der Wirksamkeitstag nach dem tatsächlichen Zugang von {tagText(verlangen.wirksam_ab)} auf {tagText(korrigiertAuf)} berichtigt.{' '}</>
+              )}
               {verlangenMiete && (verlangenGiltSpaeter ? (
                 <>
                   Die Vertragsmiete bleibt bis zum {verlangenWirksamText} unverändert und wird dann automatisch auf{' '}
@@ -994,7 +1112,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
               ) : (
                 <>
                   Die Erhöhung gilt seit {verlangenWirksamText}: Die Vertragsmiete wird sofort auf {euro(verlangenMiete.kaltmiete)} kalt
-                  gesetzt, und bis zu {verlangen?.wirksam_ab ? nachzuberechnendeMonate(verlangen.wirksam_ab, new Date()) : 0} Monatsforderungen
+                  gesetzt, und bis zu {verlangenWirksamAb ? nachzuberechnendeMonate(verlangenWirksamAb, new Date()) : 0} Monatsforderungen
                   seit {verlangenWirksamText}, die noch die alte Miete tragen, steigen um je{' '}
                   {euro(mehrforderungProMonat(verlangenMiete, contractData.current_kaltmiete, contractData.current_betriebskosten))}.
                 </>
@@ -1083,6 +1201,8 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {rueckfrageDialog}
     </>
   );
 }

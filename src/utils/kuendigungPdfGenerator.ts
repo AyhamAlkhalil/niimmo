@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type { Unterzeichner } from './unterzeichner';
 import { beginneBrief, ladeBriefbilder, type Briefbilder } from './pdf/briefbogen';
+import type { Mietart } from './kuendigungsfristen';
 import {
   anschriftDerMietsache,
   anschriftZeile,
@@ -29,7 +30,15 @@ export interface KuendigungPdfData {
 
   // Kuendigung
   kuendigungsdatum: string;
+  /** Stichwort aus der Auswahl, z. B. „Eigenbedarf“ */
   kuendigungsgrund: string;
+  /**
+   * Die konkreten Gründe als Text. Bei Wohnraum Pflicht (§ 573 Abs. 3, § 569 Abs. 4 BGB): Bis zum 30.11.2026 stand
+   * im Schreiben nur das Stichwort, und der Vertrag wurde trotzdem gekündigt (Abnahmeprüfung 30.11.2026, Befund 1.8).
+   */
+  begruendung?: string;
+  /** Für die Fundstelle im Begründungsabsatz; ohne Angabe Wohnraum */
+  mietart?: Mietart;
   kuendigungstyp: KuendigungsTyp;
   datum: string;
 
@@ -65,6 +74,30 @@ export function kuendigungBetreff(data: Pick<KuendigungPdfData, 'kuendigungstyp'
   return betreff(art, data.immobilieAdresse);
 }
 
+/**
+ * Einleitung des Begründungsabsatzes, null ohne Grund. Bei Wohnraum mit der Vorschrift, die die Angabe der Gründe
+ * verlangt: § 573 Abs. 3 (ordentlich), § 573d Abs. 1 mit § 573 Abs. 3 (außerordentlich mit Frist), § 569 Abs. 4
+ * (fristlos). Bei Gewerbe, Garage und Stellplatz braucht die ordentliche Kündigung keinen Grund.
+ */
+export function kuendigungsgruendeEinleitung(
+  data: Pick<KuendigungPdfData, 'kuendigungsgrund' | 'begruendung' | 'kuendigungstyp' | 'mietart'>
+): string | null {
+  // „Sonstiges“ ist kein Grund, den der Brief nennen sollte — dann sprechen allein die ausgeführten Gründe
+  const stichwort = data.kuendigungsgrund?.trim() === 'Sonstiges' ? '' : data.kuendigungsgrund?.trim();
+  const text = data.begruendung?.trim();
+  if (!stichwort && !text) return null;
+  const wohnraum = (data.mietart ?? 'wohnraum') === 'wohnraum';
+  const vorschrift = !wohnraum
+    ? ''
+    : data.kuendigungstyp === 'ausserordentlich_fristlos'
+      ? ' (§ 569 Abs. 4 BGB)'
+      : data.kuendigungstyp === 'ausserordentlich_mit_frist'
+        ? ' (§ 573d Abs. 1, § 573 Abs. 3 BGB)'
+        : ' (§ 573 Abs. 3 BGB)';
+  if (!text) return `Grund der Kündigung: ${stichwort}`;
+  return `Die Kündigung stützen wir auf folgende Gründe${vorschrift}${stichwort ? ` — ${stichwort}` : ''}:`;
+}
+
 /** Layout nach der Briefvorlage des Kunden wie die Mahnung (31.10.2026); bis dahin eigener Kopf mit Kontaktkasten. */
 export async function generateKuendigungPdf(data: KuendigungPdfData): Promise<Blob> {
   return kuendigungSetzen(data, await ladeBriefbilder());
@@ -85,17 +118,27 @@ function kuendigungSetzen(data: KuendigungPdfData, bilder: Briefbilder): Blob {
 
   if (data.freitext?.trim()) {
     brief.freitext(data.freitext);
+    // Auch mit eigenem Brieftext stehen die Gründe im Schreiben (§ 573 Abs. 3 BGB) — sie kommen aus ihrem eigenen Feld
+    const einleitung = data.begruendung?.trim() ? kuendigungsgruendeEinleitung({ ...data, kuendigungstyp: typ }) : null;
+    if (einleitung) {
+      brief.absatz(einleitung);
+      brief.freitext((data.begruendung as string).trim());
+    }
   } else {
     const mietsache = anschriftDerMietsache(data.immobilieAdresse, data.einheitBezeichnung);
+    // „hilfsweise zum nächstzulässigen Termin“ (30.11.2026, Abnahmeprüfung Befund 1.8): Ist der genannte Termin doch
+    // zu früh, wirkt die Kündigung ausdrücklich zum nächsten zulässigen — ohne den Zusatz ist die Umdeutung umstritten.
     const art = typ === 'ausserordentlich_fristlos'
       ? 'außerordentlich fristlos'
       : typ === 'ausserordentlich_mit_frist'
-        ? `außerordentlich zum ${data.kuendigungsdatum}`
-        : `ordentlich zum ${data.kuendigungsdatum}`;
+        ? `außerordentlich zum ${data.kuendigungsdatum}, hilfsweise zum nächstzulässigen Termin`
+        : `ordentlich zum ${data.kuendigungsdatum}, hilfsweise zum nächstzulässigen Termin`;
     brief.absatz(`hiermit kündigen wir das bestehende Mietverhältnis über die Wohnung${mietsache ? ` ${mietsache}` : ''}, begründet durch den Mietvertrag vom ${data.vertragStart}, ${art}.`);
 
-    if (data.kuendigungsgrund) {
-      brief.absatz(`Grund der Kündigung: ${data.kuendigungsgrund}`);
+    const einleitung = kuendigungsgruendeEinleitung({ ...data, kuendigungstyp: typ });
+    if (einleitung) {
+      brief.absatz(einleitung);
+      if (data.begruendung?.trim()) brief.freitext(data.begruendung.trim());
     }
 
     if (typ === 'ausserordentlich_fristlos') {

@@ -43,6 +43,14 @@ export interface BestaetigungsDaten {
   /** Ersetzt den Standardtext vollständig; Absätze durch Leerzeilen getrennt. */
   freitext?: string;
   bemerkungen?: string;
+  /**
+   * Der Nutzer hat ausdrücklich bestätigt, dass wir mit einem Ende vor Ablauf der gesetzlichen Frist einverstanden
+   * sind (Abnahmeprüfung 30.11.2026, Befund 1.2). Dann nennt der Brief das als Einverständnis mit der vorzeitigen
+   * Beendigung statt „endet damit“; ohne diese Bestätigung sperrt der Dialog ein zu frühes Ende.
+   */
+  einvernehmlich?: boolean;
+  /** Frühestes gesetzliches Ende (kuendigungsfristen.ts), nur zusammen mit `einvernehmlich` im Brief */
+  fruehestesEnde?: string | null;
 }
 
 /** Aus `mieter.anrede` übernehmen, was eindeutig ist — alles andere wählt der Nutzer. */
@@ -160,9 +168,17 @@ export function bestaetigungsAbsaetze(d: BestaetigungsDaten): string[] {
     // niemand binnen zwei Wochen widerspricht. Die Wohnraumvorlage schließt
     // § 545 BGB nicht aus (nur Gewerbe- und Nebenverträge tun das), die
     // Altverträge ebenso wenig.
+    const vorzeitig = Boolean(d.einvernehmlich && d.fruehestesEnde && d.fruehestesEnde > d.vertragsende);
     absaetze.push(
-      `Das Mietverhältnis über ${objekt.akkusativ}${lage ? ` ${lage}` : ''}${begruendet} endet damit zum ${formatDatum(d.vertragsende)}. ` +
-      'Einer stillschweigenden Verlängerung nach § 545 BGB widersprechen wir bereits jetzt.'
+      vorzeitig
+        // Bewusst als Einverständnis formuliert: Die Bestätigung eines Endes vor Ablauf der Frist ist eine
+        // Aufhebungsvereinbarung, kein Hinweis auf eine wirksame Kündigung (Abnahmeprüfung 30.11.2026)
+        ? `Nach der gesetzlichen Kündigungsfrist endete das Mietverhältnis über ${objekt.akkusativ}${lage ? ` ${lage}` : ''}${begruendet} ` +
+          `frühestens zum ${formatDatum(d.fruehestesEnde)}. Mit der von Ihnen gewünschten vorzeitigen Beendigung zum ` +
+          `${formatDatum(d.vertragsende)} sind wir einverstanden; das Mietverhältnis endet damit im gegenseitigen Einvernehmen ` +
+          `zum ${formatDatum(d.vertragsende)}. Einer stillschweigenden Verlängerung nach § 545 BGB widersprechen wir bereits jetzt.`
+        : `Das Mietverhältnis über ${objekt.akkusativ}${lage ? ` ${lage}` : ''}${begruendet} endet damit zum ${formatDatum(d.vertragsende)}. ` +
+          'Einer stillschweigenden Verlängerung nach § 545 BGB widersprechen wir bereits jetzt.'
     );
 
     absaetze.push(

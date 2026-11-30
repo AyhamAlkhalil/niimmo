@@ -27,7 +27,12 @@ import {
   wirksamAb,
   wirksamAbTag,
   zustimmungHindernis,
+  zugangVorgabe,
+  wirksamAbAusZugang,
+  zugangFehler,
+  korrigiertesWirksamAb,
 } from './mieterhoehungRegeln';
+import { indexWirksamAb } from './indexmiete';
 
 const migration = readFileSync('supabase/migrations/20261028142000_mieterhoehung_ab_wirksamwerden.sql', 'utf-8');
 
@@ -93,6 +98,60 @@ describe('Wirksamkeit § 558b BGB', () => {
       const zugang = new Date(2026, m, 5);
       expect(wirksamAb(zugang).getTime()).toBeGreaterThan(zugang.getTime());
     }
+  });
+});
+
+// Abnahmeprüfung 30.11.2026, Befund 1.6: wirksam_ab ab Zugang beim Mieter, nicht ab dem Speichertag
+describe('Wirksamkeit ab Zugang beim Mieter', () => {
+  it('Befund: gespeichert 30.11., Zugang per Post 02.12. → 01.03.2027 statt 01.02.2027', () => {
+    expect(wirksamAbTag(new Date(2026, 10, 30))).toBe('2027-02-01'); // der frühere Fehler: Speichertag
+    expect(wirksamAbAusZugang('2026-12-02')).toBe('2027-03-01');
+  });
+
+  it('Vorgabe: Briefdatum plus drei Tage Postlaufzeit wie bei der Mahnung', () => {
+    expect(zugangVorgabe('2026-11-30')).toBe('2026-12-03');
+    expect(zugangVorgabe('2026-12-30')).toBe('2027-01-02');
+    expect(wirksamAbAusZugang(zugangVorgabe('2026-11-30'))).toBe('2027-03-01');
+    // Innerhalb des Monats bleibt es beim selben Wirksamkeitstag
+    expect(wirksamAbAusZugang(zugangVorgabe('2026-11-10'))).toBe(wirksamAbTag(new Date(2026, 10, 10)));
+  });
+
+  it('Indexanpassung: übernächster Monat (§ 557b Abs. 3 BGB) wie im Indexmiete-Rechner', () => {
+    expect(wirksamAbAusZugang('2026-12-02', 'index')).toBe('2027-02-01');
+    expect(wirksamAbAusZugang('2026-12-02', 'index')).toBe(indexWirksamAb('2026-12-02'));
+    expect(wirksamAbAusZugang('2026-12-02', 'mietspiegel')).toBe('2027-03-01');
+  });
+
+  it('prüft den Zugang gegen das Schreiben', () => {
+    expect(zugangFehler('2026-12-03', '2026-11-30')).toBeNull();
+    expect(zugangFehler('2026-11-30', '2026-11-30')).toBeNull(); // Übergabe durch Boten am selben Tag
+    expect(zugangFehler('', '2026-11-30')).toContain('Bitte angeben');
+    expect(zugangFehler('2026-11-29', '2026-11-30')).toContain('nicht vor dem Schreiben vom 30.11.2026');
+    expect(zugangFehler('2027-02-01', '2026-11-30')).toContain('mehr als 60 Tage');
+    expect(zugangFehler('2026-12-05', '2026-11-30', '2026-12-04')).toContain('Zukunft');
+    expect(zugangFehler('2026-02-30', '2026-01-30')).toContain('kein gültiges Datum');
+  });
+
+  it('korrigiert wirksam_ab eines offenen Verlangens nach dem tatsächlichen Zugang', () => {
+    const v = { verlangt_am: '2026-11-30', wirksam_ab: '2027-03-01', begruendungsart: 'mietspiegel' };
+    expect(korrigiertesWirksamAb(v, '2026-12-03', '2026-12-20')).toEqual({ wirksamAb: '2027-03-01', geaendert: false });
+    expect(korrigiertesWirksamAb(v, '2026-11-30', '2026-12-20')).toEqual({ wirksamAb: '2027-02-01', geaendert: true });
+    expect(korrigiertesWirksamAb(v, '2027-01-04', '2027-01-20')).toEqual({ wirksamAb: '2027-04-01', geaendert: true });
+    expect(korrigiertesWirksamAb(v, '2026-12-21', '2026-12-20')).toEqual({ fehler: 'Der Zugang liegt in der Zukunft.' });
+    expect(korrigiertesWirksamAb({ ...v, verlangt_am: null }, '2026-12-03', '2026-12-20')).toHaveProperty('fehler');
+  });
+
+  it('der Dialog rechnet mit dem Zugang statt mit dem Speichertag', () => {
+    const quelle = readFileSync('src/components/dashboard/rent-increase/RentIncreaseModal.tsx', 'utf-8');
+    expect(quelle).not.toContain('wirksamAb(new Date())');
+    expect(quelle).not.toContain('wirksamAbTag(new Date())');
+    expect(quelle).not.toContain('wirksamAb(jetzt)');
+    expect(quelle).toContain('wirksamAbAusZugang(');
+    // Review 30.11.2026: Mit Haken „zugestimmt“ ist das Schreiben schon zugegangen — Zugang spätestens heute
+    expect(quelle).toContain('zugangFehler(zugangAm, heuteIso, mieterHatZugestimmt ? heuteIso : undefined)');
+    expect(quelle).toContain('if (an && zugangAm > heuteIso) setZugangAm(heuteIso);');
+    // Korrektur nur, solange der Vorgang offen ist
+    expect(quelle).toMatch(/update\(\{ wirksam_ab: [^}]+\}\)\s*\.eq\('id', vorgang\.id\)\s*\.eq\('status', 'verlangt'\)/);
   });
 });
 
@@ -185,7 +244,10 @@ describe('Zustimmung zu einem offenen Verlangen', () => {
     // Seit 28.10.2026 ein Aufruf: die Datenbank sperrt, prüft 'verlangt' und übernimmt bei Bedarf sofort
     expect(zweig).toContain("erhoehungsRpc('mieterhoehung_zustimmen', {");
     expect(zweig).toContain('p_mieterhoehung_id: vorgang.id,');
-    expect(zweig).not.toMatch(/\.insert\(|\.upload\(|generateMieterhoehungPdf|\.update\(/);
+    expect(zweig).not.toMatch(/\.insert\(|\.upload\(|generateMieterhoehungPdf/);
+    // Seit 30.11.2026 genau ein Update: wirksam_ab nach dem tatsächlichen Zugang, nie der Status (Befund 1.6)
+    expect(zweig.match(/\.update\(/g)).toHaveLength(1);
+    expect(zweig).toContain('.update({ wirksam_ab: neuesWirksamAb })');
   });
 
   it('die Datenbank übernimmt die Miete an genau einer Stelle, nur zugestimmt und nur ab wirksam_ab', () => {
@@ -304,7 +366,7 @@ describe('Zustimmung: Rückbau, Betriebskosten, Haken und Rückzug', () => {
 
   it('sperrt ein neues Schreiben, solange eine Erhöhung vereinbart ist oder die Vorgänge fehlen', () => {
     expect(modal).toContain("const speichernGesperrt = !!vereinbart || erhoehungenGeladen !== 'ok';");
-    expect(modal).toContain('disabled={!pdfBlob || isSubmitting || speichernGesperrt}');
+    expect(modal).toContain('disabled={!pdfBlob || isSubmitting || speichernGesperrt || !!zugangProblem}');
     expect(modal).toMatch(/if \(speichernGesperrt\) \{/);
   });
 
@@ -318,7 +380,8 @@ describe('Zustimmung: Rückbau, Betriebskosten, Haken und Rückzug', () => {
   it('sagt vor der Zustimmung, ab wann die Miete gilt, und bei später Zustimmung die Nachforderung', () => {
     expect(modal).toContain('Die Vertragsmiete bleibt bis zum {verlangenWirksamText} unverändert und wird dann automatisch auf');
     expect(modal).toContain('mehrforderungProMonat(verlangenMiete, contractData.current_kaltmiete, contractData.current_betriebskosten)');
-    expect(modal).toContain('nachzuberechnendeMonate(verlangen.wirksam_ab, new Date())');
+    // Mit dem nach dem tatsächlichen Zugang berichtigten Wirksamkeitstag (30.11.2026)
+    expect(modal).toContain('nachzuberechnendeMonate(verlangenWirksamAb, new Date())');
   });
 });
 
@@ -434,7 +497,8 @@ describe('Zustimmung: Zurücknehmen und Prüfung beim Zustimmen', () => {
   });
 
   it('prüft auch der Dialog beim Haken, mit denselben Hinweisen', () => {
-    expect(modal).toContain('zustimmungHindernis({ mietanpassungArt: contractData.mietanpassung_art, vertragsende: contractData.vertragsende, wirksamAbIso: wirksamAbTag(new Date()) })');
+    // wirksamAbIso aus dem Zugang beim Mieter (30.11.2026)
+    expect(modal).toContain('zustimmungHindernis({ mietanpassungArt: contractData.mietanpassung_art, vertragsende: contractData.vertragsende, wirksamAbIso })');
     expect(modal).toMatch(/if \(mieterHatZugestimmt && hakenHindernis\) \{\s*toast\(\{ title: "Zustimmung nicht möglich", description: uebernahmeMeldung\(hakenHindernis\)/);
   });
 

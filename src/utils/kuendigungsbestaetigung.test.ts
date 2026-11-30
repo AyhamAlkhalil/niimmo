@@ -15,7 +15,7 @@ import {
   vorausgewaehlteEmpfaenger,
   type BestaetigungsDaten,
 } from './kuendigungsbestaetigung';
-import { generateKuendigungPdf, generateKuendigungsbestaetigungPdf, kuendigungBetreff } from './kuendigungPdfGenerator';
+import { generateKuendigungPdf, generateKuendigungsbestaetigungPdf, kuendigungBetreff, kuendigungsgruendeEinleitung } from './kuendigungPdfGenerator';
 import type { Unterzeichner } from './unterzeichner';
 
 // Erfundene Unterzeichner; die echten stehen seit 02.11.2026 in der Tabelle briefunterzeichner
@@ -91,6 +91,24 @@ describe('Brieftext', () => {
 
   it('widerspricht der stillschweigenden Verlängerung', () => {
     expect(bestaetigungsAbsaetze(BASIS).join(' ')).toContain('§ 545 BGB');
+  });
+
+  // Abnahmeprüfung 30.11.2026, Befund 1.2: ein Ende vor Ablauf der Frist nur ausdrücklich als Einverständnis
+  it('formuliert ein bestätigtes vorzeitiges Ende als Einverständnis statt „endet damit“', () => {
+    const text = bestaetigungsAbsaetze({ ...BASIS, einvernehmlich: true, fruehestesEnde: '2027-02-28' }).join(' ');
+    expect(text).toContain('frühestens zum 28.02.2027');
+    expect(text).toContain('Mit der von Ihnen gewünschten vorzeitigen Beendigung zum 31.12.2026 sind wir einverstanden');
+    expect(text).toContain('im gegenseitigen Einvernehmen zum 31.12.2026');
+    expect(text).not.toContain('endet damit zum');
+    expect(text).toContain('§ 545 BGB');
+  });
+
+  it('bleibt bei „endet damit“, wenn das Ende die Frist einhält', () => {
+    // einvernehmlich ohne früheres gesetzliches Ende ändert nichts
+    expect(bestaetigungsAbsaetze({ ...BASIS, einvernehmlich: true, fruehestesEnde: '2026-12-31' }).join(' '))
+      .toContain('endet damit zum 31.12.2026.');
+    expect(bestaetigungsAbsaetze({ ...BASIS, einvernehmlich: false, fruehestesEnde: '2027-02-28' }).join(' '))
+      .toContain('endet damit zum 31.12.2026.');
   });
 
   it('richtet sich nach dem Einheitentyp statt immer „Wohnung" zu schreiben', () => {
@@ -232,7 +250,8 @@ describe('Kündigungsbestätigung als PDF', () => {
     // Seit 27.10.2026 gebeugt statt „Sehr geehrte/r Herr Probe,“, Anschrift „Herrn“ (anredeFuerSchreiben)
     expect(text).toContain('Herrn Max Probe');
     expect(text).toContain('Sehr geehrter Herr Probe,');
-    expect(text).toContain('ordentlich zum 31.12.2026.');
+    // Seit 30.11.2026 mit „hilfsweise zum nächstzulässigen Termin“
+    expect(text).toContain('ordentlich zum 31.12.2026, hilfsweise zum nächstzulässigen Termin.');
     expect(text).toContain('Grund der Kündigung: Eigenbedarf');
     expect(text).toContain('Mit freundlichem Gruß');
     // Seit 31.10.2026 ohne „in der“, das nur zu einer Straße passte
@@ -241,6 +260,34 @@ describe('Kündigungsbestätigung als PDF', () => {
     expect(text).toContain(UNTERZEICHNER_A.unterschrift);
     expect(text).not.toContain(UNTERZEICHNER_B.kontaktname);
     expect(text).not.toContain(UNTERZEICHNER_B.telefon);
+  });
+
+  // Abnahmeprüfung 30.11.2026, Befund 1.8: § 573 Abs. 3 BGB verlangt die Gründe im Schreiben
+  it('druckt die ausgeführten Gründe mit der Vorschrift, auch neben eigenem Brieftext', async () => {
+    const basis = {
+      anrede: '', mieterName: 'Max Probe', mieterNachname: 'Probe', mieterAdresse: 'Musterstraße 1', mieterPlzOrt: '31319 Sehnde',
+      einheitBezeichnung: 'WE 03', immobilieAdresse: 'Musterstraße 1, 31319 Sehnde', vertragStart: '01.02.2020',
+      kuendigungsdatum: '31.05.2027', kuendigungsgrund: 'Eigenbedarf', kuendigungstyp: 'ordentlich' as const, datum: '16.11.2026',
+      auszugsdatum: '31.05.2027', unterzeichner: UNTERZEICHNER_A,
+      begruendung: 'Unsere Tochter Erika Muster zieht mit ihrer Familie nach Sehnde und benötigt die Wohnung.',
+    };
+    const text = textAusPdf(await bytesVon(await generateKuendigungPdf(basis)));
+    expect(text).toContain('Die Kündigung stützen wir auf folgende Gründe (§ 573 Abs. 3 BGB) — Eigenbedarf:');
+    expect(text).toContain('Unsere Tochter Erika Muster zieht');
+    const frei = textAusPdf(await bytesVon(await generateKuendigungPdf({ ...basis, freitext: 'Eigener Text zur Kündigung.' })));
+    expect(frei).toContain('Eigener Text zur Kündigung.');
+    expect(frei).toContain('Unsere Tochter Erika Muster zieht');
+  });
+
+  it('nennt die Vorschrift nach Kündigungsart und nur bei Wohnraum', () => {
+    const g = { kuendigungsgrund: 'Vertragsverletzung', begruendung: 'Wiederholte Ruhestörung.' };
+    expect(kuendigungsgruendeEinleitung({ ...g, kuendigungstyp: 'ausserordentlich_fristlos' })).toContain('(§ 569 Abs. 4 BGB)');
+    expect(kuendigungsgruendeEinleitung({ ...g, kuendigungstyp: 'ausserordentlich_mit_frist' })).toContain('(§ 573d Abs. 1, § 573 Abs. 3 BGB)');
+    expect(kuendigungsgruendeEinleitung({ ...g, kuendigungstyp: 'ordentlich', mietart: 'garage_stellplatz' }))
+      .toBe('Die Kündigung stützen wir auf folgende Gründe — Vertragsverletzung:');
+    expect(kuendigungsgruendeEinleitung({ kuendigungsgrund: '', begruendung: ' ', kuendigungstyp: 'ordentlich' })).toBeNull();
+    expect(kuendigungsgruendeEinleitung({ kuendigungsgrund: 'Sonstiges', begruendung: 'Abriss des Gebäudes.', kuendigungstyp: 'ordentlich' }))
+      .toBe('Die Kündigung stützen wir auf folgende Gründe (§ 573 Abs. 3 BGB):');
   });
 
   it('Betreff wie in der Vorlage: Art der Kündigung – Anschrift', () => {
@@ -289,6 +336,15 @@ describe('send-kuendigungsbestaetigung hält die Versandregeln ein', () => {
     expect(quelle.match(/erlaubt\.add\(/g)).toHaveLength(1);
   });
 
+  // Abnahmeprüfung 30.11.2026, Befund 1.9: Pflichtangaben nach § 35a GmbHG aus _shared/firma.ts statt eigener Kopie
+  it('trägt die Pflichtangaben im HTML- und im Textteil', () => {
+    expect(quelle).toContain('from "../_shared/firma.ts"');
+    expect(quelle).toContain('${pflichtangabenHtml()}');
+    expect(quelle).toContain('${pflichtangabenText()}');
+    expect(quelle).not.toContain('Egestorffstraße 11');
+    expect(quelle).not.toContain('NilImmo');
+  });
+
   it('liest das Vertragsende aus der Datenbank und pinnt supabase-js', () => {
     expect(quelle).toMatch(/ende_datum \|\| .*kuendigungsdatum/);
     expect(quelle).toContain('supabase-js@2.49.1');
@@ -330,8 +386,36 @@ describe('Kündigungsdialog führt mit der Mieterkündigung zur Bestätigung', (
   });
 
   it('verlangt kein hochgeladenes Schreiben und gibt die Eingangsdaten weiter', () => {
-    expect(dialog).toContain('disabled={isUploading || !uploadKuendigungsdatum}');
-    expect(dialog).toContain('onUploadErfolg?.({ schreibenVom: schreibenVom || null, eingangAm: eingangAm || null })');
+    // Seit 30.11.2026 sperrt zusätzlich die Kündigungsfrist (uploadSperre), nicht das fehlende Schreiben
+    expect(dialog).toContain('disabled={isUploading || !uploadKuendigungsdatum || !!uploadSperre}');
+    expect(dialog).not.toMatch(/uploadSperre[^\n]*selectedFile/);
+    expect(dialog).toContain('onUploadErfolg?.({ schreibenVom: schreibenVom || null, eingangAm: eingangAm || null, kuendigungsart: mieterArt, abweichung: bestaetigteAbweichung })');
+  });
+
+  // Review 30.11.2026: Eingang nicht still mit heute vorbelegen, Mietende nicht automatisch auf das früheste setzen
+  it('belegt Eingang und Mietende der Mieterkündigung nicht still vor', () => {
+    expect(dialog).toContain('setEingangAm("");');
+    expect(dialog).not.toMatch(/setUploadKuendigungsdatum\(alt => folgtVorgabe/);
+    expect(dialog).toContain('Frühestes Ende übernehmen ({datumText(mieterFrist.fruehestesEnde)})');
+    const bestaetigung = readFileSync('src/components/dashboard/termination/KuendigungsbestaetigungDialog.tsx', 'utf-8');
+    expect(bestaetigung).toContain('setEingangAm(vorbelegung?.eingangAm ?? "");');
+    expect(bestaetigung).not.toContain(': heuteIso());');
+  });
+
+  // Review 30.11.2026 (Folge von Befund 1.5): fristlos nur Status und Räumungsfrist, Vertragsende erst mit der Rückgabe
+  it('setzt bei fristloser Kündigung raeumungsfrist_bis statt ende_datum', () => {
+    expect(dialog).toContain("{ status: 'gekuendigt' as const, raeumungsfrist_bis: vertragsende, aktualisiert_am: new Date().toISOString() }");
+    expect(dialog).toMatch(/const vertragsfelder = fristlos\s*\?/);
+    expect(dialog).toMatch(/\.update\(vertragsfelder\)\s*\.eq\('id', vertragId\)\s*\.select\('id'\)/);
+  });
+
+  // Abnahmeprüfung 30.11.2026, Befunde 1.2 und 1.8
+  it('prüft die Kündigungsfrist in beiden Reitern und verlangt bei Wohnraum ausgeführte Gründe', () => {
+    expect(dialog).toContain("kuendigender: 'mieter', zugang: eingangAm");
+    expect(dialog).toContain("kuendigender: 'vermieter', zugang: zugangMieter");
+    expect(dialog).toContain('|| zahlungsverzugFristlos || !!manuellSperre}');
+    expect(dialog).toContain('begruendung.trim().length < MIN_BEGRUENDUNG');
+    expect(dialog).not.toContain('value="Modernisierung"');
   });
 });
 
@@ -389,7 +473,8 @@ describe('Kündigungsbestätigung: Empfänger aus der sichtbaren Liste', () => {
     const dialog = readFileSync('src/components/dashboard/termination/KuendigungsbestaetigungDialog.tsx', 'utf-8');
     expect(dialog).toContain('setAusgewaehlt(vorausgewaehlteEmpfaenger(vertrag.mieter));');
     expect(dialog).toContain('const empfaenger = [...versandEmpfaenger];');
-    expect(dialog).toMatch(/disabled=\{!vorschauAktuell \|\| beschaeftigt \|\| versandEmpfaenger\.length === 0 \|\| versendetAn !== null\}/);
+    // Seit 30.11.2026 zusätzlich gesperrt, solange die Kündigungsfrist nicht passt (fristSperre)
+    expect(dialog).toMatch(/disabled=\{!vorschauAktuell \|\| beschaeftigt \|\| versandEmpfaenger\.length === 0 \|\| versendetAn !== null \|\| !!fristSperre\}/);
   });
 });
 
@@ -426,7 +511,7 @@ describe('Wir kündigen: Auszugs- und Räumungsdatum', () => {
     expect(dialog).not.toContain('if (!auszugsdatum) setAuszugsdatum(e.target.value);');
     expect(dialog).toContain('setAuszugsdatum(auszugNachKuendigungsdatum(auszugsdatum, kuendigungsdatum, e.target.value));');
     // Seit 31.10.2026 nur mit einer Vorschau zu den jetzigen Eingaben (Unterzeichner eingeschlossen)
-    expect(dialog).toContain('disabled={isSubmitting || !kuendigungsdatum || !vorschauAktuell || !!raeumungsFehler || zahlungsverzugFristlos}');
+    expect(dialog).toContain('disabled={isSubmitting || !kuendigungsdatum || !vorschauAktuell || !!raeumungsFehler || zahlungsverzugFristlos || !!manuellSperre}');
     // Fristlos wegen Zahlungsverzug nur über die Mahnung Stufe 3 (Prüfung 29.10.2026)
     expect(dialog).toContain("kuendigungstyp === 'ausserordentlich_fristlos' && kuendigungsgrund === 'Zahlungsverzug'");
     expect(dialog).toMatch(/if \(raeumungsFehler\) \{\s*toast\(/);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -11,14 +11,22 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent } from "@/components/ui/card";
-import { Loader2, AlertTriangle, Download, FileText, Eye, RefreshCw, Upload, X, Calendar, Check, FileCheck, Info } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Loader2, AlertTriangle, Download, FileText, Eye, RefreshCw, Upload, X, Calendar, CalendarCheck, Check, FileCheck, Info } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { supabase } from "@/integrations/supabase/client";
 import { generateKuendigungPdf, type KuendigungPdfData, type KuendigungsTyp } from "@/utils/kuendigungPdfGenerator";
 import { terminationWebhookService } from "@/services/terminationWebhookService";
 import { schriftstueckPfad, dateiendung } from "@/utils/storagePfad";
 import { vertragsendeDerKuendigung } from "@/utils/contractUtils";
 import { auszugNachKuendigungsdatum, raeumungVorKuendigung } from "@/utils/kuendigungsbestaetigung";
+import {
+  abweichendeFristText, abweichungTraegt, abweichendeFristMoeglich, datumText, folgtVorgabe, fristArtDerMieterkuendigung,
+  fruehestesVertragsende, istIsoTag, mietartFuerFrist, MIETART_TEXT, pruefeVertragsende, ueberlassungsbeginn,
+  type FristAbweichung, type FristKuendigungsart, type Mietart, type MieterKuendigungsart,
+} from "@/utils/kuendigungsfristen";
+import { zugangBeiPost } from "@/utils/mahnungVersand";
 import { DocumentDragDropZone } from "../DocumentDragDropZone";
 import { UnterzeichnerAuswahl } from "../UnterzeichnerAuswahl";
 import { useUnterzeichnerWahl } from "@/hooks/useUnterzeichnerWahl";
@@ -39,8 +47,31 @@ interface TerminationDialogProps {
   };
   onTerminationSuccess?: () => void;
   /** Nach Erfassen einer Mieterkündigung — öffnet die Kündigungsbestätigung mit diesen Angaben. */
-  onUploadErfolg?: (angaben: { schreibenVom: string | null; eingangAm: string | null }) => void;
+  onUploadErfolg?: (angaben: {
+    schreibenVom: string | null;
+    eingangAm: string | null;
+    /** Ordentlich oder Sonderkündigung mit gesetzlicher Frist (seit 30.11.2026) */
+    kuendigungsart?: MieterKuendigungsart;
+    /** Wie ein Ende vor dem errechneten bestätigt wurde, sonst null */
+    abweichung?: FristAbweichung | null;
+  }) => void;
 }
+
+/** Was die Kündigungsfrist vom Vertrag braucht (kuendigungsfristen.ts) */
+interface FristVertrag {
+  mietart: Mietart;
+  ueberlassenAm: string | null;
+  verzichtBis: string | null;
+}
+
+/** Kalendertag JJJJ-MM-TT in Ortszeit — toISOString() läge kurz nach Mitternacht noch auf dem Vortag */
+function heuteIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Mindestlänge der ausgeführten Gründe: ein Satz, nicht nur ein Stichwort (§ 573 Abs. 3 BGB) */
+const MIN_BEGRUENDUNG = 30;
 
 interface MieterInfo {
   vorname: string;
@@ -68,12 +99,19 @@ export const TerminationDialog = ({
   // Fetched contract data
   const [mieterList, setMieterList] = useState<MieterInfo[]>([]);
   const [startDatum, setStartDatum] = useState<string | null>(null);
+  // Mietart, Überlassung und Kündigungsverzicht für die Fristprüfung (Abnahmeprüfung 30.11.2026, Befunde 1.2 und 1.8).
+  // null = nicht geladen: Dann wird nichts gekündigt, weil die Frist nicht prüfbar ist.
+  const [fristVertrag, setFristVertrag] = useState<FristVertrag | null>(null);
 
   // ====== Manual Tab State ======
   const [kuendigungstyp, setKuendigungstyp] = useState<KuendigungsTyp>("ordentlich");
   const [kuendigungsdatum, setKuendigungsdatum] = useState("");
   const [auszugsdatum, setAuszugsdatum] = useState("");
   const [kuendigungsgrund, setKuendigungsgrund] = useState("");
+  // Die konkreten Gründe als Text — bei Wohnraum Pflicht (§ 573 Abs. 3, § 569 Abs. 4 BGB)
+  const [begruendung, setBegruendung] = useState("");
+  // Voraussichtlicher Zugang unseres Schreibens beim Mieter; ab ihm läuft die Frist
+  const [zugangMieter, setZugangMieter] = useState("");
   const [bemerkungen, setBemerkungen] = useState("");
   const [anrede, setAnrede] = useState("Herr");
   const [mieterAdresse, setMieterAdresse] = useState("");
@@ -104,7 +142,19 @@ export const TerminationDialog = ({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
   const [showUploadConfirm, setShowUploadConfirm] = useState(false);
+  // Mieter hat gekündigt: ordentlich oder Sonderkündigung mit gesetzlicher Frist (§ 561, § 540 Abs. 1 S. 2 BGB)
+  const [mieterArt, setMieterArt] = useState<MieterKuendigungsart>("ordentlich");
+  // Ausdrücklich bestätigt: Ende vor dem errechneten — im Einvernehmen oder nach abweichender Frist (Review 30.11.2026)
+  const [abweichung, setAbweichung] = useState<FristAbweichung | null>(null);
+  // Wir kündigen Nicht-Wohnraum: Der Vertrag sieht eine andere Frist vor (§ 580a BGB ist abdingbar)
+  const [vermieterAbweichendeFrist, setVermieterAbweichendeFrist] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // Zuletzt vorgeschlagenes frühestes Ende (Kündigung durch uns) — das Datum folgt ihm, bis es von Hand geändert wird
+  const vermieterVorgabe = useRef<string | null>(null);
+
+  // Rückfrage vor dem Schließen, wenn etwas eingegeben wurde (Abnahmeprüfung 30.11.2026)
+  const { versucheSchliessen, eingabeErfassen, markiereGeaendert, rueckfrageDialog } =
+    useSchliessenMitRueckfrage({ offen: isOpen, onClose, sperre: isSubmitting || isUploading });
 
   // Fetch contract + mieter data on open
   useEffect(() => {
@@ -115,15 +165,22 @@ export const TerminationDialog = ({
         // Fetch contract
         // Fehler werden ausgewertet: bis zum 27.10.2026 entstand sonst still ein Schreiben mit
         // „Mietvertrag vom N/A“ und Platzhalter-Mieter
+        setFristVertrag(null);
         const { data: vertrag, error: vertragFehler } = await supabase
           .from('mietvertrag')
-          .select('start_datum, vertrag_datum')
+          .select('start_datum, vertrag_datum, uebergabe_datum, vertragsart, kuendigungsverzicht_bis, einheiten ( einheitentyp )')
           .eq('id', vertragId)
           .single();
         if (vertragFehler) throw vertragFehler;
 
         // „begründet durch den Mietvertrag vom …“ meint den Abschluss, nicht den Mietbeginn
         setStartDatum(vertrag?.vertrag_datum || vertrag?.start_datum || null);
+        const einheitentyp = (vertrag?.einheiten as { einheitentyp?: string | null } | null)?.einheitentyp ?? null;
+        setFristVertrag({
+          mietart: mietartFuerFrist(vertrag?.vertragsart, einheitentyp),
+          ueberlassenAm: ueberlassungsbeginn(vertrag ?? {}),
+          verzichtBis: vertrag?.kuendigungsverzicht_bis ?? null,
+        });
 
         // Fetch mieter
         const { data: mieterLinks, error: mieterFehler } = await supabase
@@ -167,15 +224,22 @@ export const TerminationDialog = ({
       setKuendigungsdatum("");
       setAuszugsdatum("");
       setKuendigungsgrund("");
+      setBegruendung("");
+      // Vorgabe wie bei der Mahnung per Post: Briefdatum + 3 Tage (mahnungVersand.ts, POST_ZUGANG_TAGE)
+      setZugangMieter(zugangBeiPost(heuteIso()));
+      setMieterArt("ordentlich");
+      setAbweichung(null);
+      setVermieterAbweichendeFrist(false);
+      vermieterVorgabe.current = null;
       setBemerkungen("");
       setUseFreitext(false);
       setFreitext("");
       setSelectedFile(null);
       setUploadKuendigungsdatum("");
       setSchreibenVom("");
-      // Lokales Datum — toISOString() läge kurz nach Mitternacht noch auf dem Vortag.
-      const heute = new Date();
-      setEingangAm(`${heute.getFullYear()}-${String(heute.getMonth() + 1).padStart(2, '0')}-${String(heute.getDate()).padStart(2, '0')}`);
+      // Der Eingang bleibt leer und ist Pflicht (Review 30.11.2026): Still mit heute vorbelegt, rechnete die Frist mit
+      // einem falschen Zugang, wenn die Kündigung schon Tage vorher eingegangen war.
+      setEingangAm("");
       setUploadProgress(0);
 
       setAnrede("Herr");
@@ -218,6 +282,8 @@ export const TerminationDialog = ({
       vertragStart,
       kuendigungsdatum: kuendigungFormatted,
       kuendigungsgrund,
+      begruendung: begruendung.trim() || undefined,
+      mietart: fristVertrag?.mietart,
       kuendigungstyp,
       datum: datumStr,
       auszugsdatum: auszugFormatted,
@@ -226,7 +292,7 @@ export const TerminationDialog = ({
       unterzeichner,
     };
   }, [unterzeichner, mieterList, startDatum, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung,
-    immobilie, kuendigungsdatum, auszugsdatum, kuendigungsgrund, kuendigungstyp, bemerkungen,
+    immobilie, kuendigungsdatum, auszugsdatum, kuendigungsgrund, begruendung, fristVertrag, kuendigungstyp, bemerkungen,
     useFreitext, freitext]);
 
   // Generate PDF preview
@@ -268,7 +334,8 @@ export const TerminationDialog = ({
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
     };
   }, [isOpen, activeTab, unterzeichner, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung,
-    kuendigungsdatum, auszugsdatum, kuendigungsgrund, kuendigungstyp, bemerkungen, useFreitext, freitext, mieterList, startDatum]);
+    kuendigungsdatum, auszugsdatum, kuendigungsgrund, begruendung, fristVertrag, kuendigungstyp, bemerkungen, useFreitext, freitext,
+    mieterList, startDatum]);
 
   const vorschauAktuell = pdfBlob !== null && pdfStand === JSON.stringify(buildPdfData());
 
@@ -295,6 +362,93 @@ export const TerminationDialog = ({
   // sich hier ein Schreiben ohne Betrag und ohne Prüfung erzeugen, und der Vertrag wurde gekündigt (Prüfung 29.10.2026).
   const zahlungsverzugFristlos = kuendigungstyp === 'ausserordentlich_fristlos' && kuendigungsgrund === 'Zahlungsverzug';
 
+  // ====== Kündigungsfrist (Abnahmeprüfung 30.11.2026, Befunde 1.2 und 1.8) ======
+  const heute = heuteIso();
+  const mitFrist = kuendigungstyp !== 'ausserordentlich_fristlos';
+  const fristArt: FristKuendigungsart = kuendigungstyp === 'ausserordentlich_mit_frist' ? 'ausserordentlich_mit_frist' : 'ordentlich';
+
+  // Kündigung durch uns: frühestes Ende ab dem voraussichtlichen Zugang, beim Wohnraum verlängert nach Überlassungsdauer
+  const vermieterFrist = useMemo(() => {
+    if (!fristVertrag || !mitFrist || !istIsoTag(zugangMieter) || zugangMieter < heute) return null;
+    return fruehestesVertragsende({
+      mietart: fristVertrag.mietart, kuendigender: 'vermieter', zugang: zugangMieter, art: fristArt,
+      ueberlassenAm: fristVertrag.ueberlassenAm, verzichtBis: fristVertrag.verzichtBis,
+    });
+  }, [fristVertrag, mitFrist, zugangMieter, heute, fristArt]);
+  const vermieterPruefung = vermieterFrist && istIsoTag(kuendigungsdatum) && fristVertrag
+    ? pruefeVertragsende(kuendigungsdatum, {
+      mietart: fristVertrag.mietart, kuendigender: 'vermieter', zugang: zugangMieter, art: fristArt,
+      ueberlassenAm: fristVertrag.ueberlassenAm, verzichtBis: fristVertrag.verzichtBis,
+    })
+    : null;
+  // Bei Gewerbe, Garage, Stellplatz ist § 580a BGB abdingbar: keine harte Sperre, sondern ausdrücklich bestätigte
+  // abweichende Frist (Review 30.11.2026). Beim Wohnraum gilt § 573c zwingend zugunsten des Mieters.
+  const vermieterFristAbweichbar = !!fristVertrag && fristVertrag.mietart !== 'wohnraum';
+  // Bei Wohnraum müssen die Gründe im Schreiben stehen (§ 573 Abs. 3 BGB; fristlos § 569 Abs. 4 BGB), sonst ist die
+  // Kündigung unwirksam. Bis zum 30.11.2026 genügte ein Stichwort oder gar nichts, und der Vertrag wurde gekündigt.
+  const begruendungPflicht = (fristVertrag?.mietart ?? 'wohnraum') === 'wohnraum';
+  const manuellSperre: string | null = !fristVertrag
+    ? 'Die Vertragsdaten sind nicht geladen — Kündigungsfrist und Mietart lassen sich nicht prüfen. Bitte den Dialog neu öffnen.'
+    : begruendungPflicht && (!kuendigungsgrund || begruendung.trim().length < MIN_BEGRUENDUNG)
+      ? 'Bei Wohnraum müssen die Gründe im Schreiben stehen (§ 573 Abs. 3 BGB, fristlos § 569 Abs. 4 BGB). Bitte den Grund ' +
+        'wählen und konkret ausführen — welche Tatsachen, wer, seit wann. Ohne ausgeführte Gründe ist die Kündigung unwirksam.'
+      : mitFrist && !istIsoTag(zugangMieter)
+        ? 'Bitte angeben, wann das Schreiben dem Mieter voraussichtlich zugeht — davon hängt die Kündigungsfrist ab.'
+        : mitFrist && zugangMieter < heute
+          ? 'Der Zugang beim Mieter liegt vor dem heutigen Tag — das Schreiben entsteht erst jetzt.'
+          : (vermieterPruefung?.gesperrt || vermieterPruefung?.vorzeitig) && vermieterFristAbweichbar && vermieterAbweichendeFrist
+            ? null
+            : vermieterPruefung?.gesperrt
+              ? vermieterPruefung.meldung
+              : vermieterPruefung?.vorzeitig
+                ? `${vermieterPruefung.meldung} Bitte als Kündigungsdatum frühestens den ${datumText(vermieterPruefung.wirksamesEnde)} wählen.`
+                : null;
+
+  // Mieter hat gekündigt: frühestes Ende ab dem Eingang bei uns; die Sonderkündigung mit der Grundfrist, ohne Verzicht
+  const mieterFristArt = fristArtDerMieterkuendigung(mieterArt);
+  const mieterFrist = useMemo(() => {
+    if (!fristVertrag || !istIsoTag(eingangAm) || eingangAm > heute) return null;
+    return fruehestesVertragsende({
+      mietart: fristVertrag.mietart, kuendigender: 'mieter', zugang: eingangAm, art: mieterFristArt, verzichtBis: fristVertrag.verzichtBis,
+    });
+  }, [fristVertrag, eingangAm, heute, mieterFristArt]);
+  const mieterPruefung = mieterFrist && istIsoTag(uploadKuendigungsdatum) && fristVertrag && uploadKuendigungsdatum >= eingangAm
+    ? pruefeVertragsende(uploadKuendigungsdatum, {
+      mietart: fristVertrag.mietart, kuendigender: 'mieter', zugang: eingangAm, art: mieterFristArt, verzichtBis: fristVertrag.verzichtBis,
+    })
+    : null;
+  const mieterVorzeitig = mieterPruefung?.vorzeitig ?? false;
+  const mieterFristAbweichbar = !!fristVertrag && abweichendeFristMoeglich(fristVertrag.mietart, mieterFristArt);
+  const mieterAbweichungTraegt = !!fristVertrag && abweichungTraegt(abweichung, fristVertrag.mietart, mieterFristArt);
+  const uploadSperre: string | null = !fristVertrag
+    ? 'Die Vertragsdaten sind nicht geladen — die Kündigungsfrist lässt sich nicht prüfen. Bitte den Dialog neu öffnen.'
+    : !eingangAm
+      ? 'Bitte angeben, wann die Kündigung bei uns eingegangen ist — davon hängt die Kündigungsfrist ab.'
+      : !istIsoTag(eingangAm)
+        ? 'Das Eingangsdatum ist kein gültiges Datum.'
+        : eingangAm > heute
+          ? 'Das Eingangsdatum liegt in der Zukunft.'
+          : istIsoTag(uploadKuendigungsdatum) && uploadKuendigungsdatum < eingangAm
+            ? 'Das Mietende liegt vor dem Eingang der Kündigung.'
+            : mieterVorzeitig && !mieterAbweichungTraegt
+              ? 'Das Mietende liegt vor Ablauf der Kündigungsfrist. Bitte das frühestmögliche Ende eintragen oder die Abweichung ausdrücklich bestätigen.'
+              : null;
+
+  // Kündigung durch uns: Das Datum folgt dem frühesten zulässigen, bis es von Hand geändert wird. Beim Mieter wird
+  // nicht vorbelegt (Review 30.11.2026) — dort gilt, was der Mieter erklärt hat; „frühestes Ende übernehmen“ hilft.
+  useEffect(() => {
+    const neu = vermieterFrist?.fruehestesEnde ?? null;
+    const vorher = vermieterVorgabe.current;
+    vermieterVorgabe.current = neu;
+    const naechstes = folgtVorgabe(kuendigungsdatum, vorher, neu);
+    if (naechstes !== kuendigungsdatum) {
+      setAuszugsdatum(auszugNachKuendigungsdatum(auszugsdatum, kuendigungsdatum, naechstes));
+      setKuendigungsdatum(naechstes);
+    }
+    // Nur auf eine neue Vorgabe reagieren; Eingaben des Nutzers bleiben
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vermieterFrist?.fruehestesEnde]);
+
   // ====== MANUAL: Save PDF + terminate ======
   const handleManualTermination = async () => {
     if (!kuendigungsdatum) {
@@ -303,6 +457,10 @@ export const TerminationDialog = ({
     }
     if (raeumungsFehler) {
       toast({ title: "Räumungsfrist prüfen", description: raeumungsFehler, variant: "destructive" });
+      return;
+    }
+    if (manuellSperre) {
+      toast({ title: "Kündigung nicht möglich", description: manuellSperre, variant: "destructive" });
       return;
     }
     if (!unterzeichner) {
@@ -331,10 +489,16 @@ export const TerminationDialog = ({
       if (uploadError) throw new Error('Upload fehlgeschlagen: ' + uploadError.message);
 
       const vertragsende = vertragsendeDerKuendigung(kuendigungstyp, kuendigungsdatum, auszugsdatum);
-      const { error: updateError } = await supabase
-        .from('mietvertrag')
-        .update({
-          status: 'gekuendigt',
+      const fristlos = kuendigungstyp === 'ausserordentlich_fristlos';
+      // Fristlos (30.11.2026, wie send-mahnung seit Abnahmeprüfung 1.5): nur Status und Räumungsfrist. ende_datum und
+      // kuendigungsdatum bleiben, bis die Rückgabe als Vertragsende eingetragen ist — bis dahin schuldet der Mieter
+      // Nutzungsentschädigung in Höhe der Miete (§ 546a BGB), und die Sollstellung läuft weiter. Bis dahin endete der
+      // Vertrag mit dem Räumungsende, auch wenn der Mieter blieb. raeumungsfrist_bis kommt mit Migration
+      // 20261130120000 (R1); die erzeugten Typen kennen die Spalte noch nicht.
+      const vertragsfelder = fristlos
+        ? { status: 'gekuendigt' as const, raeumungsfrist_bis: vertragsende, aktualisiert_am: new Date().toISOString() }
+        : {
+          status: 'gekuendigt' as const,
           kuendigungsdatum: vertragsende,
           // ende_datum ist die fuehrende Quelle des Vertragsendes
           // (utils/contractUtils.ts getVertragsende). Der Upload-Weg unten
@@ -343,8 +507,12 @@ export const TerminationDialog = ({
           // Auswertung ueber ende_datum uebersah manuell gekuendigte Vertraege.
           ende_datum: vertragsende,
           aktualisiert_am: new Date().toISOString()
-        })
-        .eq('id', vertragId);
+        };
+      const { data: gekuendigt, error: updateError } = await supabase
+        .from('mietvertrag')
+        .update(vertragsfelder)
+        .eq('id', vertragId)
+        .select('id');
 
       if (updateError) {
         // Ohne gekündigten Vertrag gehört das Schreiben nirgends hin. Eine Datei
@@ -352,6 +520,11 @@ export const TerminationDialog = ({
         // wegen der Uhrzeit im Pfad eine weitere an — also wieder entfernen.
         await supabase.storage.from('dokumente').remove([filePath]);
         throw new Error('Vertragsaktualisierung fehlgeschlagen: ' + updateError.message);
+      }
+      // RLS verweigert still: 0 Zeilen sind kein Erfolg — dann gehört das Schreiben ebenso nirgends hin
+      if (!gekuendigt || gekuendigt.length === 0) {
+        await supabase.storage.from('dokumente').remove([filePath]);
+        throw new Error('Vertragsaktualisierung fehlgeschlagen: Der Vertrag wurde nicht geändert (keine Berechtigung oder nicht gefunden).');
       }
 
       const kuendigungsdatumFormatted = new Date(kuendigungsdatum + 'T12:00:00').toLocaleDateString('de-DE');
@@ -378,7 +551,12 @@ export const TerminationDialog = ({
             description: "Der Vertrag steht auf gekündigt, das Schreiben konnte aber nicht unter Dokumente abgelegt werden. Bitte herunterladen und dort hochladen.",
             variant: "destructive",
           }
-        : { title: "Erfolg", description: "Mietvertrag wurde gekündigt und das Kündigungsschreiben gespeichert." });
+        : {
+            title: "Erfolg",
+            description: fristlos
+              ? `Mietvertrag gekündigt, Räumungsfrist bis ${datumText(vertragsende)}. Das Vertragsende tragen Sie mit der Rückgabe ein; bis dahin läuft die Nutzungsentschädigung weiter.`
+              : "Mietvertrag wurde gekündigt und das Kündigungsschreiben gespeichert.",
+          });
       onClose();
       onTerminationSuccess?.();
     } catch (error) {
@@ -403,6 +581,7 @@ export const TerminationDialog = ({
       toast({ title: "Datei zu groß", description: "Max. 10MB", variant: "destructive" });
       return;
     }
+    markiereGeaendert();
     setSelectedFile(file);
   };
 
@@ -411,6 +590,12 @@ export const TerminationDialog = ({
       toast({ title: "Fehler", description: "Bitte angeben, zu wann das Mietverhältnis endet.", variant: "destructive" });
       return;
     }
+    if (uploadSperre) {
+      toast({ title: "Kündigungsfrist prüfen", description: uploadSperre, variant: "destructive" });
+      return;
+    }
+    // Festgehalten beim Klick — so geht es an die Kündigungsbestätigung
+    const bestaetigteAbweichung = mieterVorzeitig && mieterAbweichungTraegt ? abweichung : null;
 
     setIsUploading(true);
     setUploadProgress(0);
@@ -482,7 +667,7 @@ export const TerminationDialog = ({
       onClose();
       onTerminationSuccess?.();
       // Auf eine Mieterkündigung folgt die schriftliche Bestätigung.
-      onUploadErfolg?.({ schreibenVom: schreibenVom || null, eingangAm: eingangAm || null });
+      onUploadErfolg?.({ schreibenVom: schreibenVom || null, eingangAm: eingangAm || null, kuendigungsart: mieterArt, abweichung: bestaetigteAbweichung });
     } catch (error) {
       toast({
         title: "Fehler",
@@ -498,8 +683,8 @@ export const TerminationDialog = ({
 
   return (
     <>
-      <Dialog open={isOpen} onOpenChange={onClose}>
-        <DialogContent className="max-w-[95vw] w-[1400px] max-h-[95vh] h-[90vh] overflow-hidden flex flex-col p-0">
+      <Dialog open={isOpen} onOpenChange={(o) => { if (!o) versucheSchliessen(); }}>
+        <DialogContent className="max-w-[95vw] w-[1400px] max-h-[95vh] h-[90vh] overflow-hidden flex flex-col p-0" {...eingabeErfassen}>
           {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 sm:py-4 border-b bg-background flex-shrink-0">
             <div className="flex items-center gap-3">
@@ -575,7 +760,7 @@ export const TerminationDialog = ({
                       <div className="space-y-3">
                         <div>
                           <Label className="text-xs">Anrede</Label>
-                          <Select value={anrede} onValueChange={setAnrede}>
+                          <Select value={anrede} onValueChange={(v) => { markiereGeaendert(); setAnrede(v); }}>
                             <SelectTrigger className="mt-1 h-9"><SelectValue /></SelectTrigger>
                             <SelectContent>
                               <SelectItem value="Herr">Herr</SelectItem>
@@ -607,7 +792,7 @@ export const TerminationDialog = ({
                       <div className="space-y-3">
                         <div>
                           <Label className="text-xs">Kündigungsart</Label>
-                          <Select value={kuendigungstyp} onValueChange={(v) => setKuendigungstyp(v as KuendigungsTyp)}>
+                          <Select value={kuendigungstyp} onValueChange={(v) => { markiereGeaendert(); setKuendigungstyp(v as KuendigungsTyp); }}>
                             <SelectTrigger className="mt-1 h-9">
                               <SelectValue />
                             </SelectTrigger>
@@ -618,6 +803,22 @@ export const TerminationDialog = ({
                             </SelectContent>
                           </Select>
                         </div>
+                        {mitFrist && (
+                          <div>
+                            <Label className="text-xs" htmlFor="tk-zugang">Zugang beim Mieter (voraussichtlich) *</Label>
+                            <Input
+                              id="tk-zugang"
+                              type="date"
+                              value={zugangMieter}
+                              min={heute}
+                              onChange={(e) => setZugangMieter(e.target.value)}
+                              className="mt-1 h-9"
+                            />
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Vorgabe: heute plus drei Tage Postlaufzeit. Ab dem Zugang läuft die Kündigungsfrist.
+                            </p>
+                          </div>
+                        )}
                         <div>
                           <Label className="text-xs flex items-center gap-1.5">
                             <Calendar className="h-3.5 w-3.5" />
@@ -631,7 +832,34 @@ export const TerminationDialog = ({
                               setKuendigungsdatum(e.target.value);
                             }}
                             className="mt-1 h-9"
+                            aria-invalid={!!vermieterPruefung?.vorzeitig}
                           />
+                          {vermieterFrist && !vermieterPruefung?.vorzeitig && !vermieterPruefung?.gesperrt && (
+                            <p className="mt-1 flex items-start gap-1.5 text-xs text-muted-foreground">
+                              <CalendarCheck className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                              <span>{vermieterFrist.erlaeuterung}</span>
+                            </p>
+                          )}
+                          {vermieterFristAbweichbar && fristVertrag && (vermieterPruefung?.vorzeitig || vermieterPruefung?.gesperrt) && (
+                            <label className="mt-2 flex items-start gap-2 text-xs cursor-pointer">
+                              <Checkbox
+                                checked={vermieterAbweichendeFrist}
+                                onCheckedChange={(an) => { markiereGeaendert(); setVermieterAbweichendeFrist(an === true); }}
+                                className="mt-0.5"
+                              />
+                              <span>
+                                Abweichende Frist ({MIETART_TEXT[fristVertrag.mietart]}): {abweichendeFristText(fristVertrag.mietart, fristArt)} Bitte
+                                nur bestätigen, wenn das im Mietvertrag steht.
+                              </span>
+                            </label>
+                          )}
+                          {fristVertrag?.mietart === 'garage_stellplatz' && mitFrist && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Die Frist nach § 580a Abs. 1 Nr. 3 BGB gilt für eigenständig vermietete Garagen und Stellplätze. Gehört
+                              die Garage zur Wohnung desselben Mieters (etwa auf demselben Grundstück), kann ein einheitliches
+                              Mietverhältnis vorliegen — dann gelten die Regeln für Wohnraum, und eine Teilkündigung ist unzulässig.
+                            </p>
+                          )}
                         </div>
                         <div>
                           <Label className="text-xs">
@@ -652,7 +880,7 @@ export const TerminationDialog = ({
                           <Label className="text-xs">Kündigungsgrund</Label>
                           <Select
                             value={kuendigungsgrund}
-                            onValueChange={setKuendigungsgrund}
+                            onValueChange={(v) => { markiereGeaendert(); setKuendigungsgrund(v); }}
                           >
                             <SelectTrigger className="mt-1 h-9">
                               <SelectValue placeholder="Grund auswählen..." />
@@ -662,8 +890,8 @@ export const TerminationDialog = ({
                               <SelectItem value="Eigenbedarf">Eigenbedarf</SelectItem>
                               <SelectItem value="Vertragsverletzung">Vertragsverletzung</SelectItem>
                               <SelectItem value="Wirtschaftliche Verwertung">Wirtschaftliche Verwertung</SelectItem>
-                              <SelectItem value="Modernisierung">Modernisierung</SelectItem>
-                              <SelectItem value="Sonstiges">Sonstiges</SelectItem>
+                              {/* „Modernisierung“ entfiel am 30.11.2026: kein Kündigungsgrund nach § 573 Abs. 2 BGB (Abnahmeprüfung, Befund 1.8) */}
+                              <SelectItem value="Sonstiges">Sonstiges berechtigtes Interesse</SelectItem>
                             </SelectContent>
                           </Select>
                           {zahlungsverzugFristlos && (
@@ -672,26 +900,44 @@ export const TerminationDialog = ({
                               Rückstand und offene Monate im Schreiben, und die gesetzliche Schwelle wird geprüft.
                             </p>
                           )}
-                          {kuendigungsgrund === 'Sonstiges' && (
-                            <Input
-                              value={bemerkungen}
-                              onChange={(e) => setBemerkungen(e.target.value)}
-                              placeholder="Grund beschreiben..."
-                              className="mt-2 h-9"
-                            />
-                          )}
                         </div>
-                        {kuendigungsgrund !== 'Sonstiges' && (
-                          <div>
-                            <Label className="text-xs">Bemerkungen</Label>
-                            <Textarea
-                              value={bemerkungen}
-                              onChange={(e) => setBemerkungen(e.target.value)}
-                              placeholder="Zusätzliche Informationen..."
-                              rows={2}
-                              className="mt-1"
-                            />
-                          </div>
+                        <div>
+                          <Label className="text-xs" htmlFor="tk-begruendung">
+                            {begruendungPflicht ? 'Gründe im Einzelnen *' : 'Gründe im Einzelnen (freiwillig)'}
+                          </Label>
+                          <Textarea
+                            id="tk-begruendung"
+                            value={begruendung}
+                            onChange={(e) => setBegruendung(e.target.value)}
+                            placeholder={
+                              kuendigungsgrund === 'Eigenbedarf'
+                                ? 'Für wen (Name, Verhältnis zu uns), warum gerade diese Wohnung, seit wann der Bedarf besteht.'
+                                : kuendigungsgrund === 'Vertragsverletzung' || kuendigungsgrund === 'Zahlungsverzug'
+                                  ? 'Welche Pflichtverletzungen, wann, ob und wann abgemahnt wurde.'
+                                  : 'Die Tatsachen, auf die sich die Kündigung stützt.'
+                            }
+                            rows={4}
+                            className="mt-1 text-sm"
+                            aria-invalid={begruendungPflicht && begruendung.trim().length < MIN_BEGRUENDUNG}
+                          />
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {begruendungPflicht
+                              ? 'Steht wörtlich im Schreiben. Bei Wohnraum ist eine Kündigung ohne ausgeführte Gründe unwirksam (§ 573 Abs. 3 BGB) — ein Stichwort genügt nicht.'
+                              : 'Steht wörtlich im Schreiben.'}
+                          </p>
+                        </div>
+                        <div>
+                          <Label className="text-xs">Bemerkungen</Label>
+                          <Textarea
+                            value={bemerkungen}
+                            onChange={(e) => setBemerkungen(e.target.value)}
+                            placeholder="Zusätzliche Informationen..."
+                            rows={2}
+                            className="mt-1"
+                          />
+                        </div>
+                        {manuellSperre && (
+                          <p className="text-xs text-destructive" role="alert">{manuellSperre}</p>
                         )}
                       </div>
                     </div>
@@ -741,7 +987,7 @@ export const TerminationDialog = ({
                     </Card>
 
                     <div className="flex gap-2 pb-4">
-                      <Button variant="outline" size="sm" onClick={handleDownload} disabled={!pdfBlobUrl || !vorschauAktuell}>
+                      <Button variant="outline" size="sm" onClick={handleDownload} disabled={!pdfBlobUrl || !vorschauAktuell || !!manuellSperre}>
                         <Download className="h-4 w-4 mr-1.5" />
                         Download
                       </Button>
@@ -749,7 +995,7 @@ export const TerminationDialog = ({
                         size="sm"
                         variant="destructive"
                         onClick={() => setShowConfirm(true)}
-                        disabled={isSubmitting || !kuendigungsdatum || !vorschauAktuell || !!raeumungsFehler || zahlungsverzugFristlos}
+                        disabled={isSubmitting || !kuendigungsdatum || !vorschauAktuell || !!raeumungsFehler || zahlungsverzugFristlos || !!manuellSperre}
                         className="flex-1"
                       >
                         {isSubmitting ? (
@@ -816,6 +1062,45 @@ export const TerminationDialog = ({
                 </Card>
 
                 <div>
+                  <Label className="text-sm">Art der Kündigung</Label>
+                  <Select
+                    value={mieterArt}
+                    onValueChange={(v) => { markiereGeaendert(); setMieterArt(v as MieterKuendigungsart); setAbweichung(null); }}
+                  >
+                    <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ordentlich">Ordentliche Kündigung</SelectItem>
+                      <SelectItem value="sonderkuendigung">Sonderkündigung mit gesetzlicher Frist (§ 561, § 540 Abs. 1 S. 2 BGB)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {mieterArt === 'sonderkuendigung' && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Etwa nach einer Mieterhöhung (§ 561 BGB) oder einer verweigerten Untervermietung (§ 540 BGB). Ein
+                      Kündigungsverzicht im Vertrag gilt hier nicht.
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label htmlFor="mk-vom" className="text-sm">Schreiben des Mieters vom</Label>
+                    <Input id="mk-vom" type="date" value={schreibenVom} onChange={(e) => setSchreibenVom(e.target.value)} className="mt-1" />
+                  </div>
+                  <div>
+                    <Label htmlFor="mk-eingang" className="text-sm">Bei uns eingegangen am *</Label>
+                    <Input
+                      id="mk-eingang"
+                      type="date"
+                      value={eingangAm}
+                      max={heute}
+                      onChange={(e) => setEingangAm(e.target.value)}
+                      className="mt-1"
+                      aria-invalid={!eingangAm}
+                    />
+                  </div>
+                </div>
+
+                <div>
                   <Label htmlFor="mk-ende" className="flex items-center gap-2">
                     <Calendar className="h-4 w-4" />
                     Mietverhältnis endet zum *
@@ -827,18 +1112,69 @@ export const TerminationDialog = ({
                     onChange={(e) => setUploadKuendigungsdatum(e.target.value)}
                     className="mt-1"
                   />
+                  <p className="mt-1 text-xs text-muted-foreground">Das Ende, das der Mieter in seiner Kündigung nennt.</p>
+                  {mieterFrist && uploadKuendigungsdatum !== mieterFrist.fruehestesEnde && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="mt-2"
+                      onClick={() => { markiereGeaendert(); setUploadKuendigungsdatum(mieterFrist.fruehestesEnde); setAbweichung(null); }}
+                    >
+                      Frühestes Ende übernehmen ({datumText(mieterFrist.fruehestesEnde)})
+                    </Button>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <Label htmlFor="mk-vom" className="text-sm">Schreiben des Mieters vom</Label>
-                    <Input id="mk-vom" type="date" value={schreibenVom} onChange={(e) => setSchreibenVom(e.target.value)} className="mt-1" />
+                {/* Gesetzliche Frist ab dem Eingang (Abnahmeprüfung 30.11.2026, Befund 1.2) */}
+                {mieterFrist && !mieterVorzeitig && (
+                  <p className="flex items-start gap-1.5 rounded border p-2 text-xs text-muted-foreground">
+                    <CalendarCheck className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                    <span>{mieterFrist.erlaeuterung}</span>
+                  </p>
+                )}
+                {mieterPruefung && mieterVorzeitig && fristVertrag && (
+                  <div className="space-y-2 rounded border border-destructive/40 bg-destructive/10 p-3 text-xs" role="alert">
+                    <p className="text-destructive">{mieterPruefung.meldung}</p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="w-full"
+                      onClick={() => { markiereGeaendert(); setUploadKuendigungsdatum(mieterPruefung.wirksamesEnde); setAbweichung(null); }}
+                    >
+                      Ende auf {datumText(mieterPruefung.wirksamesEnde)} setzen
+                    </Button>
+                    <label className="flex items-start gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={abweichung === 'einvernehmlich'}
+                        onCheckedChange={(an) => { markiereGeaendert(); setAbweichung(an === true ? 'einvernehmlich' : null); }}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        Wir sind mit der vorzeitigen Beendigung zum {datumText(uploadKuendigungsdatum)} einverstanden — die Miete
+                        bis zum {datumText(mieterPruefung.wirksamesEnde)} entfällt. Die Kündigungsbestätigung formuliert das als
+                        Einverständnis.
+                      </span>
+                    </label>
+                    {mieterFristAbweichbar && (
+                      <label className="flex items-start gap-2 cursor-pointer">
+                        <Checkbox
+                          checked={abweichung === 'frist'}
+                          onCheckedChange={(an) => { markiereGeaendert(); setAbweichung(an === true ? 'frist' : null); }}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          Abweichende Frist: {abweichendeFristText(fristVertrag.mietart, mieterFristArt)} Die Bestätigung nennt das
+                          Ende dann ohne Einverständnisformel.
+                        </span>
+                      </label>
+                    )}
                   </div>
-                  <div>
-                    <Label htmlFor="mk-eingang" className="text-sm">Bei uns eingegangen am</Label>
-                    <Input id="mk-eingang" type="date" value={eingangAm} onChange={(e) => setEingangAm(e.target.value)} className="mt-1" />
-                  </div>
-                </div>
+                )}
+                {uploadSperre && !mieterVorzeitig && (
+                  <p className="text-xs text-destructive" role="alert">{uploadSperre}</p>
+                )}
 
                 <div>
                   <Label className="flex items-center gap-2">
@@ -892,10 +1228,10 @@ export const TerminationDialog = ({
                 </div>
 
                 <div className="flex gap-2 pt-2">
-                  <Button variant="outline" onClick={onClose} disabled={isUploading}>Abbrechen</Button>
+                  <Button variant="outline" onClick={versucheSchliessen} disabled={isUploading}>Abbrechen</Button>
                   <Button
                     onClick={() => setShowUploadConfirm(true)}
-                    disabled={isUploading || !uploadKuendigungsdatum}
+                    disabled={isUploading || !uploadKuendigungsdatum || !!uploadSperre}
                     className="flex-1"
                   >
                     {isUploading ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Check className="h-4 w-4 mr-1.5" />}
@@ -944,7 +1280,12 @@ export const TerminationDialog = ({
               Mieterkündigung erfassen
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Der Vertrag wird auf „gekündigt" gesetzt und endet zum eingetragenen Datum
+              Der Vertrag wird auf „gekündigt" gesetzt und endet zum {uploadKuendigungsdatum ? datumText(uploadKuendigungsdatum) : "eingetragenen Datum"}
+              {mieterVorzeitig && mieterAbweichungTraegt && mieterPruefung
+                ? abweichung === 'einvernehmlich'
+                  ? ` — einvernehmlich vor Ablauf der Kündigungsfrist (gesetzlich frühestens zum ${datumText(mieterPruefung.wirksamesEnde)})`
+                  : ` — nach der bestätigten abweichenden Frist (errechnet frühestens zum ${datumText(mieterPruefung.wirksamesEnde)})`
+                : ""}
               {selectedFile ? "; das Schreiben des Mieters wird gespeichert" : ""}. Danach erstellen Sie die Kündigungsbestätigung.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -956,6 +1297,8 @@ export const TerminationDialog = ({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {rueckfrageDialog}
     </>
   );
 };

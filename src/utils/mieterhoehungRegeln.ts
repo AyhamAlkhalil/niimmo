@@ -14,6 +14,8 @@
 
 import { format } from 'date-fns';
 import { leseKautionsbetrag } from './vertragKaution';
+import { indexWirksamAb } from './indexmiete';
+import { tageZwischen, zugangBeiPost } from './mahnungVersand';
 import { uebernahmeMeldung, vereinbarungVerlangtAmTag } from '../../supabase/functions/_shared/mieterhoehung.ts';
 
 /** § 558 Abs. 3 Satz 1 BGB — Regelfall: höchstens 20 % in drei Jahren. */
@@ -110,6 +112,77 @@ export function offizielleErhoehungGiltAbText(erfasstAm: Date = new Date()): str
  */
 export function wirksamAbTag(zugang: Date): string {
   return format(wirksamAb(zugang), 'yyyy-MM-dd');
+}
+
+/*
+ * Zugang statt Speichertag (Abnahmeprüfung 30.11.2026, Befund 1.6): Der Dialog rechnete wirksam_ab bis dahin aus dem
+ * Tag des Speicherns. Gespeichert am 30.11., per Post zugegangen am 02.12. → App 01.02.2027, richtig 01.03.2027 — der
+ * Nachtlauf hob einen Monat zu früh an, die Differenz wurde Rückstand und gemahnt. Maßgeblich ist der Zugang beim Mieter
+ * (§ 558b Abs. 1 BGB); vor der Zustimmung lässt er sich korrigieren.
+ */
+
+/**
+ * Vorgabe für den Zugang eines Schreibens: Briefdatum plus drei Tage Postlaufzeit — dieselbe Annahme wie beim
+ * Postversand der Mahnung (mahnungVersand.ts, POST_ZUGANG_TAGE). Bei Übergabe durch Boten trägt der Nutzer den Tag ein.
+ */
+export function zugangVorgabe(briefdatumIso: string): string {
+  return zugangBeiPost(briefdatumIso.slice(0, 10));
+}
+
+/**
+ * wirksam_ab aus dem Zugang (JJJJ-MM-TT): beim Verlangen nach § 558 der Beginn des dritten Kalendermonats nach Zugang
+ * (§ 558b Abs. 1 BGB), bei einer Indexanpassung der übernächste Monat (§ 557b Abs. 3 BGB, indexWirksamAb — dieselbe
+ * Regel wie im Indexmiete-Rechner).
+ */
+export function wirksamAbAusZugang(zugangIso: string, begruendungsart?: string | null): string {
+  if (begruendungsart === 'index') return indexWirksamAb(zugangIso.slice(0, 10));
+  const [jahr, monat, tag] = zugangIso.slice(0, 10).split('-').map(Number);
+  return wirksamAbTag(new Date(jahr, monat - 1, tag, 12));
+}
+
+function istKalendertag(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [j, m, t] = iso.split('-').map(Number);
+  const d = new Date(Date.UTC(j, m - 1, t));
+  return d.getUTCFullYear() === j && d.getUTCMonth() === m - 1 && d.getUTCDate() === t;
+}
+
+const deutsch = (iso: string) => iso.slice(0, 10).split('-').reverse().join('.');
+
+/** Mehr als so viele Tage zwischen Schreiben und Zugang sind fast sicher ein Tippfehler */
+export const ZUGANG_HOECHSTENS_TAGE = 60;
+
+/**
+ * Prüft einen Zugang gegen das Datum des Schreibens: nicht davor, höchstens 60 Tage danach; mit `spaetestens` (heute)
+ * auch nicht in der Zukunft — für den tatsächlichen Zugang beim Erfassen der Zustimmung. null heißt in Ordnung.
+ */
+export function zugangFehler(zugangIso: string, briefdatumIso: string, spaetestens?: string): string | null {
+  if (!zugangIso) return 'Bitte angeben, wann das Schreiben dem Mieter zugeht.';
+  if (!istKalendertag(zugangIso)) return 'Der Zugang ist kein gültiges Datum.';
+  const brief = briefdatumIso.slice(0, 10);
+  if (zugangIso < brief) return `Der Zugang kann nicht vor dem Schreiben vom ${deutsch(brief)} liegen.`;
+  if (spaetestens && zugangIso > spaetestens) return 'Der Zugang liegt in der Zukunft.';
+  if (tageZwischen(brief, zugangIso) > ZUGANG_HOECHSTENS_TAGE) {
+    return `Der Zugang liegt mehr als ${ZUGANG_HOECHSTENS_TAGE} Tage nach dem Schreiben vom ${deutsch(brief)} — bitte prüfen.`;
+  }
+  return null;
+}
+
+/**
+ * Wirksamkeitstag eines offenen Verlangens nach dem tatsächlichen Zugang. `geaendert`, wenn er vom gespeicherten
+ * abweicht — dann setzt der Dialog wirksam_ab vor der Zustimmung neu (solange der Vorgang 'verlangt' ist, lässt der
+ * Wächter mieterhoehung_status_waechter das zu; danach ist er fest).
+ */
+export function korrigiertesWirksamAb(
+  v: Pick<ErhoehungsVorgang, 'verlangt_am' | 'wirksam_ab' | 'begruendungsart'>,
+  zugangIso: string,
+  heuteIso: string,
+): { wirksamAb: string; geaendert: boolean } | { fehler: string } {
+  if (!v.verlangt_am) return { fehler: 'Am Verlangen fehlt das Datum des Schreibens.' };
+  const fehler = zugangFehler(zugangIso, v.verlangt_am, heuteIso);
+  if (fehler) return { fehler };
+  const wirksamAb = wirksamAbAusZugang(zugangIso, v.begruendungsart);
+  return { wirksamAb, geaendert: wirksamAb !== (v.wirksam_ab ?? '').slice(0, 10) };
 }
 
 /**

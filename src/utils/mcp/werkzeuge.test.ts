@@ -11,7 +11,7 @@ import { Fachfehler, heuteInBerlin, type Kontext, ohneIban, type Rolle } from '.
 import { belegung, einheitZaehler, hausanschluesse, objektUebersicht, zaehlerartenText } from '../../../supabase/functions/mcp/werkzeuge/bestand.ts';
 import { kontostand, rueckstandsliste } from '../../../supabase/functions/mcp/werkzeuge/mietkonto.ts';
 import { ablesungPlan, mieterFelder, zaehlerartenFelder, zaehlerSpalten, zaehlerVorhanden } from '../../../supabase/functions/mcp/werkzeuge/pflege.ts';
-import { giltAbErlaubt, mietendePlausibel, vertragsFelder } from '../../../supabase/functions/mcp/werkzeuge/vertraege.ts';
+import { giltAbErlaubt, kuendigungsfristPruefen, mietendePlausibel, vertragsFelder } from '../../../supabase/functions/mcp/werkzeuge/vertraege.ts';
 import {
   AUFGABEN_PRIORITAET,
   AUFGABEN_STATUS,
@@ -351,9 +351,47 @@ describe('Schreibwege', () => {
   it('erfasst die Kündigung des Mieters mit beiden Datumsfeldern', async () => {
     const { db, aufrufe } = attrappe((a) => (a.art === 'update'
       ? ok([{ id: V1, status: 'gekuendigt', ende_datum: '2027-01-31' }])
-      : ok({ id: V1, status: 'aktiv', start_datum: '2024-01-01', ende_datum: null, kuendigungsdatum: null })));
-    await werkzeug('kuendigung_erfassen').ausfuehren({ mietvertrag_id: V1, mietende: '2027-01-31' }, ctx(db));
+      : ok({ id: V1, status: 'aktiv', start_datum: '2024-01-01', ende_datum: null, kuendigungsdatum: null, vertragsart: 'wohnraum', kuendigungsverzicht_bis: null, einheiten: { einheitentyp: 'Wohnung' } })));
+    // Zugang am 3. Werktag (04.11.2026) → frühestens 31.01.2027
+    const ergebnis = await werkzeug('kuendigung_erfassen').ausfuehren({ mietvertrag_id: V1, mietende: '2027-01-31', zugang_am: '2026-11-04' }, ctx(db));
     expect(aufrufe.find((a) => a.art === 'update')?.daten).toMatchObject({ status: 'gekuendigt', kuendigungsdatum: '2027-01-31', ende_datum: '2027-01-31' });
+    expect(ergebnis).toMatchObject({ fruehestes_ende: '2027-01-31', vorzeitig_bestaetigt: null });
+  });
+
+  // Abnahmeprüfung 30.11.2026, Befund 1.2: Frist wie in der App, ein früheres Ende nur einvernehmlich
+  it('lehnt ein Mietende vor Ablauf der Kündigungsfrist ab, außer einvernehmlich', async () => {
+    const vertrag = { id: V1, status: 'aktiv', start_datum: '2024-01-01', ende_datum: null, kuendigungsdatum: null, vertragsart: 'wohnraum', kuendigungsverzicht_bis: null, einheiten: { einheitentyp: 'Wohnung' } };
+    const { db, aufrufe } = attrappe((a) => (a.art === 'update' ? ok([{ id: V1, status: 'gekuendigt', ende_datum: '2026-12-31' }]) : ok(vertrag)));
+    await expect(werkzeug('kuendigung_erfassen').ausfuehren({ mietvertrag_id: V1, mietende: '2026-12-31', zugang_am: '2026-11-10' }, ctx(db)))
+      .rejects.toThrow(/frühestens zum 28\.02\.2027.*einvernehmlich=true/);
+    expect(aufrufe.some((a) => a.art === 'update')).toBe(false);
+    await expect(werkzeug('kuendigung_erfassen').ausfuehren({ mietvertrag_id: V1, mietende: '2026-12-31' }, ctx(db)))
+      .rejects.toThrow(/zugang_am/);
+    const ergebnis = await werkzeug('kuendigung_erfassen').ausfuehren(
+      { mietvertrag_id: V1, mietende: '2026-12-31', zugang_am: '2026-11-10', einvernehmlich: true }, ctx(db));
+    expect(ergebnis).toMatchObject({ fruehestes_ende: '2027-02-28', vorzeitig_bestaetigt: 'einvernehmlich' });
+  });
+
+  it('prüft Zugang, Gewerbe und Kündigungsverzicht', () => {
+    expect(() => kuendigungsfristPruefen({}, '2027-03-31', '2026-11-17', {}, '2026-11-16')).toThrow(/Zukunft/);
+    expect(() => kuendigungsfristPruefen({ einheitentyp: 'Gewerbe' }, '2027-03-31', '2026-11-10', {}, '2026-11-16')).toThrow(/30\.06\.2027.*abweichende_frist=true/);
+    expect(kuendigungsfristPruefen({ einheitentyp: 'Gewerbe' }, '2027-06-30', '2026-11-10', {}, '2026-11-16').fruehestes_ende).toBe('2027-06-30');
+    expect(() => kuendigungsfristPruefen({ kuendigungsverzicht_bis: '2027-10-31' }, '2027-02-28', '2026-11-10', {}, '2026-11-16'))
+      .toThrow(/31\.10\.2027/);
+  });
+
+  // Review 30.11.2026: abweichende Frist bei Nicht-Wohnraum und Sonderkündigung, nie beim Wohnraum ordentlich
+  it('lässt eine bestätigte abweichende Frist nur zu, wo sie möglich ist', () => {
+    expect(kuendigungsfristPruefen({ einheitentyp: 'Garage' }, '2026-12-31', '2026-11-10', { abweichendeFrist: true }, '2026-11-16'))
+      .toMatchObject({ vorzeitig_bestaetigt: 'abweichende_frist', fruehestes_ende: '2027-02-28' });
+    expect(() => kuendigungsfristPruefen({ einheitentyp: 'Wohnung' }, '2026-12-31', '2026-11-10', { abweichendeFrist: true }, '2026-11-16'))
+      .toThrow(/nur bei Gewerbe, Garage, Stellplatz oder einer Sonderkündigung/);
+    // § 561: Zugang 10.11. → zum Ablauf des übernächsten Monats (31.01.); Grundfrist wäre 28.02.
+    expect(kuendigungsfristPruefen({}, '2027-01-31', '2026-11-10', { sonderkuendigung: true, abweichendeFrist: true }, '2026-11-16'))
+      .toMatchObject({ vorzeitig_bestaetigt: 'abweichende_frist' });
+    // Sonderkündigung: der Kündigungsverzicht sperrt nicht
+    expect(kuendigungsfristPruefen({ kuendigungsverzicht_bis: '2027-10-31' }, '2027-02-28', '2026-11-10', { sonderkuendigung: true }, '2026-11-16'))
+      .toMatchObject({ vorzeitig_bestaetigt: null, fruehestes_ende: '2027-02-28' });
   });
 });
 

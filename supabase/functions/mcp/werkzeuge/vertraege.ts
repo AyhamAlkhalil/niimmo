@@ -2,6 +2,7 @@
 // Was in der App nur zusammen mit einem Schriftstück entsteht (Kündigung durch den Vermieter, Mieterhöhungsverlangen,
 // Mahnung), bleibt in der App: Die PDF-Generatoren laufen im Browser (docs/architektur.md §6).
 
+import { abweichendeFristMoeglich, mietartFuerFrist, pruefeVertragsende } from '../../_shared/kuendigungsfristen.ts';
 import { uebernahmeMeldung, vereinbarungVerlangtAmTag } from '../../_shared/mieterhoehung.ts';
 import { getVertragsende } from '../../_shared/mietkonto.ts';
 import { ANZAHL, BETRAG, DATUM_FELD, ID, objekt, TEXT } from '../eingabe.ts';
@@ -87,6 +88,62 @@ export function mietendePlausibel(ende: string, heute: string): boolean {
   return ende <= `${Number(heute.slice(0, 4)) + 5}${heute.slice(4)}`;
 }
 
+export interface KuendigungsOptionen {
+  /** Vermieter ist mit einem früheren Ende einverstanden (Aufhebung) */
+  einvernehmlich?: boolean;
+  /** Vertraglich (Gewerbe, Garage, Stellplatz) bzw. gesetzlich (Sonderkündigung) abweichende Frist */
+  abweichendeFrist?: boolean;
+  /** Sonderkündigung mit gesetzlicher Frist (§ 561, § 540 Abs. 1 S. 2 BGB): Grundfrist, kein Kündigungsverzicht */
+  sonderkuendigung?: boolean;
+}
+
+/**
+ * Gesetzliche Frist der Mieterkündigung wie in der App (TerminationDialog, Kündigungsbestätigung): Ein Mietende vor
+ * dem frühesten zulässigen nur, wenn der Vermieter ausdrücklich einverstanden ist oder — bei Gewerbe, Garage,
+ * Stellplatz und Sonderkündigung — eine abweichende Frist bestätigt ist (Review 30.11.2026). Bis zum 30.11.2026 nahm
+ * das Werkzeug jedes Mietende (Abnahmeprüfung 30.11.2026, Befund 1.2).
+ */
+export function kuendigungsfristPruefen(
+  v: { vertragsart?: string | null; kuendigungsverzicht_bis?: string | null; einheitentyp?: string | null },
+  mietende: string,
+  zugangAm: string,
+  optionen: KuendigungsOptionen,
+  heute: string,
+): { fruehestes_ende: string; vorzeitig_bestaetigt: 'einvernehmlich' | 'abweichende_frist' | null; frist: string } {
+  if (zugangAm > heute) throw new Fachfehler('Der Zugang der Kündigung liegt in der Zukunft — bitte das Eingangsdatum prüfen.');
+  if (mietende < zugangAm) throw new Fachfehler('Das Mietende liegt vor dem Zugang der Kündigung.');
+  const mietart = mietartFuerFrist(v.vertragsart, v.einheitentyp);
+  const art = optionen.sonderkuendigung ? 'ausserordentlich_mit_frist' : 'ordentlich';
+  const p = pruefeVertragsende(mietende, {
+    mietart,
+    kuendigender: 'mieter',
+    zugang: zugangAm,
+    art,
+    verzichtBis: v.kuendigungsverzicht_bis ?? null,
+  });
+  const abweichendMoeglich = abweichendeFristMoeglich(mietart, art);
+  if (optionen.abweichendeFrist && !abweichendMoeglich) {
+    throw new Fachfehler(
+      'Eine abweichende Frist gibt es nur bei Gewerbe, Garage, Stellplatz oder einer Sonderkündigung (sonderkuendigung=true). ' +
+        'Bei der ordentlichen Kündigung von Wohnraum bleibt nur einvernehmlich=true.',
+    );
+  }
+  let bestaetigt: 'einvernehmlich' | 'abweichende_frist' | null = null;
+  if (p.vorzeitig) {
+    if (optionen.einvernehmlich) bestaetigt = 'einvernehmlich';
+    else if (optionen.abweichendeFrist) bestaetigt = 'abweichende_frist';
+    else {
+      throw new Fachfehler(
+        `${p.meldung} Ein früheres Ende nur nach ausdrücklicher Rückfrage beim Nutzer: einvernehmlich=true (der Vermieter ist ` +
+          `einverstanden)` +
+          (abweichendMoeglich ? ' oder abweichende_frist=true (Vertrag bzw. Gesetz sieht eine andere Frist vor)' : '') +
+          `; sonst mietende=${p.wirksamesEnde} angeben.`,
+      );
+    }
+  }
+  return { fruehestes_ende: p.fruehestesEnde, vorzeitig_bestaetigt: bestaetigt, frist: p.erlaeuterung };
+}
+
 // ---------- Werkzeuge ----------
 
 const mietvertragAendern: Werkzeug = {
@@ -130,24 +187,63 @@ const kuendigungErfassen: Werkzeug = {
   name: 'kuendigung_erfassen',
   titel: 'Kündigung des Mieters erfassen',
   beschreibung:
-    'Erfasst eine eingegangene Kündigung: Der Vertrag steht danach auf „gekündigt“ mit dem angegebenen Mietende (liegt es ' +
-    'in der Vergangenheit, auf „beendet“). Die Monatsmiete des letzten Monats wird anteilig. Kündigt der Vermieter, ' +
+    'Erfasst eine eingegangene ordentliche Kündigung des Mieters: Der Vertrag steht danach auf „gekündigt“ mit dem ' +
+    'angegebenen Mietende (liegt es in der Vergangenheit, auf „beendet“). Geprüft wird die gesetzliche Frist ab dem Zugang ' +
+    '(§ 573c BGB, Geschäftsräume § 580a Abs. 2, Garage/Stellplatz § 580a Abs. 1 Nr. 3) samt Kündigungsverzicht laut Vertrag; ' +
+    'ein früheres Mietende lehnt das Werkzeug ab und nennt das früheste zulässige. Nur nach Rückfrage beim Nutzer: ' +
+    'einvernehmlich=true, wenn der Vermieter einer vorzeitigen Beendigung zustimmt; abweichende_frist=true, wenn bei ' +
+    'Gewerbe/Garage/Stellplatz der Vertrag oder bei einer Sonderkündigung (sonderkuendigung=true, § 561 oder § 540 BGB) ' +
+    'das Gesetz eine andere Frist vorsieht. Die Monatsmiete des letzten Monats wird anteilig. Kündigt der Vermieter, ' +
     'entsteht das Schreiben in der App.',
-  eingabe: objekt({ mietvertrag_id: ID('ID des Mietvertrags'), mietende: DATUM_FELD('Letzter Tag des Mietverhältnisses') }, [
-    'mietvertrag_id',
-    'mietende',
-  ]),
+  eingabe: objekt({
+    mietvertrag_id: ID('ID des Mietvertrags'),
+    mietende: DATUM_FELD('Letzter Tag des Mietverhältnisses'),
+    zugang_am: DATUM_FELD('Tag, an dem die Kündigung bei uns einging (Zugang) — davon hängt die Frist ab'),
+    einvernehmlich: {
+      type: 'boolean',
+      description: 'Der Vermieter ist mit einem Ende vor Ablauf der gesetzlichen Frist einverstanden (nur nach ausdrücklicher Rückfrage)',
+    },
+    sonderkuendigung: {
+      type: 'boolean',
+      description: 'Sonderkündigung des Mieters mit gesetzlicher Frist (§ 561 nach Mieterhöhung, § 540 Abs. 1 S. 2 BGB); ein Kündigungsverzicht gilt dann nicht',
+    },
+    abweichende_frist: {
+      type: 'boolean',
+      description: 'Vertraglich (Gewerbe, Garage, Stellplatz) bzw. gesetzlich (Sonderkündigung) abweichende Frist (nur nach ausdrücklicher Rückfrage)',
+    },
+  }, ['mietvertrag_id', 'mietende', 'zugang_am']),
   rollen: NUR_ADMIN,
   schreibt: true,
   async ausfuehren(e, ctx) {
-    const v = genauEine<{ id: string; status: string; start_datum: string | null; ende_datum: string | null; kuendigungsdatum: string | null }>(
-      await ctx.db.from('mietvertrag').select('id, status, start_datum, ende_datum, kuendigungsdatum').eq('id', e.mietvertrag_id).maybeSingle(),
+    const v = genauEine<{
+      id: string;
+      status: string;
+      start_datum: string | null;
+      ende_datum: string | null;
+      kuendigungsdatum: string | null;
+      vertragsart: string | null;
+      kuendigungsverzicht_bis: string | null;
+      einheiten: { einheitentyp: string | null } | null;
+    }>(
+      await ctx.db.from('mietvertrag')
+        .select('id, status, start_datum, ende_datum, kuendigungsdatum, vertragsart, kuendigungsverzicht_bis, einheiten ( einheitentyp )')
+        .eq('id', e.mietvertrag_id).maybeSingle(),
       'Mietvertrag',
     );
     const ende = e.mietende as string;
     if (v.status === 'beendet') throw new Fachfehler('Der Vertrag ist schon beendet.');
     if (v.start_datum && ende < v.start_datum) throw new Fachfehler('Das Mietende liegt vor dem Mietbeginn.');
     if (!mietendePlausibel(ende, ctx.heute)) throw new Fachfehler('Das Mietende liegt mehr als fünf Jahre in der Zukunft — bitte prüfen.');
+    if (typeof e.zugang_am !== 'string') {
+      throw new Fachfehler('zugang_am fehlt: Ohne den Tag des Zugangs lässt sich die Kündigungsfrist nicht prüfen.');
+    }
+    const frist = kuendigungsfristPruefen(
+      { ...v, einheitentyp: v.einheiten?.einheitentyp ?? null },
+      ende,
+      e.zugang_am,
+      { einvernehmlich: e.einvernehmlich === true, abweichendeFrist: e.abweichende_frist === true, sonderkuendigung: e.sonderkuendigung === true },
+      ctx.heute,
+    );
     // TerminationDialog.tsx:409 (handleUploadTermination): Kündigung des Mieters, ohne Schreiben
     const { data, error } = await ctx.db.from('mietvertrag')
       .update({ status: 'gekuendigt', kuendigungsdatum: ende, ende_datum: ende, aktualisiert_am: new Date().toISOString() })
@@ -155,7 +251,14 @@ const kuendigungErfassen: Werkzeug = {
       .select('id, status, ende_datum');
     if (error) throw schreibfehler(error, 'Kündigung erfassen');
     if (!data || data.length === 0) throw new Fachfehler('Kündigung erfassen: Vertrag nicht gefunden oder keine Berechtigung.');
-    return { ok: true, mietvertrag_id: v.id, status: data[0].status, mietende: data[0].ende_datum, vorher: { status: v.status, ende: getVertragsende(v) } };
+    return {
+      ok: true,
+      mietvertrag_id: v.id,
+      status: data[0].status,
+      mietende: data[0].ende_datum,
+      ...frist,
+      vorher: { status: v.status, ende: getVertragsende(v) },
+    };
   },
 };
 

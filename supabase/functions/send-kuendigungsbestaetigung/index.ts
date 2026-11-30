@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { Buffer } from "node:buffer";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
+import { FIRMA, pflichtangabenHtml, pflichtangabenText } from "../_shared/firma.ts";
 
 /**
  * Verschickt die Kündigungsbestätigung an die Mieter eines Vertrags.
@@ -11,14 +12,9 @@ import nodemailer from "npm:nodemailer@6.9.10";
  * kommen aus der Datenbank, nicht aus dem Request (docs/architektur.md §7).
  */
 
-// Muss mit src/config/company.ts übereinstimmen — Deno kann die Datei nicht importieren.
-const COMPANY = {
-  name: "NiImmo Wohnungsbaugesellschaft mbH",
-  strasse: "Egestorffstraße 11",
-  plzOrt: "31319 Sehnde",
-  telefon: "05138 - 600 72 72",
-  email: "info@niimmo.de",
-};
+// Firmendaten aus _shared/firma.ts (seit 30.11.2026), auf der auch src/config/company.ts aufbaut. Bis dahin stand hier
+// eine eigene Kopie ohne Registergericht, HRB und Geschäftsführer (§ 35a GmbHG; Abnahmeprüfung 30.11.2026, Befund 1.9).
+const COMPANY = FIRMA;
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -147,8 +143,8 @@ function mailHtml(p: { anrede: string; objekt: string; lage: string; ende: strin
     <p style="margin:24px 0 0;">Mit freundlichen Grüßen<br><strong>${COMPANY.name}</strong></p>
   </td></tr>
   <tr><td style="background-color:#f8f9fa;padding:16px 32px;border-top:1px solid #eee;text-align:center;">
-    <p style="margin:0;font-size:12px;color:#999;">${COMPANY.name} • ${COMPANY.strasse} • ${COMPANY.plzOrt}</p>
-    <p style="margin:4px 0 0;font-size:12px;color:#999;">Tel. ${COMPANY.telefon} • ${COMPANY.email}</p>
+    <p style="margin:0 0 6px;font-size:12px;color:#999;">Tel. ${COMPANY.telefon} • ${COMPANY.email}</p>
+    ${pflichtangabenHtml()}
   </td></tr>
 </table>
 </td></tr>
@@ -360,7 +356,8 @@ serve(async (req: Request) => {
         `Das Bestätigungsschreiben mit allen Hinweisen zur Rückgabe ist dieser E-Mail als PDF beigefügt. ` +
         `Für die Übergabe vereinbaren wir rechtzeitig vorher einen Termin mit Ihnen.\n\n` +
         `Mit freundlichen Grüßen\n${COMPANY.name}\n\n` +
-        `${COMPANY.strasse}, ${COMPANY.plzOrt} · Tel. ${COMPANY.telefon} · ${COMPANY.email}\n`;
+        `Tel. ${COMPANY.telefon} · ${COMPANY.email}\n` +
+        `${pflichtangabenText()}\n`;
     const htmlBody = mailHtml({ anrede, objekt, lage, ende });
     const anhangName = `Kuendigungsbestaetigung_${ende.replace(/\./g, '-')}.pdf`;
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,13 +11,18 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertTriangle, CheckCircle2, Download, Eye, FileCheck, Loader2, Mail, RefreshCw, Save } from "lucide-react";
+import { AlertTriangle, CalendarCheck, CheckCircle2, Download, Eye, FileCheck, Loader2, Mail, RefreshCw, Save } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { useActivityLog } from "@/hooks/useActivityLog";
 import { supabase } from "@/integrations/supabase/client";
 import { getVertragsende } from "@/utils/contractUtils";
 import { formatDatum } from "@/utils/pdf/briefLayout";
 import { generateKuendigungsbestaetigungPdf, type KuendigungsbestaetigungPdfData } from "@/utils/kuendigungPdfGenerator";
+import {
+  abweichendeFristMoeglich, abweichendeFristText, abweichungTraegt, fristArtDerMieterkuendigung, istIsoTag, mietartFuerFrist,
+  pruefeVertragsende, type EndePruefung, type FristAbweichung, type MieterKuendigungsart,
+} from "@/utils/kuendigungsfristen";
 import { useUnterzeichnerWahl } from "@/hooks/useUnterzeichnerWahl";
 import { UnterzeichnerAuswahl } from "../UnterzeichnerAuswahl";
 import {
@@ -36,8 +41,13 @@ interface KuendigungsbestaetigungDialogProps {
   vertragId: string;
   /** Nach Speichern, damit die Dokumentenliste neu lädt. */
   onGespeichert?: () => void;
-  /** Angaben aus der eben erfassten Mieterkündigung. */
-  vorbelegung?: { schreibenVom: string | null; eingangAm: string | null } | null;
+  /** Angaben aus der eben erfassten Mieterkündigung, samt Art und dort bestätigter Abweichung von der Frist. */
+  vorbelegung?: {
+    schreibenVom: string | null;
+    eingangAm: string | null;
+    kuendigungsart?: MieterKuendigungsart;
+    abweichung?: FristAbweichung | null;
+  } | null;
 }
 
 interface MieterZeile {
@@ -54,6 +64,8 @@ interface Vertragsdaten {
   vertragsende: string | null;
   vertragsart: string | null;
   einheitentyp: string | null;
+  /** mietvertrag.kuendigungsverzicht_bis — verschiebt das früheste Ende (kuendigungsfristen.ts) */
+  kuendigungsverzichtBis: string | null;
   hatKaution: boolean;
   neueAnschriftBekannt: boolean;
   immobilieName: string;
@@ -84,7 +96,7 @@ async function fehlertextAus(error: unknown): Promise<string> {
 async function ladeVertragsdaten(vertragId: string): Promise<Vertragsdaten> {
   const { data: vertrag, error: vertragFehler } = await supabase
     .from("mietvertrag")
-    .select("einheit_id, start_datum, ende_datum, kuendigungsdatum, vertragsart, kaution_betrag, kaution_ist, neue_anschrift, einheiten ( bezeichnung, zaehler, einheitentyp, immobilien ( name, adresse ) )")
+    .select("einheit_id, start_datum, ende_datum, kuendigungsdatum, vertragsart, kuendigungsverzicht_bis, kaution_betrag, kaution_ist, neue_anschrift, einheiten ( bezeichnung, zaehler, einheitentyp, immobilien ( name, adresse ) )")
     .eq("id", vertragId)
     .single();
   if (vertragFehler) throw vertragFehler;
@@ -112,6 +124,7 @@ async function ladeVertragsdaten(vertragId: string): Promise<Vertragsdaten> {
     vertragsende: getVertragsende(vertrag),
     vertragsart: vertrag.vertragsart,
     einheitentyp: einheit?.einheitentyp ?? null,
+    kuendigungsverzichtBis: vertrag.kuendigungsverzicht_bis ?? null,
     hatKaution: Number(vertrag.kaution_betrag || 0) > 0 || Number(vertrag.kaution_ist || 0) > 0,
     neueAnschriftBekannt: Boolean(vertrag.neue_anschrift?.trim()),
     immobilieName: einheit?.immobilien?.name ?? "",
@@ -132,6 +145,7 @@ export const KuendigungsbestaetigungDialog = ({
 }: KuendigungsbestaetigungDialogProps) => {
   const { toast } = useToast();
   const { logActivity } = useActivityLog();
+  const queryClient = useQueryClient();
 
   const { data: vertrag, isLoading, error: ladefehler, refetch } = useQuery({
     queryKey: ["kuendigungsbestaetigung", vertragId],
@@ -155,6 +169,11 @@ export const KuendigungsbestaetigungDialog = ({
   const [freitext, setFreitext] = useState("");
   const [bemerkungen, setBemerkungen] = useState("");
   const [ausgewaehlt, setAusgewaehlt] = useState<string[]>([]);
+  // Ausdrücklich bestätigt: Ende vor dem errechneten — im Einvernehmen oder nach abweichender Frist (Abnahmeprüfung
+  // 30.11.2026, Befund 1.2; Review 30.11.2026)
+  const [abweichung, setAbweichung] = useState<FristAbweichung | null>(null);
+  const [kuendigungsart, setKuendigungsart] = useState<MieterKuendigungsart>("ordentlich");
+  const [endeWirdKorrigiert, setEndeWirdKorrigiert] = useState(false);
   // Unterschreibt, wer angemeldet ist; Buchhaltung und Entwicklung wählen. Ohne Wahl entsteht kein Schreiben.
   const { unterzeichner, unterzeichnerId, setUnterzeichnerId } = useUnterzeichnerWahl(isOpen);
 
@@ -175,6 +194,10 @@ export const KuendigungsbestaetigungDialog = ({
   // Vorbelegt wird einmal je Öffnen — ein späteres „Erneut laden" oder ein
   // Hintergrund-Refetch darf Eingaben nicht überschreiben (Review 24.09.2026).
   const vorbelegt = useRef(false);
+  const beschaeftigt = isSaving || isSending || endeWirdKorrigiert;
+  // Rückfrage vor dem Schließen, wenn etwas eingegeben wurde (Abnahmeprüfung 30.11.2026)
+  const { versucheSchliessen, eingabeErfassen, markiereGeaendert, zuruecksetzen, rueckfrageDialog } =
+    useSchliessenMitRueckfrage({ offen: isOpen, onClose, sperre: beschaeftigt });
 
   // Formular bei jedem Öffnen aus den Vertragsdaten vorbelegen
   useEffect(() => {
@@ -190,17 +213,53 @@ export const KuendigungsbestaetigungDialog = ({
     setPlzOrt(rest.join(",").trim());
     setEinheitBezeichnung(vertrag.einheitVorschlag);
     setSchreibenVom(vorbelegung?.schreibenVom ?? "");
-    setEingangAm(vorbelegung ? (vorbelegung.eingangAm ?? "") : heuteIso());
+    // Ohne Vorbelegung bleibt der Eingang leer und ist Pflicht (Review 30.11.2026): Mit „heute“ vorbelegt, sperrte ein
+    // später geöffneter Dialog ein richtiges Ende als zu früh, und „Vertragsende setzen“ schrieb einen Monat zu spät.
+    setEingangAm(vorbelegung?.eingangAm ?? "");
     setUseFreitext(false);
     setFreitext("");
     setBemerkungen("");
     setAusgewaehlt(vorausgewaehlteEmpfaenger(vertrag.mieter));
+    setKuendigungsart(vorbelegung?.kuendigungsart ?? "ordentlich");
+    setAbweichung(vorbelegung?.abweichung ?? null);
     setGespeichert(null);
     setVersendetAn(null);
   }, [isOpen, vertrag, vorbelegung]);
 
   const adressen = useMemo(() => mailadressenDerMieter(vertrag?.mieter ?? []), [vertrag]);
   const versandEmpfaenger = useMemo(() => empfaengerDerAuswahl(ausgewaehlt, adressen), [ausgewaehlt, adressen]);
+
+  /**
+   * Gesetzliche Frist ab dem Eingang (§ 573c BGB, Gewerbe § 580a, Kündigungsverzicht laut Vertrag). Bis zum 30.11.2026
+   * bestätigte der Brief jedes eingetragene Ende — Zugang 10.11., Ende 31.12. statt frühestens 28.02.: Die Bestätigung
+   * kann als Aufhebungsvertrag gelten, zwei Monatsmieten wären weg (Abnahmeprüfung 30.11.2026, Befund 1.2).
+   */
+  const mietart = mietartFuerFrist(vertrag?.vertragsart, vertrag?.einheitentyp);
+  const fristArt = fristArtDerMieterkuendigung(kuendigungsart);
+  const frist = useMemo((): EndePruefung | null => {
+    if (!vertrag?.vertragsende || !istIsoTag(eingangAm) || !istIsoTag(vertrag.vertragsende.slice(0, 10))) return null;
+    return pruefeVertragsende(vertrag.vertragsende.slice(0, 10), {
+      mietart,
+      kuendigender: "mieter",
+      zugang: eingangAm,
+      art: fristArt,
+      verzichtBis: vertrag.kuendigungsverzichtBis,
+    });
+  }, [vertrag, eingangAm, mietart, fristArt]);
+  const vorzeitig = frist?.vorzeitig ?? false;
+  const abweichungBestaetigt = abweichungTraegt(abweichung, mietart, fristArt);
+  // Was ein Schreiben verhindert — null heißt: in Ordnung
+  const fristSperre: string | null = !vertrag?.vertragsende
+    ? null
+    : !eingangAm
+      ? "Bitte angeben, wann die Kündigung bei uns eingegangen ist — davon hängt die Kündigungsfrist ab."
+      : !istIsoTag(eingangAm)
+        ? "Das Eingangsdatum ist kein gültiges Datum."
+        : eingangAm > heuteIso()
+          ? "Das Eingangsdatum liegt in der Zukunft."
+          : vorzeitig && !abweichungBestaetigt
+            ? "Das Vertragsende liegt vor Ablauf der Kündigungsfrist. Bitte das Vertragsende korrigieren oder die Abweichung ausdrücklich bestätigen."
+            : null;
 
   const pdfDaten = useMemo((): KuendigungsbestaetigungPdfData | null => {
     if (!vertrag?.vertragsende || !unterzeichner) return null;
@@ -225,9 +284,13 @@ export const KuendigungsbestaetigungDialog = ({
       neueAnschriftBekannt: vertrag.neueAnschriftBekannt,
       freitext: useFreitext ? freitext : undefined,
       bemerkungen: bemerkungen || undefined,
+      // Nur das Einvernehmen ändert den Text; eine bestätigte abweichende Frist bleibt beim neutralen „endet damit“
+      einvernehmlich: vorzeitig && abweichungBestaetigt && abweichung === "einvernehmlich",
+      fruehestesEnde: vorzeitig ? frist?.wirksamesEnde ?? null : null,
       unterzeichner,
     };
-  }, [vertrag, unterzeichner, anreden, strasse, plzOrt, einheitBezeichnung, schreibenVom, eingangAm, useFreitext, freitext, bemerkungen]);
+  }, [vertrag, unterzeichner, anreden, strasse, plzOrt, einheitBezeichnung, schreibenVom, eingangAm, useFreitext, freitext, bemerkungen,
+    vorzeitig, abweichung, abweichungBestaetigt, frist]);
 
   const vorschauErzeugen = useCallback(async () => {
     if (!pdfDaten) return;
@@ -299,6 +362,7 @@ export const KuendigungsbestaetigungDialog = ({
     const blob = pdfBlob;
     const stand = blobSignatur;
     if (!blob || !pdfDaten) throw new Error("Das Schreiben ist noch nicht erzeugt.");
+    if (fristSperre) throw new Error(fristSperre);
     if (stand !== signatur) throw new Error("Die Vorschau wird gerade aktualisiert. Bitte einen Moment warten und erneut versuchen.");
     if (gespeichert && gespeichert.signatur === stand) return gespeichert.pfad;
 
@@ -328,6 +392,8 @@ export const KuendigungsbestaetigungDialog = ({
     }
 
     setGespeichert({ pfad, signatur: stand });
+    // Gespeichert ist nichts mehr zu verwerfen — Schließen fragt nicht mehr nach
+    zuruecksetzen();
     onGespeichert?.();
     logActivity("pdf_generiert", "mietvertrag", vertragId, { typ: "Kündigungsbestätigung" });
     return pfad;
@@ -392,12 +458,45 @@ export const KuendigungsbestaetigungDialog = ({
     setUseFreitext(v => !v);
   };
 
-  const beschaeftigt = isSaving || isSending;
+  /**
+   * Setzt das Vertragsende auf das gesetzlich wirksame — derselbe Schreibweg wie beim Erfassen der Mieterkündigung
+   * (TerminationDialog, handleUploadTermination): kuendigungsdatum und ende_datum gemeinsam.
+   */
+  const vertragsendeKorrigieren = async () => {
+    const neu = frist?.wirksamesEnde;
+    if (!neu || vorgangLaeuft.current) return;
+    vorgangLaeuft.current = true;
+    setEndeWirdKorrigiert(true);
+    try {
+      const { data, error } = await supabase
+        .from("mietvertrag")
+        .update({ kuendigungsdatum: neu, ende_datum: neu, aktualisiert_am: new Date().toISOString() })
+        .eq("id", vertragId)
+        .select("id");
+      if (error) throw new Error(error.message);
+      // RLS verweigert still: 0 Zeilen sind kein Erfolg
+      if (!data || data.length === 0) throw new Error("Der Vertrag wurde nicht geändert (keine Berechtigung oder nicht gefunden).");
+      setAbweichung(null);
+      await refetch();
+      queryClient.invalidateQueries({ queryKey: ["mietvertrag-detail"] });
+      queryClient.invalidateQueries({ queryKey: ["alle-mietvertrag-immobilie"] });
+      queryClient.invalidateQueries({ queryKey: ["all-mietvertraege"] });
+      logActivity("mietvertrag_geaendert", "mietvertrag", vertragId, { vertragsende: neu, anlass: "Kündigungsfrist der Mieterkündigung" });
+      toast({ title: "Vertragsende korrigiert", description: `Das Mietverhältnis endet jetzt zum ${formatDatum(neu)}.` });
+    } catch (err) {
+      toast({ title: "Nicht korrigiert", description: err instanceof Error ? err.message : "Unbekannter Fehler", variant: "destructive" });
+    } finally {
+      vorgangLaeuft.current = false;
+      setEndeWirdKorrigiert(false);
+    }
+  };
+
   const fehltVertragsende = Boolean(vertrag) && !vertrag?.vertragsende;
 
   return (
-    <Dialog open={isOpen} onOpenChange={open => { if (!open && !beschaeftigt) onClose(); }}>
-      <DialogContent className="max-w-[95vw] w-[1400px] max-h-[95vh] h-[90vh] overflow-hidden flex flex-col p-0">
+    <>
+    <Dialog open={isOpen} onOpenChange={open => { if (!open) versucheSchliessen(); }}>
+      <DialogContent className="max-w-[95vw] w-[1400px] max-h-[95vh] h-[90vh] overflow-hidden flex flex-col p-0" {...eingabeErfassen}>
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 sm:py-4 border-b bg-background flex-shrink-0">
           <div className="flex items-center gap-3">
             <FileCheck className="h-5 w-5 text-primary" />
@@ -452,6 +551,9 @@ export const KuendigungsbestaetigungDialog = ({
                     <p><span className="text-muted-foreground">Adresse:</span> {vertrag.immobilieAdresse || "–"}</p>
                     <p><span className="text-muted-foreground">Vertragsbeginn:</span> {formatDatum(vertrag.startDatum) || "–"}</p>
                     <p><span className="text-muted-foreground">Vertragsende:</span> <strong>{formatDatum(vertrag.vertragsende)}</strong></p>
+                    {vertrag.kuendigungsverzichtBis && (
+                      <p><span className="text-muted-foreground">Kündigungsverzicht bis:</span> {formatDatum(vertrag.kuendigungsverzichtBis)}</p>
+                    )}
                   </div>
                 </div>
 
@@ -474,7 +576,7 @@ export const KuendigungsbestaetigungDialog = ({
                         <div key={m.id} className="flex items-center gap-2">
                           <Select
                             value={anreden[m.id] ?? "ohne"}
-                            onValueChange={v => setAnreden(a => ({ ...a, [m.id]: v as Anrede }))}
+                            onValueChange={v => { markiereGeaendert(); setAnreden(a => ({ ...a, [m.id]: v as Anrede })); }}
                           >
                             <SelectTrigger className="h-9 w-[150px] shrink-0" aria-label={`Anrede ${m.vorname} ${m.nachname}`}>
                               <SelectValue />
@@ -511,19 +613,95 @@ export const KuendigungsbestaetigungDialog = ({
 
                 <div>
                   <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Kündigung des Mieters</h3>
+                  <div className="mb-3">
+                    <Label className="text-xs">Art der Kündigung</Label>
+                    <Select
+                      value={kuendigungsart}
+                      onValueChange={v => { markiereGeaendert(); setKuendigungsart(v as MieterKuendigungsart); setAbweichung(null); }}
+                    >
+                      <SelectTrigger className="mt-1 h-9"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="ordentlich">Ordentliche Kündigung</SelectItem>
+                        <SelectItem value="sonderkuendigung">Sonderkündigung mit gesetzlicher Frist (§ 561, § 540 Abs. 1 S. 2 BGB)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <Label className="text-xs" htmlFor="kb-vom">Schreiben vom</Label>
                       <Input id="kb-vom" type="date" value={schreibenVom} onChange={e => setSchreibenVom(e.target.value)} className="mt-1 h-9" />
                     </div>
                     <div>
-                      <Label className="text-xs" htmlFor="kb-eingang">Eingegangen am</Label>
-                      <Input id="kb-eingang" type="date" value={eingangAm} onChange={e => setEingangAm(e.target.value)} className="mt-1 h-9" />
+                      <Label className="text-xs" htmlFor="kb-eingang">Eingegangen am *</Label>
+                      <Input
+                        id="kb-eingang"
+                        type="date"
+                        value={eingangAm}
+                        onChange={e => setEingangAm(e.target.value)}
+                        className="mt-1 h-9"
+                        aria-invalid={!eingangAm || (istIsoTag(eingangAm) && eingangAm > heuteIso())}
+                      />
                     </div>
                   </div>
                   <p className="text-xs text-muted-foreground mt-2">
-                    Leere Felder erscheinen nicht im Brief. Das Vertragsende stammt aus dem Vertrag.
+                    Das Datum des Schreibens ist freiwillig. Vom Eingang hängt die Kündigungsfrist ab. Das Vertragsende stammt aus dem Vertrag.
                   </p>
+                  {frist && !vorzeitig && (
+                    <p className="mt-2 flex items-start gap-1.5 rounded border p-2 text-xs text-muted-foreground">
+                      <CalendarCheck className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                      <span>Kündigungsfrist eingehalten. {frist.erlaeuterung}</span>
+                    </p>
+                  )}
+                  {frist && vorzeitig && (
+                    <Alert variant="destructive" className="mt-2">
+                      <AlertTriangle className="h-4 w-4" />
+                      <AlertDescription className="text-xs space-y-2">
+                        <p>{frist.meldung}</p>
+                        <p>
+                          Die Bestätigung eines früheren Endes kann als Einverständnis mit der vorzeitigen Beendigung gelten — die
+                          Miete bis zum {formatDatum(frist.wirksamesEnde)} entfiele dann.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="w-full"
+                          onClick={vertragsendeKorrigieren}
+                          disabled={beschaeftigt}
+                        >
+                          {endeWirdKorrigiert && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
+                          Vertragsende auf {formatDatum(frist.wirksamesEnde)} setzen
+                        </Button>
+                        <label className="flex items-start gap-2 cursor-pointer">
+                          <Checkbox
+                            checked={abweichung === "einvernehmlich"}
+                            onCheckedChange={an => { markiereGeaendert(); setAbweichung(an === true ? "einvernehmlich" : null); }}
+                            className="mt-0.5"
+                          />
+                          <span>
+                            Wir sind mit der vorzeitigen Beendigung zum {formatDatum(vertrag.vertragsende)} einverstanden. Der Brief
+                            bestätigt dann ein einvernehmliches Ende.
+                          </span>
+                        </label>
+                        {abweichendeFristMoeglich(mietart, fristArt) && (
+                          <label className="flex items-start gap-2 cursor-pointer">
+                            <Checkbox
+                              checked={abweichung === "frist"}
+                              onCheckedChange={an => { markiereGeaendert(); setAbweichung(an === true ? "frist" : null); }}
+                              className="mt-0.5"
+                            />
+                            <span>
+                              Abweichende Frist: {abweichendeFristText(mietart, fristArt)} Der Brief nennt das Ende dann ohne
+                              Einverständnisformel.
+                            </span>
+                          </label>
+                        )}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  {fristSperre && !vorzeitig && (
+                    <p className="mt-2 text-xs text-destructive" role="alert">{fristSperre}</p>
+                  )}
                   <div className="mt-3">
                     <Label className="text-xs" htmlFor="kb-hinweise">Ergänzende Hinweise</Label>
                     <Textarea
@@ -578,9 +756,10 @@ export const KuendigungsbestaetigungDialog = ({
                         <label key={adresse} className="flex items-center gap-2 text-sm cursor-pointer">
                           <Checkbox
                             checked={ausgewaehlt.includes(adresse)}
-                            onCheckedChange={an =>
-                              setAusgewaehlt(liste => an ? [...liste, adresse] : liste.filter(a => a !== adresse))
-                            }
+                            onCheckedChange={an => {
+                              markiereGeaendert();
+                              setAusgewaehlt(liste => an ? [...liste, adresse] : liste.filter(a => a !== adresse));
+                            }}
                           />
                           <span className="truncate">{adresse}</span>
                         </label>
@@ -599,10 +778,10 @@ export const KuendigungsbestaetigungDialog = ({
                 )}
 
                 <div className="flex flex-wrap gap-2 pb-4">
-                  <Button variant="outline" size="sm" onClick={handleDownload} disabled={!pdfUrl || !vorschauAktuell}>
+                  <Button variant="outline" size="sm" onClick={handleDownload} disabled={!pdfUrl || !vorschauAktuell || !!fristSperre}>
                     <Download className="h-4 w-4 mr-1.5" />Download
                   </Button>
-                  <Button variant="outline" size="sm" onClick={handleSpeichern} disabled={!vorschauAktuell || beschaeftigt || istGespeichert}>
+                  <Button variant="outline" size="sm" onClick={handleSpeichern} disabled={!vorschauAktuell || beschaeftigt || istGespeichert || !!fristSperre}>
                     {isSaving ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Save className="h-4 w-4 mr-1.5" />}
                     {istGespeichert ? "Gespeichert" : "Speichern"}
                   </Button>
@@ -610,13 +789,13 @@ export const KuendigungsbestaetigungDialog = ({
                     size="sm"
                     className="flex-1"
                     onClick={handleSenden}
-                    disabled={!vorschauAktuell || beschaeftigt || versandEmpfaenger.length === 0 || versendetAn !== null}
+                    disabled={!vorschauAktuell || beschaeftigt || versandEmpfaenger.length === 0 || versendetAn !== null || !!fristSperre}
                   >
                     {isSending ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : versendetAn !== null ? <CheckCircle2 className="h-4 w-4 mr-1.5" /> : <Mail className="h-4 w-4 mr-1.5" />}
                     {versendetAn !== null ? "Versendet" : <>Speichern &amp; senden</>}
                   </Button>
                 </div>
-                <Button variant="ghost" size="sm" className="w-full" onClick={onClose} disabled={beschaeftigt}>
+                <Button variant="ghost" size="sm" className="w-full" onClick={versucheSchliessen} disabled={beschaeftigt}>
                   {versendetAn !== null || istGespeichert ? "Schließen" : "Später erstellen"}
                 </Button>
               </div>
@@ -658,5 +837,7 @@ export const KuendigungsbestaetigungDialog = ({
         ) : null}
       </DialogContent>
     </Dialog>
+    {rueckfrageDialog}
+    </>
   );
 };

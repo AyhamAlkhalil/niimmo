@@ -12,12 +12,12 @@ import { MahnungErstellungModal } from "./MahnungErstellungModal";
 import { useMietvertragData } from "@/hooks/useMietvertragData";
 import { useToast } from "@/hooks/use-toast";
 import { useMietvertragMutations } from "@/hooks/useMietvertragMutations";
-import { berechneMietkontostand, nurFaelligeForderungen } from "@/utils/rueckstandsberechnung";
-import { offenePosten } from "@/utils/rueckstandSeit";
+import { berechneMietkontostand } from "@/utils/rueckstandsberechnung";
 import { MietaenderungBestaetigung } from "./rent-increase/MietaenderungBestaetigung";
 import { VormonateErhoehungBestaetigung } from "./rent-increase/VormonateErhoehungBestaetigung";
 import { getVertragsende } from "@/utils/contractUtils";
 import { useEinheitNummer } from "@/hooks/useEinheitNummer";
+import type { FristAbweichung, MieterKuendigungsart } from "@/utils/kuendigungsfristen";
 
 interface MietvertragDetailsModalProps {
   isOpen: boolean;
@@ -46,7 +46,13 @@ export default function MietvertragDetailsModal({
   const einheitData = fetchedEinheit || einheit;
   const einheitNummer = useEinheitNummer(einheitData);
   const [showBestaetigung, setShowBestaetigung] = useState(false);
-  const [bestaetigungVorbelegung, setBestaetigungVorbelegung] = useState<{ schreibenVom: string | null; eingangAm: string | null } | null>(null);
+  const [bestaetigungVorbelegung, setBestaetigungVorbelegung] = useState<{
+    schreibenVom: string | null;
+    eingangAm: string | null;
+    einvernehmlich?: boolean;
+    kuendigungsart?: MieterKuendigungsart;
+    abweichung?: FristAbweichung | null;
+  } | null>(null);
 
   // All editing state + mutations
   const mutations = useMietvertragMutations({ vertragId, vertrag, einheitData, mieter, forderungen });
@@ -288,9 +294,7 @@ export default function MietvertragDetailsModal({
             mieter: mieter as any[]
           } : null}
           rueckstand={mahnRueckstand}
-          // Die offenen Monate dahinter (§ 366 Abs. 2 BGB: die jüngsten): Das Schreiben zählt sie auf, und nur ihr
-          // Mietanteil zählt für die Schwelle der fristlosen Kündigung (Prüfung 29.10.2026)
-          offenePosten={offenePosten(nurFaelligeForderungen((forderungen || []).filter((f) => f.sollmonat), new Date()), mahnRueckstand)}
+          // Die offenen Posten bildet der Mahndialog seit dem 30.11.2026 selbst aus dem Mietkonto (Monatszuordnung)
         />
 
       </DialogContent>
