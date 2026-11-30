@@ -20,7 +20,8 @@ import { useToast } from '@/hooks/use-toast';
 import { useActivityLog } from '@/hooks/useActivityLog';
 import { aktiviereEntwurf, entwurfDateiLink, verwirfEntwurf, type EntwurfZeile } from '@/services/mietvertragEntwurfService';
 import { checkContractOverlap } from '@/utils/contractOverlapValidation';
-import { hatNamen, monateNachzuholen, rund2 } from '@/utils/mietvertrag/entwurf';
+import { hatNamen, rund2 } from '@/utils/mietvertrag/entwurf';
+import { nachzuholendeMonate } from '@/utils/sollstellungNachholen';
 import { abschliessenMoeglich, bereichFuerFeld, schrittTitel, type SchrittId } from '@/utils/mietvertrag/entwurfProzess';
 import { istPlausiblesDatum } from '@/utils/pdf/briefLayout';
 import { angelegteMieterAusAnderen, namensAufzaehlung } from '@/utils/mieterOhneVertrag';
@@ -82,7 +83,11 @@ export function AbschliessenSchritt({
   // Ein PDF aus dem Ablauf bis zum 11.11.2026 — es wandert zu den Dokumenten des Vertrags
   const pdf = entwurf?.dateien.find(x => x.art === 'entwurf_pdf') ?? null;
   const mitmieter = (entwurf?.personen ?? []).filter(p => p.rolle === 'mitmieter' && hatNamen(p));
-  const nachzuholen = d && istPlausiblesDatum(d.mietbeginn) ? monateNachzuholen(d.mietbeginn, heuteIso()) : 0;
+  // Abnahmeprüfung 30.11.2026: Die Ankündigung zählte bis heute, ohne Vertragsende und vor 01/2025 — bei einem schon
+  // beendeten Vertrag (Beginn 03/2025, Ende 08/2026) stand „21 Monate“, angelegt werden 18 (wie mietforderungen_nachholen).
+  const nachzuholen = d && istPlausiblesDatum(d.mietbeginn)
+    ? nachzuholendeMonate(d.mietbeginn, d.vertragsende || null, heuteIso())
+    : 0;
   const bestaetigungNoetig = nachzuholen > 3;
   const gesamt = d
     ? rund2(d.kaltmiete + (d.betriebskostenModus === 'inklusiv' ? 0 : d.betriebskostenVorauszahlung) + (d.heizkostenVorauszahlung ?? 0))

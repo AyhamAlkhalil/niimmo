@@ -39,6 +39,7 @@ import {
   vertragsIdsMitIban,
 } from "@/utils/zahlungenUebernahme";
 import { alleSeiten } from "@/utils/supabaseSeiten";
+import { zahlungenInvalidieren } from "@/utils/zahlungenInvalidieren";
 import { kontoauszugLesen, textAusCsvDatei, type CsvZahlung } from "@/utils/kontoauszugCsv";
 
 interface PaymentManagementProps {
@@ -653,13 +654,10 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
     setAiSammelkonten([]);
     setAiStats(null);
 
-    // Refresh queries
+    // Alle Zahlungsansichten wie nach Zuordnung und Aufteilung (Abnahmeprüfung 30.11.2026, 3.8), dazu Protokoll
+    // und Klassifizierungen des Imports
+    void zahlungenInvalidieren(queryClient);
     queryClient.invalidateQueries({ queryKey: ['csv-upload-history'] });
-    queryClient.invalidateQueries({ queryKey: ['unassigned-payments'] });
-    queryClient.invalidateQueries({ queryKey: ['zahlungen-overview'] });
-    queryClient.invalidateQueries({ queryKey: ['zahlungen'] });
-    queryClient.invalidateQueries({ queryKey: ['unzugeordnete-nebenkosten'] });
-    queryClient.invalidateQueries({ queryKey: ['zugeordnete-nebenkosten'] });
     queryClient.invalidateQueries({ queryKey: ['nebenkosten-klassifizierungen-cached'] });
 
     // Der Aufrufer meldete bisher unabhaengig vom Ergebnis Erfolg. Er braucht
@@ -911,10 +909,7 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
                             paymentId={payment.id}
                             currentKategorie={payment.kategorie}
                             currentImmobilieId={payment.immobilie_id}
-                            onUpdate={() => {
-                              queryClient.invalidateQueries({ queryKey: ['unassigned-payments'] });
-                              queryClient.invalidateQueries({ queryKey: ['zahlungen-overview'] });
-                            }}
+                            // Neu geladen wird im Editor selbst (zahlungenInvalidieren, 30.11.2026)
                             compact
                           />
                         </TableCell>

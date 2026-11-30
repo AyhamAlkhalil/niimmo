@@ -97,6 +97,121 @@ async function computePaymentHash(payment: Payment): Promise<string> {
   return hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
+// ============= AUFGETEILTE ZAHLUNGEN =============
+//
+// Abnahmeprüfung 30.11.2026 (3.5, befundliste.md:151): Beim Aufteilen (PaymentSplitModal) wird die Originalbuchung
+// gelöscht, die Teilzahlungen tragen andere Beträge. Alle Duplikatstufen unten suchen nach gleichem Betrag — ein
+// späterer, überlappender Kontoauszug legte die Originalbuchung deshalb ein zweites Mal an. Seit Migration
+// 20261130130100 steht ihr Fingerabdruck in zahlungen_aufteilungen; eine Buchung, die dazu passt, gilt als
+// vorhanden. Ohne Eintrag (oder solange die Tabelle fehlt) bleibt alles wie bisher.
+
+interface Aufteilung {
+  id: string;
+  buchungsdatum: string;
+  betrag: number | string;
+  iban: string | null;
+  verwendungszweck: string | null;
+  empfaengername: string | null;
+  teilzahlung_ids: string[] | null;
+}
+
+/** JJJJ-MM-TT um `tage` verschoben (UTC), null bei ungültigem Datum. */
+function tagVerschieben(iso: string, tage: number): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || "")) return null;
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  d.setUTCDate(d.getUTCDate() + tage);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Die Tabelle gibt es noch nicht (Function vor der Migration live) — dann wie bisher ohne diesen Abgleich. */
+function aufteilungenFehlen(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  return error.code === "42P01" || error.code === "PGRST205" ||
+    (/zahlungen_aufteilungen/.test(error.message ?? "") && /does not exist|schema cache/.test(error.message ?? ""));
+}
+
+/**
+ * Fingerabdrücke aufgeteilter Buchungen im Zeitraum des Uploads (±5 Tage wie die Duplikatstufe 3), seitenweise.
+ * null: Tabelle fehlt. Ein anderer Fehler bricht ab — ohne Bestand gälte jede aufgeteilte Buchung als neu.
+ */
+async function ladeAufteilungen(supabase: any, payments: Payment[]): Promise<Aufteilung[] | null> {
+  const tage = payments
+    .flatMap((p) => [p.buchungsdatum, p.wertstellungsdatum])
+    .filter((d): d is string => typeof d === "string" && tagVerschieben(d, 0) !== null)
+    .sort();
+  if (tage.length === 0) return [];
+  const von = tagVerschieben(tage[0], -5) as string;
+  const bis = tagVerschieben(tage[tage.length - 1], 5) as string;
+  const SEITE = 1000;
+  const zeilen: Aufteilung[] = [];
+  for (let start = 0; ; start += SEITE) {
+    const { data, error } = await supabase
+      .from("zahlungen_aufteilungen")
+      .select("id, buchungsdatum, betrag, iban, verwendungszweck, empfaengername, teilzahlung_ids")
+      .gte("buchungsdatum", von)
+      .lte("buchungsdatum", bis)
+      .order("id")
+      .range(start, start + SEITE - 1);
+    if (error) {
+      if (aufteilungenFehlen(error)) {
+        console.warn("zahlungen_aufteilungen fehlt — aufgeteilte Zahlungen werden nicht abgeglichen");
+        return null;
+      }
+      console.error("Aufteilungen nicht geladen:", error);
+      throw new Error("Aufgeteilte Zahlungen für die Duplikatprüfung konnten nicht geladen werden");
+    }
+    const seite = (data as Aufteilung[]) ?? [];
+    zeilen.push(...seite);
+    if (seite.length < SEITE) break;
+  }
+  return zeilen;
+}
+
+/**
+ * Aufgeteilte Originalbuchungen, die zu einer Importzeile passen — in denselben Stufen wie der Bestand: 1 = gleicher
+ * Tag per Hash (aus den gespeicherten Feldern, wie bei Bestandsbuchungen), 2 = gleicher Tag per IBAN/Text, 3 = ±5 Tage
+ * per IBAN/Text. Als Kennung dient die erste Teilzahlung (eine echte Zahlung; nach dem Aufheben mit abweichender
+ * Summe die zusammengeführte Zahlung), sonst die Aufteilung selbst.
+ */
+async function aufgeteilteTreffer(
+  payment: Payment,
+  hash: string,
+  aufteilungen: Aufteilung[]
+): Promise<{ treffer: string[]; stufe: number }> {
+  const gleicherBetrag = aufteilungen.filter((a) => Math.abs(Number(a.betrag) - payment.betrag) < 0.005);
+  if (gleicherBetrag.length === 0) return { treffer: [], stufe: 3 };
+  const tage = new Set([payment.buchungsdatum, payment.wertstellungsdatum].filter(Boolean) as string[]);
+  const iban = payment.iban?.trim() || "";
+  const verwendungszweck = payment.verwendungszweck?.trim() || "";
+  const kennung = (a: Aufteilung) => a.teilzahlung_ids?.[0] ?? a.id;
+  const gleicherText = (a: Aufteilung) =>
+    (a.iban ?? "").trim() === iban && (a.verwendungszweck ?? "").trim() === verwendungszweck;
+
+  const stufe1: string[] = [];
+  for (const a of gleicherBetrag.filter((x) => tage.has(x.buchungsdatum))) {
+    const h = await computePaymentHash({
+      buchungsdatum: a.buchungsdatum,
+      betrag: payment.betrag,
+      iban: (a.iban ?? "").trim(),
+      verwendungszweck: (a.verwendungszweck ?? "").trim(),
+      empfaengername: (a.empfaengername ?? "").trim(),
+    });
+    if (h === hash) stufe1.push(kennung(a));
+  }
+  if (stufe1.length > 0) return { treffer: stufe1, stufe: 1 };
+
+  const stufe2 = gleicherBetrag.filter((a) => tage.has(a.buchungsdatum) && gleicherText(a)).map(kennung);
+  if (stufe2.length > 0) return { treffer: stufe2, stufe: 2 };
+
+  const von = tagVerschieben(payment.buchungsdatum, -5);
+  const bis = tagVerschieben(payment.buchungsdatum, 5);
+  const stufe3 = von && bis
+    ? gleicherBetrag.filter((a) => a.buchungsdatum >= von && a.buchungsdatum <= bis && gleicherText(a)).map(kennung)
+    : [];
+  return { treffer: stufe3, stufe: 3 };
+}
+
 // ============= INTERFACES =============
 
 interface Payment {
@@ -657,6 +772,10 @@ function namensVarianten(name: string): string[] {
  * überweist seit 2025 seine Monatsmiete mit „Kaution“ im Verwendungszweck (22 Zahlungen, Kaution seit
  * Langem voll). Seit der Regel vom 27.10. wären sie als Kaution gebucht worden und die Miete hätte
  * als Rückstand gegolten. Eine Rückzahlung (negativ) bleibt Kaution.
+ *
+ * Eine Rückzahlung mit „Kaution“ im Text ist Kaution, gleich wie hoch (Abnahmeprüfung 30.11.2026, 3.3): Sie trägt
+ * oft Zinsen — −1.563,40 € bei 1.500 € Kaution lag über der Obergrenze Kaution + 5 €, wurde „Miete“ und erhöhte den
+ * Rückstand um 1.563,40 €.
  */
 function istKautionsbuchung(
   verwendungszweck: string,
@@ -664,8 +783,10 @@ function istKautionsbuchung(
   kaution: number | null | undefined,
   kautionIst?: number | null
 ): boolean {
-  if (!/kaution|depot|sicherheitsleistung/.test((verwendungszweck || "").toLowerCase())) return false;
+  const text = (verwendungszweck || "").toLowerCase();
+  if (!/kaution|depot|sicherheitsleistung/.test(text)) return false;
   if (!kaution || kaution <= 0) return false;
+  if (betrag < 0 && text.includes("kaution")) return true;
   const b = Math.abs(betrag);
   if (betrag > 0 && kautionIst != null && kautionIst >= kaution - BETRAG_TOLERANZ) return false;
   return b > 0 && b <= kaution + BETRAG_TOLERANZ;
@@ -1236,6 +1357,25 @@ function matchPaymentByRules(payment: Payment, contracts: ContractInfo[], sonder
   return null;
 }
 
+/**
+ * Abbuchungen (Betrag < 0) nie als „Miete“ vorauswählen — gleich aus welchem Abgleich (IBAN, Stichwort, Name,
+ * Sonderfall-Regel, Jobcenter, KI); höchstens als unsicherer Vorschlag (Abnahmeprüfung 30.11.2026, 3.3).
+ *
+ * Bis dahin ging „Reparatur Therme Wohnung Schneider −480 €“ über den Namen als Miete an den Vertrag Schneider,
+ * grün vorausgewählt: Der Rückstand des Mieters stieg um 480 €. Eine Rücklastschrift trägt ihre eigene Kategorie,
+ * eine Kautionsrückzahlung „Mietkaution“ (istKautionsbuchung) — beide bleiben, wie sie sind.
+ */
+function abbuchungNurAlsVorschlag(ergebnis: ProcessedPayment): ProcessedPayment {
+  if (!(ergebnis.betrag < 0) || ergebnis.kategorie !== "Miete") return ergebnis;
+  if (ergebnis.selected === false && (ergebnis.confidence ?? 0) <= 50) return ergebnis;
+  return {
+    ...ergebnis,
+    selected: false,
+    confidence: Math.min(ergebnis.confidence ?? 0, 50),
+    zuordnungsgrund: `${ergebnis.zuordnungsgrund} — Abbuchung: als Miete nur vorgeschlagen, bitte prüfen`,
+  };
+}
+
 // ============= BG-ZAHLUNG REGELBASIERTES MATCHING =============
 
 /**
@@ -1725,7 +1865,16 @@ serve(async (req) => {
       else gruppen.set(item.hash, [item]);
     }
     const uniqueInBatch = [...gruppen.values()].map(gruppe => gruppe[0]);
-    
+
+    // Hinweise an die Prüfmaske (Sammelkonten unten, aufgeteilte Zahlungen hier)
+    const warnungen: string[] = [];
+
+    // Fingerabdrücke aufgeteilter Originalbuchungen (Abnahmeprüfung 30.11.2026, 3.5) — einmal für den ganzen Upload
+    const aufteilungen = await ladeAufteilungen(supabase, payments);
+    if (aufteilungen === null) {
+      warnungen.push("Aufgeteilte Zahlungen konnten diesmal nicht abgeglichen werden. Eine schon aufgeteilte Buchung kann erneut erscheinen — bitte in der Prüfmaske abwählen.");
+    }
+
     // Schritt 3: DB-Duplikatsprüfung (bestehend + Hash-Vergleich), je Gruppe alle Treffer
     const bestandsTreffer = await Promise.all(
       uniqueInBatch.map(async ({ payment, hash }) => {
@@ -1815,6 +1964,15 @@ serve(async (req) => {
           }
         }
 
+        // Aufgeteilte Originalbuchung (3.5): zählt, wenn der Bestand nichts oder nur Schwächeres gefunden hat
+        if (aufteilungen && aufteilungen.length > 0) {
+          const geteilt = await aufgeteilteTreffer(payment, hash, aufteilungen);
+          if (geteilt.treffer.length > 0 && (treffer.length === 0 || geteilt.stufe < stufe)) {
+            treffer = geteilt.treffer;
+            stufe = geteilt.stufe;
+          }
+        }
+
         return { hash, treffer: [...new Set(treffer)], stufe };
       })
     );
@@ -1860,7 +2018,8 @@ serve(async (req) => {
             durchschnittliche_konfidenz: 0
           },
           results: [],
-          duplicates
+          duplicates,
+          warnungen
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
@@ -1869,7 +2028,6 @@ serve(async (req) => {
     // IBANs, die fuer mehrere fremde, nicht verbundene Vertraege gezahlt haben, zaehlen nicht als
     // Mieterkonto (28.10.2026). Scheitert der Verlauf auch nach Wiederholung, laeuft der Import ohne
     // diese Erkennung weiter; die App zeigt die Warnung und traegt dann keine Bankkonten nach.
-    const warnungen: string[] = [];
     let verlauf = new Map<string, Set<string>>();
     let sammelkontenGeprueft = true;
     try {
@@ -1996,6 +2154,9 @@ serve(async (req) => {
         selected: false
       });
     }
+
+    // Abbuchungen nie als Miete vorauswählen (Abnahmeprüfung 30.11.2026, 3.3) — an einer Stelle für alle Pfade
+    for (let i = 0; i < results.length; i++) results[i] = abbuchungNurAlsVorschlag(results[i]);
 
     // Statistics
     const stats = {

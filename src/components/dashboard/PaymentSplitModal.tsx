@@ -11,7 +11,81 @@ import { Trash2, Plus, ArrowRightLeft, Pencil, Undo2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { loeschSperrgrund, umbuchungSperrMeldung } from "@/utils/nebenkostenUmbuchung";
+import { zahlungenInvalidieren } from "@/utils/zahlungenInvalidieren";
+import { aufteilungEntfaellt, aufteilungsEintrag } from "@/utils/zahlungsAufteilung";
+
+// zahlungen_aufteilungen (Migration 20261130130100) steht erst nach dem Neuerzeugen in types.ts — bis dahin ohne Tabellentyp
+const aufteilungenTabelle = () => (supabase as unknown as SupabaseClient).from("zahlungen_aufteilungen");
+
+/**
+ * Fingerabdruck der Originalbuchung merken, damit process-payments sie beim nächsten, überlappenden Kontoauszug als
+ * vorhanden erkennt (Abnahmeprüfung 30.11.2026, 3.5). Eine erneute Aufteilung behält die Kennung und schreibt nur
+ * die Teilzahlungen neu. Liefert false, wenn das nicht gelang — die Aufteilung selbst steht dann trotzdem.
+ */
+async function aufteilungMerken(
+  splitGruppe: string,
+  original: Parameters<typeof aufteilungsEintrag>[1],
+  teilzahlungIds: string[]
+): Promise<boolean> {
+  // Die Aufteilung ist hier schon gespeichert: Ein Fehler darf sie nicht als gescheitert melden
+  try {
+    const eintrag = aufteilungsEintrag(splitGruppe, original, teilzahlungIds);
+    if (!eintrag) return false;
+    const { data, error } = await aufteilungenTabelle().upsert(eintrag, { onConflict: "split_gruppe" }).select("id");
+    if (error || !data?.length) {
+      console.error("[Aufteilen] Fingerabdruck nicht gespeichert:", error?.message ?? "keine Zeile");
+      return false;
+    }
+    return true;
+  } catch (e: unknown) {
+    console.error("[Aufteilen] Fingerabdruck nicht gespeichert:", e instanceof Error ? e.message : e);
+    return false;
+  }
+}
+
+/**
+ * Fingerabdruck beim Aufheben der Aufteilung (3.5, Review 30.11.2026 S2): Entspricht die zusammengeführte Summe der
+ * Originalbuchung, steht diese wieder in zahlungen und der Eintrag entfällt. Weicht sie ab (eine Teilzahlung wurde
+ * inzwischen gelöscht oder geändert, beim Aufteilen sind 2 Cent Rundung zugelassen), bleibt er und zeigt auf die
+ * zusammengeführte Zahlung — sonst käme die Originalbuchung beim nächsten Import doppelt herein.
+ */
+async function aufteilungAufheben(
+  splitGruppe: string | null,
+  zusammengefuehrt: number,
+  neueZahlungId: string
+): Promise<{ status: "entfernt" | "behalten" | "ohne" | "fehler"; originalBetrag?: number }> {
+  if (!splitGruppe) return { status: "ohne" };
+  try {
+    const { data: eintrag, error } = await aufteilungenTabelle()
+      .select("id, betrag")
+      .eq("split_gruppe", splitGruppe)
+      .maybeSingle();
+    if (error) throw error;
+    if (!eintrag) return { status: "ohne" };
+    const originalBetrag = Number(eintrag.betrag);
+    if (aufteilungEntfaellt(zusammengefuehrt, eintrag.betrag)) {
+      const { error: loeschFehler } = await aufteilungenTabelle().delete().eq("id", eintrag.id);
+      if (loeschFehler) throw loeschFehler;
+      return { status: "entfernt", originalBetrag };
+    }
+    const { data: geaendert, error: aenderFehler } = await aufteilungenTabelle()
+      .update({ teilzahlung_ids: [neueZahlungId] })
+      .eq("id", eintrag.id)
+      .select("id");
+    if (aenderFehler) throw aenderFehler;
+    if (!geaendert?.length) throw new Error("keine Zeile geändert");
+    return { status: "behalten", originalBetrag };
+  } catch (e: unknown) {
+    console.error("[Aufteilung aufheben] Fingerabdruck nicht bereinigt:", e instanceof Error ? e.message : e);
+    return { status: "fehler" };
+  }
+}
+
+const OHNE_FINGERABDRUCK_HINWEIS =
+  "Für den nächsten Kontoauszug ist sie aber nicht vorgemerkt: Enthält ein späterer Import diesen Buchungstag noch einmal, " +
+  "erscheint die Originalbuchung erneut — dann bitte in der Prüfmaske abwählen.";
 
 interface PaymentSplit {
   id: string;
@@ -115,16 +189,10 @@ export function PaymentSplitModal({
   );
   const [isLoading, setIsLoading] = useState(false);
 
-  // Nach jeder Änderung an den Zahlungen. Bis zum 28.10.2026 fehlte ['rueckstaende']: Die
-  // Rückstandsübersicht zeigte nach dem Aufteilen oder Aufheben noch den alten Stand.
-  const zahlungsAnsichtenNeuLaden = () =>
-    Promise.allSettled([
-      queryClient.invalidateQueries({ queryKey: ["zahlungen-detail", vertragId] }),
-      queryClient.invalidateQueries({ queryKey: ["mietvertrag-details", vertragId] }),
-      queryClient.invalidateQueries({ queryKey: ["mietforderungen", vertragId] }),
-      queryClient.invalidateQueries({ queryKey: ["zahlungen"] }),
-      queryClient.invalidateQueries({ queryKey: ["rueckstaende"] }),
-    ]);
+  // Nach jeder Änderung an den Zahlungen. Bis zum 28.10.2026 fehlte ['rueckstaende']; bis zum 30.11.2026 die
+  // Übersicht im Zahlungsarbeitsplatz, und die Vertragsansicht stand wegen des Tippfehlers 'mietvertrag-details'
+  // nie auf der Liste (Abnahmeprüfung 3.8). Jetzt dieselbe Liste wie Zuordnung und Arbeitsplatz.
+  const zahlungsAnsichtenNeuLaden = () => zahlungenInvalidieren(queryClient);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -327,10 +395,23 @@ export function PaymentSplitModal({
         throw new Error(umbuchungSperrMeldung(deleteError) ?? `Fehler beim Aktualisieren: ${deleteError.message}`);
       }
 
-      toast({
-        title: editMode ? "Aufteilung gespeichert" : "Erfolgreich aufgeteilt",
-        description: `Zahlung in ${splits.length} Teilzahlungen aufgeteilt.`,
-      });
+      // Erst nach dem Löschen des Originals: Scheitert das Aufteilen, gibt es keinen Fingerabdruck ohne Aufteilung
+      const gemerkt = await aufteilungMerken(splitTimestamp, originalPaymentData, (insertedPayments ?? []).map((p) => p.id));
+
+      // Nur ein Toast (TOAST_LIMIT 1): fehlt der Fingerabdruck, ersetzt der Hinweis die Erfolgsmeldung
+      toast(
+        gemerkt
+          ? {
+              title: editMode ? "Aufteilung gespeichert" : "Erfolgreich aufgeteilt",
+              description: `Zahlung in ${splits.length} Teilzahlungen aufgeteilt.`,
+            }
+          : {
+              title: "Aufgeteilt – bitte beim nächsten Import prüfen",
+              description: `Zahlung in ${splits.length} Teilzahlungen aufgeteilt. ${OHNE_FINGERABDRUCK_HINWEIS}`,
+              variant: "destructive",
+              duration: 30000,
+            }
+      );
 
       await zahlungsAnsichtenNeuLaden();
 
@@ -415,10 +496,31 @@ export function PaymentSplitModal({
         throw new Error(umbuchungSperrMeldung(deleteError) ?? `Fehler beim Löschen der Teilzahlungen: ${deleteError.message}`);
       }
 
-      toast({
-        title: "Aufteilung aufgehoben",
-        description: `${existingSplitPayments.length} Teilzahlungen wurden zu einer Zahlung von ${formatBetrag(totalAmount)} zusammengeführt.`,
-      });
+      // Steht die Originalbuchung wieder in zahlungen, entfällt ihr Fingerabdruck (3.5); ein stehengebliebener Eintrag
+      // ließe beim Import eine zweite, gleiche Buchung als vorhanden gelten. Weicht die Summe ab, bleibt er (S2).
+      const vermerk = await aufteilungAufheben(meta.timestamp, totalAmount, insertedRow.id);
+      const zusammengefuehrtText = `${existingSplitPayments.length} Teilzahlungen wurden zu einer Zahlung von ${formatBetrag(totalAmount)} zusammengeführt.`;
+
+      toast(
+        vermerk.status === "entfernt" || vermerk.status === "ohne"
+          ? { title: "Aufteilung aufgehoben", description: zusammengefuehrtText }
+          : vermerk.status === "behalten"
+            ? {
+                title: "Aufteilung aufgehoben – Betrag weicht ab",
+                description:
+                  `${zusammengefuehrtText} Die ursprüngliche Buchung lautete auf ${formatBetrag(vermerk.originalBetrag ?? 0)}. ` +
+                  "Der Vermerk für den Kontoauszug-Import bleibt deshalb stehen, damit sie beim nächsten Import nicht doppelt erscheint.",
+                duration: 30000,
+              }
+            : {
+                title: "Aufteilung aufgehoben – Vermerk bleibt",
+                description:
+                  `${zusammengefuehrtText} Der Vermerk für den Kontoauszug-Import ließ sich nicht bereinigen; ` +
+                  "eine zweite, gleiche Buchung an diesem Tag würde beim Import als vorhanden übersprungen.",
+                variant: "destructive",
+                duration: 30000,
+              }
+      );
 
       await zahlungsAnsichtenNeuLaden();
 

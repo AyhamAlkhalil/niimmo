@@ -7,6 +7,8 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { KATEGORIE_PUNKT_KLASSEN, KATEGORIE_TON_KLASSEN, ZAHLUNG_KATEGORIEN, kategorieTon } from "@/utils/zahlungKategorie";
 import { pruefeUmbuchung } from "@/hooks/useNebenkostenDaten";
+import { pruefeEineZahlungGeaendert } from "@/utils/zahlungAendern";
+import { zahlungenInvalidieren } from "@/utils/zahlungenInvalidieren";
 
 interface PaymentKategorieEditorProps {
   paymentId: string;
@@ -92,23 +94,19 @@ export function PaymentKategorieEditor({
         ...("immobilie_id" in updateData ? { immobilieId: updateData.immobilie_id as string } : {}),
       });
 
-      const { error } = await supabase
-        .from('zahlungen')
-        .update(updateData)
-        .eq('id', paymentId);
-      
-      if (error) throw error;
+      // Abnahmeprüfung 30.11.2026 (3.8): Ein Update ohne Treffer (Zahlung inzwischen gelöscht oder aufgeteilt)
+      // meldete „Kategorie geändert“ — jetzt zählt die Trefferzahl
+      pruefeEineZahlungGeaendert(
+        await supabase
+          .from('zahlungen')
+          .update(updateData)
+          .eq('id', paymentId)
+          .select('id')
+      );
     },
-    onSuccess: (_, newKategorie) => {
-      queryClient.invalidateQueries({ queryKey: ['zahlungen-overview'] });
-      queryClient.invalidateQueries({ queryKey: ['unassigned-payments'] });
-      // Nebenkosten-Queries nur invalidieren wenn Kategorie gewechselt hat
-      if (['Nebenkosten', 'Nichtmiete'].includes(newKategorie) ||
-          ['Nebenkosten', 'Nichtmiete'].includes(currentKategorie || '')) {
-        queryClient.invalidateQueries({ queryKey: ['unzugeordnete-nebenkosten'] });
-        queryClient.invalidateQueries({ queryKey: ['zugeordnete-nebenkosten'] });
-        queryClient.invalidateQueries({ queryKey: ['immobilie-nebenkosten-zahlungen'] });
-      }
+    onSuccess: () => {
+      // Alle Zahlungsansichten (Arbeitsplatz, Vertrag, Rückstände, Nebenkosten) — dieselbe Liste wie Zuordnung und Aufteilung
+      void zahlungenInvalidieren(queryClient);
       onUpdate?.();
     },
     onError: (error: unknown) => {

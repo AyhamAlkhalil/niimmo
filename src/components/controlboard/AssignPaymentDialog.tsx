@@ -13,6 +13,8 @@ import { format, isValid, parseISO } from "date-fns";
 import { useActivityLog } from "@/hooks/useActivityLog";
 import { getVertragsende } from "@/utils/contractUtils";
 import { kategorieBeiVertragszuordnung } from "@/utils/zuordnungsvorschlaege";
+import { pruefeEineZahlungGeaendert } from "@/utils/zahlungAendern";
+import { zahlungenInvalidieren } from "@/utils/zahlungenInvalidieren";
 
 interface AssignPaymentDialogProps {
   open: boolean;
@@ -140,18 +142,21 @@ export function AssignPaymentDialog({ open, onOpenChange, payment }: AssignPayme
 
     setIsAssigning(true);
     try {
-      const { error } = await supabase
-        .from('zahlungen')
-        .update({
-          mietvertrag_id: contractId,
-          immobilie_id: null,
-          // Am Vertrag zählt nur eine Vertragskategorie; Nebenkosten, Nichtmiete, Ignorieren und
-          // „ohne“ werden Miete (kategorieBeiVertragszuordnung)
-          kategorie: kategorieBeiVertragszuordnung(payment.kategorie) as never,
-        })
-        .eq('id', payment.id);
-
-      if (error) throw error;
+      // Abnahmeprüfung 30.11.2026 (3.8): Trifft das Update keine Zeile (Zahlung inzwischen gelöscht oder
+      // aufgeteilt), meldete der Dialog trotzdem Erfolg — jetzt zählt die Trefferzahl
+      pruefeEineZahlungGeaendert(
+        await supabase
+          .from('zahlungen')
+          .update({
+            mietvertrag_id: contractId,
+            immobilie_id: null,
+            // Am Vertrag zählt nur eine Vertragskategorie; Nebenkosten, Nichtmiete, Ignorieren und
+            // „ohne“ werden Miete (kategorieBeiVertragszuordnung)
+            kategorie: kategorieBeiVertragszuordnung(payment.kategorie) as never,
+          })
+          .eq('id', payment.id)
+          .select('id')
+      );
 
       toast({
         title: "Zahlung zugeordnet",
@@ -165,14 +170,8 @@ export function AssignPaymentDialog({ open, onOpenChange, payment }: AssignPayme
         empfaenger: payment.empfaengername ?? null,
       });
 
-      // Refresh queries parallel
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['unassigned-payments'] }),
-        queryClient.invalidateQueries({ queryKey: ['zahlungen'] }),
-        queryClient.invalidateQueries({ queryKey: ['immobilien-zahlungen'] }),
-        queryClient.invalidateQueries({ queryKey: ['unzugeordnete-nebenkosten'] }),
-        queryClient.invalidateQueries({ queryKey: ['zugeordnete-nebenkosten'] }),
-      ]);
+      // Alle Zahlungsansichten, auch die 2 Minuten frisch gehaltene Übersicht (3.8)
+      await zahlungenInvalidieren(queryClient);
       onOpenChange(false);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : "Die Zahlung konnte nicht zugeordnet werden.";
@@ -191,15 +190,16 @@ export function AssignPaymentDialog({ open, onOpenChange, payment }: AssignPayme
 
     setIsAssigning(true);
     try {
-      const { error } = await supabase
-        .from('zahlungen')
-        .update({ 
-          immobilie_id: propertyId,
-          mietvertrag_id: null 
-        })
-        .eq('id', payment.id);
-
-      if (error) throw error;
+      pruefeEineZahlungGeaendert(
+        await supabase
+          .from('zahlungen')
+          .update({
+            immobilie_id: propertyId,
+            mietvertrag_id: null,
+          })
+          .eq('id', payment.id)
+          .select('id')
+      );
 
       toast({
         title: "Zahlung zugeordnet",
@@ -213,14 +213,8 @@ export function AssignPaymentDialog({ open, onOpenChange, payment }: AssignPayme
         empfaenger: payment.empfaengername ?? null,
       });
 
-      // Refresh queries parallel
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['unassigned-payments'] }),
-        queryClient.invalidateQueries({ queryKey: ['zahlungen'] }),
-        queryClient.invalidateQueries({ queryKey: ['immobilien-zahlungen'] }),
-        queryClient.invalidateQueries({ queryKey: ['unzugeordnete-nebenkosten'] }),
-        queryClient.invalidateQueries({ queryKey: ['zugeordnete-nebenkosten'] }),
-      ]);
+      // Alle Zahlungsansichten, auch die 2 Minuten frisch gehaltene Übersicht (3.8)
+      await zahlungenInvalidieren(queryClient);
       onOpenChange(false);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : "Die Zahlung konnte nicht zugeordnet werden.";
@@ -239,21 +233,16 @@ export function AssignPaymentDialog({ open, onOpenChange, payment }: AssignPayme
 
     setIsAssigning(true);
     try {
-      const { error } = await supabase
-        .from('zahlungen')
-        .update({ kategorie: 'Nichtmiete' })
-        .eq('id', payment.id);
-
-      if (error) throw error;
+      pruefeEineZahlungGeaendert(
+        await supabase.from('zahlungen').update({ kategorie: 'Nichtmiete' }).eq('id', payment.id).select('id')
+      );
 
       toast({
         title: "Als Nichtmiete kategorisiert",
         description: "Die Zahlung wurde als sonstige Zahlung markiert.",
       });
 
-      // Refresh queries
-      await queryClient.invalidateQueries({ queryKey: ['unassigned-payments'] });
-      
+      await zahlungenInvalidieren(queryClient);
       onOpenChange(false);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : "Die Kategorisierung konnte nicht durchgeführt werden.";
@@ -272,28 +261,23 @@ export function AssignPaymentDialog({ open, onOpenChange, payment }: AssignPayme
 
     setIsAssigning(true);
     try {
-      const { error } = await supabase
-        .from('zahlungen')
-        .update({ 
-          mietvertrag_id: null,
-          immobilie_id: null 
-        })
-        .eq('id', payment.id);
-
-      if (error) throw error;
+      pruefeEineZahlungGeaendert(
+        await supabase
+          .from('zahlungen')
+          .update({
+            mietvertrag_id: null,
+            immobilie_id: null,
+          })
+          .eq('id', payment.id)
+          .select('id')
+      );
 
       toast({
         title: "Zuordnung aufgehoben",
         description: "Die Zahlung wurde von allen Zuordnungen getrennt.",
       });
 
-      // Refresh queries parallel
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['unassigned-payments'] }),
-        queryClient.invalidateQueries({ queryKey: ['zahlungen'] }),
-        queryClient.invalidateQueries({ queryKey: ['immobilien-zahlungen'] }),
-        queryClient.invalidateQueries({ queryKey: ['immobilien-nebenkosten'] }),
-      ]);
+      await zahlungenInvalidieren(queryClient);
       onOpenChange(false);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : "Die Zuordnung konnte nicht aufgehoben werden.";

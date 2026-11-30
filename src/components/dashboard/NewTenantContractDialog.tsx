@@ -28,6 +28,9 @@ import { einheitZaehlerarten, type ObjektZaehlerKonfiguration } from "@/utils/za
 import { parseZaehlerstand } from "@/utils/zaehlerstandUtils";
 import { zaehlerstandHistorienZeilen, type ZaehlerstandAenderungen } from "@/utils/vertragZaehlerstaende";
 import { zaehlerAnsichtenAktualisieren } from "@/lib/zaehlerAblesung";
+import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
+import { berlinerKalendertag } from "@/utils/mahnungVersand";
+import { nachholErfolgText, nachholHinweis, nachzuholendeMonate } from "@/utils/sollstellungNachholen";
 
 /** Eine nie ausgefüllte Karte im Reiter „Neue Mieter" — zählt nicht und sperrt nichts. */
 const istLeererNeuerMieter = (t: NewTenant) =>
@@ -98,6 +101,12 @@ export const NewTenantContractDialog = ({
   const [activeTab, setActiveTab] = useState("new-tenant");
   const [isLoading, setIsLoading] = useState(false);
   const [step, setStep] = useState<'tenant' | 'contract' | 'documents' | 'upload'>('tenant');
+  // Abnahmeprüfung 30.11.2026: Escape oder Klick daneben verwarf alle Eingaben ohne Rückfrage
+  const { versucheSchliessen, eingabeErfassen, markiereGeaendert, rueckfrageDialog } = useSchliessenMitRueckfrage({
+    offen: isOpen,
+    onClose,
+    sperre: isLoading,
+  });
   
   // New tenant form state
   const [newTenants, setNewTenants] = useState<NewTenant[]>([{
@@ -243,6 +252,7 @@ export const NewTenantContractDialog = ({
   };
 
   const updateNewTenant = (index: number, field: keyof NewTenant, value: string | boolean) => {
+    markiereGeaendert();
     const updated = [...newTenants];
     if (field === 'istUnternehmen') {
       updated[index][field] = value as boolean;
@@ -272,6 +282,7 @@ export const NewTenantContractDialog = ({
   };
 
   const toggleExistingTenant = (tenantId: string) => {
+    markiereGeaendert();
     if (selectedTenantIds.includes(tenantId) && hauptWahl?.art === 'bestand' && hauptWahl.id === tenantId) setHauptWahl(null);
     setSelectedTenantIds(prev => 
       prev.includes(tenantId) 
@@ -320,6 +331,7 @@ export const NewTenantContractDialog = ({
 
   const handleFileUpload = async (files: FileList | File[] | null) => {
     if (files && files.length > 0) {
+      markiereGeaendert();
       const newFiles = Array.from(files);
       setUploadedFiles(prev => [...prev, ...newFiles]);
       
@@ -670,9 +682,18 @@ export const NewTenantContractDialog = ({
       // Step 5b: Forderungen seit Mietbeginn — wie beim Aktivieren eines Entwurfs. Bis zum 27.10.2026
       // entstand für einen rückwirkend erfassten Vertrag (Beginn 01.09., erfasst 27.10.) nie eine
       // Septemberforderung; der Rückstand war still zu niedrig.
-      const { error: nachholFehler } = await supabase.rpc('mietforderungen_nachholen', { p_mietvertrag_id: contractResult.id });
+      // Seit dem 30.11.2026 (Abnahmeprüfung 3.1) auch für einen schon beendeten Vertrag; die Meldung nennt die Zahl
+      // der Monate. Entstanden weniger als nach Beginn und Ende zu erwarten, warnt sie statt „✅“ — bis dahin meldete
+      // sie für Beginn 01.03.2025 und Ende 31.08.2026 Erfolg, obwohl keine einzige Forderung angelegt war.
+      const { data: nachgeholt, error: nachholFehler } = await supabase.rpc('mietforderungen_nachholen', { p_mietvertrag_id: contractResult.id });
       if (nachholFehler) {
         hinweise.push('Die Forderungen seit Mietbeginn konnten nicht angelegt werden — bitte in der Vertragsansicht prüfen.');
+      } else {
+        const fehlend = nachholHinweis(
+          nachgeholt,
+          nachzuholendeMonate(contractData.start_datum, contractData.ende_datum || null, berlinerKalendertag())
+        );
+        if (fehlend) hinweise.push(fehlend);
       }
 
       // Step 6: Upload documents if any
@@ -735,7 +756,7 @@ export const NewTenantContractDialog = ({
         ? { title: "Mietvertrag angelegt — bitte prüfen", description: hinweise.join(' '), variant: "destructive" }
         : {
             title: "✅ Mietvertrag erfolgreich erstellt!",
-            description: `Vertrag wurde mit ${tenantIds.length} Mieter${tenantIds.length > 1 ? 'n' : ''} verknüpft und alle Daten gespeichert.`,
+            description: `Vertrag wurde mit ${tenantIds.length} Mieter${tenantIds.length > 1 ? 'n' : ''} verknüpft und alle Daten gespeichert. ${nachholErfolgText(nachgeholt)}`,
           });
       
       onClose();
@@ -919,6 +940,7 @@ export const NewTenantContractDialog = ({
                     value={istLeererNeuerMieter(tenant) ? '' : istHauptmieterKarte(index) ? 'hauptmieter' : 'mitmieter'}
                     disabled={istLeererNeuerMieter(tenant)}
                     onValueChange={(value) => {
+                      markiereGeaendert();
                       if (value === 'hauptmieter') setHauptWahl({ art: 'karte', karte: index });
                     }}
                   >
@@ -1029,6 +1051,7 @@ export const NewTenantContractDialog = ({
                           className="h-7 whitespace-nowrap text-xs"
                           onClick={(e) => {
                             e.stopPropagation();
+                            markiereGeaendert();
                             setHauptWahl({ art: 'bestand', id: tenant.id });
                           }}
                         >
@@ -1185,7 +1208,10 @@ export const NewTenantContractDialog = ({
         <Switch
           id="lastschrift"
           checked={contractData.lastschrift}
-          onCheckedChange={(checked) => setContractData(prev => ({ ...prev, lastschrift: checked }))}
+          onCheckedChange={(checked) => {
+            markiereGeaendert();
+            setContractData(prev => ({ ...prev, lastschrift: checked }));
+          }}
         />
         <Label htmlFor="lastschrift">SEPA-Lastschrift aktivieren</Label>
       </div>
@@ -1517,8 +1543,9 @@ export const NewTenantContractDialog = ({
   );
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+    <>
+    <Dialog open={isOpen} onOpenChange={(offen) => !offen && versucheSchliessen()}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto" {...eingabeErfassen}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Building2 className="h-5 w-5" />
@@ -1646,7 +1673,7 @@ export const NewTenantContractDialog = ({
               onClick={() => {
                 if (inputMode === 'upload') {
                   if (step === 'upload') {
-                    onClose();
+                    versucheSchliessen();
                   } else if (step === 'contract') {
                     setStep('upload');
                   } else {
@@ -1654,7 +1681,7 @@ export const NewTenantContractDialog = ({
                   }
                 } else {
                   if (step === 'tenant') {
-                    onClose();
+                    versucheSchliessen();
                   } else if (step === 'contract') {
                     setStep('tenant');
                   } else {
@@ -1710,5 +1737,7 @@ export const NewTenantContractDialog = ({
         </div>
       </DialogContent>
     </Dialog>
+    {rueckfrageDialog}
+    </>
   );
 };
