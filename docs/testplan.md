@@ -81,6 +81,20 @@ Einstieg: Dashboard → „Übergabe"
       jetzt senden, danach steht dort „Versendet an … am …" (auch über Dokumente → „Versenden")
 - [ ] ❓ **Belastungstest**: 30, dann 100 Fotos in einem Protokoll → wo wird es langsam, wo bricht der Mailversand?
 
+**Auf einem echten iPhone (Safari) — seit 30.11.2026, im Headless-Chrome nur nachgestellt:**
+
+- [ ] 📱 Zählernummer und Zählerstand von Strom bis Warmwasser nacheinander tippen → das aktive Feld bleibt über der
+      Tastatur sichtbar, auch beim Wechsel Text-/Zifferntastatur; nichts springt in einen anderen Abschnitt
+- [ ] 📱 Mitten in der Übergabe zur Kamera-App wechseln, 2–3 Fotos aufnehmen, zurück zu Safari, Fotos aus der
+      Mediathek wählen; mehrmals wiederholen → lädt Safari neu, steht der Dialog am selben Schritt mit allen Eingaben
+      und Fotos (ohne „Einzug oder Auszug wählen“)
+- [ ] 📱 Flugmodus an, Foto aufnehmen → Kachel „wartet auf Verbindung“, Statuszeile nennt es; Seite neu laden → Foto
+      wartet weiter; Flugmodus aus → lädt von selbst hoch
+- [ ] 📱 Versorger benachrichtigen (Objekt mit Strom, Gas, Wasser) → alle mit Adresse angehakt, „3 E-Mails senden“ ohne
+      Scrollen sichtbar, Antippen der Zeile wählt ab; danach im Abschluss je Versorger „benachrichtigt“ oder der Grund
+- [ ] 📱 Nach dem Speichern Seite neu laden → der Versand des Protokolls öffnet sich; schließen → ein weiteres Neuladen
+      führt nicht mehr in die Übergabe
+
 > Es gibt keine Fotogrenze. Das ist die wichtigste offene Frage aus D2 — bitte hier bewusst ausreizen und
 > festhalten, ab welcher Anzahl es unbrauchbar wird.
 
