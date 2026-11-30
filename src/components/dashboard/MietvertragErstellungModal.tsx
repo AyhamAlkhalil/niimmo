@@ -32,6 +32,7 @@ import { useVermieterUnterzeichnerVorschlag } from '@/hooks/useVermieterUnterzei
 import { useMietvertragPdfDaten } from '@/hooks/useMietvertragPdfDaten';
 import { useSchliessenMitRueckfrage } from '@/hooks/useSchliessenMitRueckfrage';
 import { nachDokumentFehlerText, raeumeNachDokumentFehlerAuf } from '@/services/dokumentZeile';
+import { legeVertragsdokumentAb } from '@/services/vertragsdokumentAblage';
 import { mieterRueckschreibungen } from '@/utils/mietvertrag/mieterRueckschreiben';
 import { supabase } from '@/integrations/supabase/client';
 import { hatBlocker, pruefeVertragsdaten, type Befund } from '@/utils/mietvertrag/pflichtpruefung';
@@ -211,9 +212,10 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
 
       const { data: user } = await supabase.auth.getUser();
 
-      // Pfad nie aus Namen bauen: Umlaute lässt der Storage nicht zu (storagePfad.ts) — der Titel trägt die Namen
+      // Pfad nie aus Namen bauen: Umlaute lässt der Storage nicht zu (storagePfad.ts) — der Titel trägt die Namen. Den
+      // Pfad des Vertrags-PDFs bildet seit 30.11.2026 die gemeinsame Ablage (legeVertragsdokumentAb), wie bisher
+      // mietvertraege/<vertrag>/Mietvertrag_<datum>_<uhrzeit>.pdf
       const jetzt = new Date();
-      const pfad = schriftstueckPfad('mietvertraege', vertragId, 'Mietvertrag', jetzt);
       const mitAnlagen = anlagen.length > 0;
       const titel = vertragsTitel(
         {
@@ -284,28 +286,18 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
         }
       }
 
-      const { error: uploadError } = await supabase.storage
-        .from('dokumente')
-        .upload(pfad, bytes, { contentType: 'application/pdf', upsert: false });
-      if (uploadError) throw uploadError;
-
-      const { error: dokError } = await supabase.from('dokumente').insert({
+      // Als Vertragsentwurf über die gemeinsame Ablage (30.11.2026): dieselbe Datenbankfunktion wie Claude, mit
+      // Inhalts-Hash und Änderungsprotokoll. Ohne Zeile in `dokumente` wäre die Datei unsichtbar — das Aufräumen nach
+      // einem Fehler (erst nachsehen, dann entfernen; Abnahmeprüfung 30.11.2026, 3.7) übernimmt die Ablage.
+      const abgelegt = await legeVertragsdokumentAb({
+        vertragId,
+        art: 'entwurf',
+        datei: new Blob([bytes], { type: 'application/pdf' }),
+        dateiname: 'Mietvertrag.pdf',
         titel,
-        pfad,
-        kategorie: 'Mietvertrag',
-        dateityp: 'application/pdf',
-        groesse_bytes: bytes.byteLength,
-        mietvertrag_id: vertragId,
-        immobilie_id: null,
-        erstellt_von: user.user?.id ?? null,
-        geloescht: false,
+        jetzt,
       });
-      if (dokError) {
-        // Ohne Zeile in `dokumente` wäre die Datei unsichtbar — aber erst entfernen, wenn die Zeile wirklich fehlt:
-        // Kam nur die Antwort nicht an, steht der Vertrag schon in den Dokumenten (Abnahmeprüfung 30.11.2026, 3.7)
-        const nach = await raeumeNachDokumentFehlerAuf(pfad);
-        if (nach.art !== 'steht') throw new Error(`${dokError.message} ${nachDokumentFehlerText(nach)}`);
-      }
+      const pfad = abgelegt.pfad;
 
       // Die im Dialog getroffenen Entscheidungen am Vertrag festhalten,
       // damit ein Nachdruck denselben Wortlaut ergibt.

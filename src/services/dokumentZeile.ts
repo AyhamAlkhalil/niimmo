@@ -3,7 +3,7 @@
  *
  * Mehrere Wege laden erst die Datei in den Speicher und tragen sie dann in `dokumente` ein. Scheiterte der Eintrag,
  * wurde die Datei sofort entfernt — auch, wenn nur die Antwort des Servers verloren ging und die Zeile stand. Dann
- * zeigte das Dokument auf eine gelöschte Datei. Wie `reicheUnterschriftNach`: erst nachsehen, dann entfernen.
+ * zeigte das Dokument auf eine gelöschte Datei. Erst nachsehen, dann entfernen (so auch `legeVertragsdokumentAb`).
  */
 import { supabase } from '@/integrations/supabase/client';
 import type { Tables } from '@/integrations/supabase/types';

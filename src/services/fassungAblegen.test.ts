@@ -1,50 +1,61 @@
 /**
- * Unterschriebene Fassung ablegen (12.11.2026): bei ausstehender Unterschrift über `unterschrift_nachreichen` (Merker
- * und Dokument in einer Transaktion), sonst als weitere Fassung — Datei plus Dokumentzeile, bei einem Fehler ohne
- * liegengebliebene Datei. Der Supabase-Client ist ersetzt.
+ * Vertragsdokumente ablegen (seit 30.11.2026 über die gemeinsame Datenbankfunktion `vertragsdokument_ablegen`, dieselbe
+ * wie bei Claude): Datei mit eigenem Pfad hochladen, Hash mitgeben, bei einer Dublette die Kopie entfernen, bei einem
+ * Fehler ohne liegengebliebene Datei — außer die Zeile steht doch. Den Merker hebt die Datenbank auf, nicht die App.
+ * Der Supabase-Client ist ersetzt.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { z } = vi.hoisted(() => ({
   z: {
     rpcAufrufe: [] as { name: string; args: Record<string, unknown> }[],
+    rpcAntwort: null as Record<string, unknown> | null,
     rpcFehler: null as { message: string } | null,
-    hochgeladen: [] as string[],
+    hochgeladen: [] as { pfad: string; optionen: unknown }[],
+    uploadFehler: null as { message: string } | null,
     entfernt: [] as string[][],
     eingefuegt: [] as Record<string, unknown>[],
-    einfuegenFehler: null as { message: string } | null,
     vorhanden: [] as { id: string }[],
-    merker: false as boolean | null,
   },
 }));
 
 vi.mock('@/integrations/supabase/client', () => ({
   supabase: {
-    auth: { getUser: () => Promise.resolve({ data: { user: { id: 'nutzer-1' } } }) },
     rpc: (name: string, args: Record<string, unknown>) => {
       z.rpcAufrufe.push({ name, args });
-      return Promise.resolve({ data: null, error: z.rpcFehler });
+      return Promise.resolve({ data: z.rpcFehler ? null : z.rpcAntwort, error: z.rpcFehler });
     },
-    from: () => ({
+    from: (tabelle: string) => ({
       insert: (zeile: Record<string, unknown>) => {
         z.eingefuegt.push(zeile);
-        return Promise.resolve({ error: z.einfuegenFehler });
+        return Promise.resolve({ error: null });
       },
       select: () => {
         const kette = {
           eq: () => kette,
           limit: () => Promise.resolve({ data: z.vorhanden, error: null }),
+          // Kennung für den Titel: ein Mieter, Anschrift und Lage
           maybeSingle: () =>
-            Promise.resolve({ data: z.merker === null ? null : { unterschrift_ausstehend: z.merker }, error: null }),
+            Promise.resolve(
+              tabelle === 'mietvertrag'
+                ? {
+                    data: {
+                      einheit: { etage: 'EG', bezeichnung: null, immobilie: { strasse: 'Weg', hausnummer: '1' } },
+                      mietvertrag_mieter: [{ position: 1, mieter: { nachname: 'Probe', firmenname: null, ist_unternehmen: false } }],
+                    },
+                    error: null,
+                  }
+                : { data: null, error: null }
+            ),
         };
         return kette;
       },
     }),
     storage: {
       from: () => ({
-        upload: (pfad: string) => {
-          z.hochgeladen.push(pfad);
-          return Promise.resolve({ error: null });
+        upload: (pfad: string, _datei: unknown, optionen: unknown) => {
+          z.hochgeladen.push({ pfad, optionen });
+          return Promise.resolve({ error: z.uploadFehler });
         },
         remove: (pfade: string[]) => {
           z.entfernt.push(pfade);
@@ -56,66 +67,82 @@ vi.mock('@/integrations/supabase/client', () => ({
 }));
 
 import { legeUnterschriebeneFassungAb } from './mietvertragEntwurfService';
+import { ablageMeldung, legeVertragsdokumentAb } from './vertragsdokumentAblage';
 
-const datei = new File(['%PDF'], 'Scan vom Vertrag.pdf', { type: 'application/pdf' });
+const V = '3c000000-0000-4000-8000-000000000001';
+const datei = new File(['%PDF-1.4 Scan'], 'Scan vom Vertrag.pdf', { type: 'application/pdf' });
 
 beforeEach(() => {
   z.rpcAufrufe = [];
+  z.rpcAntwort = { dokument_id: 'd1', neu: true, version: 1, merker_aufgehoben: true };
   z.rpcFehler = null;
   z.hochgeladen = [];
+  z.uploadFehler = null;
   z.entfernt = [];
   z.eingefuegt = [];
-  z.einfuegenFehler = null;
   z.vorhanden = [];
-  z.merker = false;
 });
 
 describe('legeUnterschriebeneFassungAb', () => {
-  it('reicht bei ausstehender Unterschrift über die Datenbankfunktion nach', async () => {
-    await legeUnterschriebeneFassungAb('v1', datei, true);
-    expect(z.rpcAufrufe.map(a => a.name)).toEqual(['unterschrift_nachreichen']);
-    expect(z.eingefuegt).toEqual([]);
-    expect(z.hochgeladen[0]).toMatch(/^mietvertraege\/v1\/Mietvertrag_unterschrieben_\d{4}-\d{2}-\d{2}_\d{6}\.pdf$/);
-  });
-
-  it('legt bei einem schon unterschriebenen Vertrag eine weitere Fassung ab, ohne den Merker anzufassen', async () => {
-    await legeUnterschriebeneFassungAb('v1', datei, false);
-    expect(z.rpcAufrufe).toEqual([]);
-    expect(z.eingefuegt).toHaveLength(1);
-    expect(z.eingefuegt[0]).toMatchObject({
-      mietvertrag_id: 'v1',
-      kategorie: 'Mietvertrag',
-      titel: expect.stringMatching(/^Mietvertrag \(unterschrieben\) – hochgeladen \d{2}\.\d{2}\.\d{4} \d{2}\.\d{2} Uhr$/),
-      erstellt_von: 'nutzer-1',
-      geloescht: false,
+  it('lädt unter eigenem Pfad hoch und legt über vertragsdokument_ablegen ab — mit Hash, ohne direkten Eintrag', async () => {
+    const e = await legeUnterschriebeneFassungAb(V, datei);
+    expect(z.hochgeladen[0].pfad).toMatch(new RegExp(`^mietvertraege/${V}/Mietvertrag_unterschrieben_\\d{4}-\\d{2}-\\d{2}_\\d{6}_[a-z0-9]{12}\\.pdf$`));
+    expect(z.hochgeladen[0].optionen).toEqual({ contentType: 'application/pdf', upsert: false });
+    expect(z.rpcAufrufe.map(a => a.name)).toEqual(['vertragsdokument_ablegen']);
+    expect(z.rpcAufrufe[0].args).toMatchObject({
+      p_dokumentart: 'unterschrieben',
+      p_pfad: z.hochgeladen[0].pfad,
+      p_mietvertrag_id: V,
+      p_kanal: 'app',
+      p_groesse_bytes: datei.size,
+      p_titel: expect.stringMatching(/^Mietvertrag \(unterschrieben\) – Probe – Weg 1, EG – hochgeladen \d{2}\.\d{2}\.\d{4} \d{2}\.\d{2} Uhr$/),
+      p_sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
-    // Am Pfad erkennt der Stand die unterschriebene Fassung (fassungArt)
-    expect(String(z.eingefuegt[0].pfad)).toContain('/Mietvertrag_unterschrieben_');
-  });
-
-  it('nimmt den Merker aus der Datenbank, wenn die Anzeige veraltet ist (Review 12.11.2026)', async () => {
-    z.merker = true;
-    await legeUnterschriebeneFassungAb('v1', datei, false);
-    expect(z.rpcAufrufe.map(a => a.name)).toEqual(['unterschrift_nachreichen']);
     expect(z.eingefuegt).toEqual([]);
+    expect(e).toMatchObject({ dokumentId: 'd1', neu: true, merkerAufgehoben: true });
+    expect(ablageMeldung(e, 'unterschrieben')).toMatch(/gilt jetzt als unterschrieben/);
   });
 
-  it('legt nichts ab, wenn es den Vertrag nicht mehr gibt', async () => {
-    z.merker = null;
-    await expect(legeUnterschriebeneFassungAb('v1', datei, false)).rejects.toThrow('gibt es nicht mehr');
-    expect(z.hochgeladen).toEqual([]);
+  it('entfernt die Kopie, wenn dieselbe Datei schon vorliegt', async () => {
+    z.rpcAntwort = { dokument_id: 'alt', neu: false, version: 1, pfad: `mietvertraege/${V}/Mietvertrag_unterschrieben_alt.pdf` };
+    const e = await legeUnterschriebeneFassungAb(V, datei);
+    expect(z.entfernt).toEqual([[z.hochgeladen[0].pfad]]);
+    expect(e).toMatchObject({ dokumentId: 'alt', neu: false });
+    expect(ablageMeldung(e, 'unterschrieben')).toMatch(/schon als Version 1 .* nichts doppelt/);
   });
 
-  it('räumt die Datei weg, wenn der Eintrag scheitert', async () => {
-    z.einfuegenFehler = { message: 'keine Berechtigung' };
-    await expect(legeUnterschriebeneFassungAb('v1', datei, false)).rejects.toThrow('keine Berechtigung');
-    expect(z.entfernt).toEqual([[z.hochgeladen[0]]]);
+  it('räumt die Datei weg und nennt den Grund, wenn die Datenbank ablehnt', async () => {
+    z.rpcFehler = { message: 'Der gewählte Mieter ist keine Vertragspartei dieses Mietvertrags.' };
+    await expect(legeUnterschriebeneFassungAb(V, datei)).rejects.toThrow(/keine Vertragspartei.*Die Datei wurde nicht gespeichert/);
+    expect(z.entfernt).toEqual([[z.hochgeladen[0].pfad]]);
   });
 
   it('lässt die Datei liegen, wenn der Eintrag trotz Fehlermeldung schon steht', async () => {
-    z.einfuegenFehler = { message: 'Zeitüberschreitung' };
+    z.rpcFehler = { message: 'Zeitüberschreitung' };
     z.vorhanden = [{ id: 'd1' }];
-    await legeUnterschriebeneFassungAb('v1', datei, false);
+    const e = await legeUnterschriebeneFassungAb(V, datei);
     expect(z.entfernt).toEqual([]);
+    expect(e.dokumentId).toBe('d1');
+  });
+
+  it('legt nichts ab, wenn schon das Hochladen scheitert', async () => {
+    z.uploadFehler = { message: 'The resource already exists' };
+    await expect(legeUnterschriebeneFassungAb(V, datei)).rejects.toThrow('Die Datei konnte nicht abgelegt werden');
+    expect(z.rpcAufrufe).toEqual([]);
+  });
+});
+
+describe('legeVertragsdokumentAb', () => {
+  it('gibt einem Entwurf den Generator-Pfad ohne Zufallsteil und nimmt einen festen Titel', async () => {
+    const jetzt = new Date('2026-11-30T10:00:00Z');
+    await legeVertragsdokumentAb({ vertragId: V, art: 'entwurf', datei, dateiname: 'Mietvertrag.pdf', titel: 'Mietvertrag – erstellt', jetzt });
+    expect(z.hochgeladen[0].pfad).toBe(`mietvertraege/${V}/Mietvertrag_2026-11-30_110000.pdf`);
+    expect(z.rpcAufrufe[0].args).toMatchObject({ p_dokumentart: 'entwurf', p_titel: 'Mietvertrag – erstellt' });
+  });
+
+  it('setzt die Bezeichnung einer Anlage in den Titel und gibt die Zuordnung weiter', async () => {
+    await legeVertragsdokumentAb({ vertragId: V, art: 'anlage', datei, dateiname: 'h.pdf', mieterId: 'm1', bezeichnung: 'Hausordnung' });
+    expect(z.hochgeladen[0].pfad).toMatch(/\/Anlage_\d{4}-\d{2}-\d{2}_\d{6}_[a-z0-9]{12}\.pdf$/);
+    expect(z.rpcAufrufe[0].args).toMatchObject({ p_mieter_id: 'm1', p_titel: expect.stringMatching(/^Anlage zum Mietvertrag – Hausordnung – Probe/) });
   });
 });

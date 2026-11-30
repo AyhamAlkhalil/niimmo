@@ -11,15 +11,16 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useDocumentUpload } from "@/hooks/useDocumentUpload";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DocumentDragDropZone } from "../DocumentDragDropZone";
 import { dokumentOeffnen } from "@/lib/dokumentOeffnen";
 import { downloadDateiname } from "@/utils/dokumentDateiname";
 import type { Database } from "@/integrations/supabase/types";
 import { istProtokollPdf, protokollArt } from "@/utils/uebergabeProtokolle";
 import { UebergabeProtokollVersand } from "../handover/UebergabeProtokollVersand";
-import { Checkbox } from "@/components/ui/checkbox";
-import { legeUnterschriebeneFassungAb } from "@/services/mietvertragEntwurfService";
+import { ablageMeldung, legeVertragsdokumentAb } from "@/services/vertragsdokumentAblage";
+import { DOKUMENTART_TEXT, DOKUMENTARTEN, type Dokumentart } from "@/utils/mietvertrag/fassungen";
+import { mieterName } from "@/utils/benutzerName";
 
 type DokumentKategorie = Database["public"]["Enums"]["kategorie"];
 
@@ -52,6 +53,23 @@ interface MietvertragDocumentsTabProps {
 }
 
 type SortBy = 'kategorie' | 'titel' | 'datum';
+
+/** Kurzform der Dokumentart für die Liste (30.11.2026) */
+const ART_KURZ: Record<Dokumentart, string> = {
+  entwurf: 'Entwurf',
+  unterschrieben: 'unterschrieben',
+  anlage: 'Anlage',
+  ergaenzend: 'Ergänzung',
+};
+
+function ArtMarke({ art }: { art?: string | null }) {
+  if (!art || !(art in ART_KURZ)) return null;
+  return (
+    <Badge variant="outline" className="text-xs">
+      {ART_KURZ[art as Dokumentart]}
+    </Badge>
+  );
+}
 type SortDirection = 'asc' | 'desc';
 
 const DOCUMENT_CATEGORIES = [
@@ -91,14 +109,39 @@ export function MietvertragDocumentsTab({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadTitel, setUploadTitel] = useState("");
   const [uploadKategorie, setUploadKategorie] = useState<DokumentKategorie>("Sonstiges");
-  const [alsUnterschrieben, setAlsUnterschrieben] = useState(true);
+  // Seit 30.11.2026 wählt man in der Kategorie Mietvertrag die Art (vorher nur der Haken „unterschriebene Fassung“ bei
+  // ausstehender Unterschrift); abgelegt wird über dieselbe Datenbankfunktion wie bei Claude
+  // Ohne Merker keine Vorbelegung: Die Art bestimmt, ob ein Dokument als Fassung zählt — sie wird bewusst gewählt
+  // (Review 30.11.2026). Steht die Unterschrift aus, ist „unterschrieben“ der erwartete Fall.
+  const [uploadArt, setUploadArt] = useState<Dokumentart | "">("");
+  const [uploadMieter, setUploadMieter] = useState<string>("");
   const [legtAb, setLegtAb] = useState(false);
-  const unterschriebeneFassung = unterschriftAusstehend && uploadKategorie === "Mietvertrag" && alsUnterschrieben;
-  /** Der Haken „unterschriebene Fassung“ gilt je Upload und steht zu Beginn immer (Review 12.11.2026). */
+  const vertragsdokument = uploadKategorie === "Mietvertrag";
+  const unterschriebeneFassung = vertragsdokument && uploadArt === "unterschrieben";
+  /** Art und Zuordnung gelten je Upload (Review 12.11.2026) — „unterschrieben“ nur bei ausstehender Unterschrift vorbelegt. */
   const oeffneUpload = () => {
-    setAlsUnterschrieben(true);
+    setUploadArt(unterschriftAusstehend ? "unterschrieben" : "");
+    setUploadMieter("");
     setIsUploadDialogOpen(true);
   };
+
+  // Vertragsparteien für die optionale Zuordnung — nur, wenn ein Vertragsdokument hochgeladen wird
+  const parteien = useQuery({
+    queryKey: ['vertragsparteien', mietvertragId],
+    enabled: isUploadDialogOpen && vertragsdokument && !!mietvertragId,
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('mietvertrag_mieter')
+        .select('mieter_id, position, mieter:mieter_id (vorname, nachname, firmenname)')
+        .eq('mietvertrag_id', mietvertragId)
+        .order('position');
+      if (error) throw error;
+      return (data ?? []).map((z) => ({
+        id: z.mieter_id,
+        name: (z.mieter && (mieterName(z.mieter) || z.mieter.firmenname?.trim())) || 'Mieter ohne Namen',
+      }));
+    },
+  });
   
   // Delete dialog state
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -195,7 +238,8 @@ export function MietvertragDocumentsTab({
       if (error) {
         toast({
           title: "Fehler",
-          description: "Kategorie konnte nicht geändert werden.",
+          // Regeln der Datenbank (P0001, etwa: eine unterschriebene Fassung bleibt in der Kategorie Mietvertrag) im Wortlaut
+          description: error.code === 'P0001' ? error.message : "Kategorie konnte nicht geändert werden.",
           variant: "destructive",
         });
       } else {
@@ -297,11 +341,27 @@ export function MietvertragDocumentsTab({
       return;
     }
 
-    if (unterschriebeneFassung) {
+    if (vertragsdokument) {
+      if (!uploadArt) {
+        toast({ title: "Art fehlt", description: "Bitte wählen, welche Art von Vertragsdokument das ist.", variant: "destructive" });
+        return;
+      }
       setLegtAb(true);
       try {
-        await legeUnterschriebeneFassungAb(mietvertragId, selectedFile, true);
-        toast({ title: "Unterschriebene Fassung abgelegt", description: "Der Mietvertrag gilt jetzt als unterschrieben." });
+        // Ein eigener Titel nur, wenn er vom Dateinamen abweicht — sonst Mieter, Mietsache und Zeitpunkt (vertragsTitel)
+        const eigenerTitel = uploadTitel.trim() && uploadTitel.trim() !== selectedFile.name ? uploadTitel.trim() : null;
+        const ergebnis = await legeVertragsdokumentAb({
+          vertragId: mietvertragId,
+          art: uploadArt,
+          datei: selectedFile,
+          dateiname: selectedFile.name,
+          mieterId: uploadMieter || null,
+          bezeichnung: unterschriebeneFassung ? null : eigenerTitel,
+        });
+        toast({
+          title: ergebnis.neu ? `${DOKUMENTART_TEXT[uploadArt]} abgelegt` : "Schon vorhanden",
+          description: ablageMeldung(ergebnis, uploadArt),
+        });
         setSelectedFile(null);
         setUploadTitel("");
         setUploadKategorie("Sonstiges");
@@ -529,6 +589,7 @@ export function MietvertragDocumentsTab({
                                     <Badge variant="secondary" className="text-xs">
                                       {dok.kategorie}
                                     </Badge>
+                                    <ArtMarke art={dok.dokumentart} />
                                     <Button
                                       size="sm"
                                       variant="ghost"
@@ -648,6 +709,7 @@ export function MietvertragDocumentsTab({
                                 <Badge variant="secondary" className="text-xs">
                                   {dok.kategorie}
                                 </Badge>
+                                <ArtMarke art={dok.dokumentart} />
                                 <Button
                                   size="sm"
                                   variant="ghost"
@@ -756,14 +818,19 @@ export function MietvertragDocumentsTab({
             )}
           </div>
           <div className="space-y-2">
-            <Label htmlFor="titel">Titel</Label>
+            <Label htmlFor="titel">{vertragsdokument && !unterschriebeneFassung ? "Bezeichnung (optional)" : "Titel"}</Label>
             <Input
               id="titel"
               value={unterschriebeneFassung ? "Mietvertrag (unterschrieben)" : uploadTitel}
               onChange={(e) => setUploadTitel(e.target.value)}
-              placeholder="Dokumententitel"
+              placeholder={vertragsdokument ? "z. B. Hausordnung" : "Dokumententitel"}
               disabled={unterschriebeneFassung}
             />
+            {vertragsdokument && (
+              <p className="text-xs text-muted-foreground">
+                Der Titel nennt Art, Mieter, Mietsache und Zeitpunkt; eine Bezeichnung steht dahinter.
+              </p>
+            )}
           </div>
           <div className="space-y-2">
             <Label htmlFor="kategorie">Kategorie</Label>
@@ -780,16 +847,59 @@ export function MietvertragDocumentsTab({
               </SelectContent>
             </Select>
           </div>
-          {unterschriftAusstehend && uploadKategorie === "Mietvertrag" && (
-            <div className="flex items-start gap-2 rounded-md border p-3">
-              <Checkbox id="als-unterschrieben" checked={alsUnterschrieben} onCheckedChange={(c) => setAlsUnterschrieben(c === true)} />
-              <Label htmlFor="als-unterschrieben" className="text-sm font-normal leading-snug">
-                <span className="font-medium">Das ist die unterschriebene Fassung.</span>{" "}
-                <span className="text-muted-foreground">
-                  Dann gilt der Mietvertrag als unterschrieben; der Titel lautet „Mietvertrag (unterschrieben)“.
-                </span>
-              </Label>
-            </div>
+          {vertragsdokument && (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="dokumentart">Art des Vertragsdokuments</Label>
+                <Select value={uploadArt || undefined} onValueChange={(v) => setUploadArt(v as Dokumentart)}>
+                  <SelectTrigger id="dokumentart">
+                    <SelectValue placeholder="Bitte wählen" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {DOKUMENTARTEN.map((art) => (
+                      <SelectItem key={art} value={art}>
+                        {DOKUMENTART_TEXT[art]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  {!uploadArt
+                    ? "Entscheidet, ob das Dokument als Fassung des Vertrags zählt."
+                    : unterschriebeneFassung
+                    ? unterschriftAusstehend
+                      ? "Danach gilt der Mietvertrag als unterschrieben."
+                      : "Kommt als weitere unterschriebene Fassung hinzu; frühere bleiben unverändert."
+                    : uploadArt === "entwurf"
+                      ? "Ein Entwurf wartet auf die Unterschrift und zählt nicht als hinterlegter Vertrag."
+                      : "Anlagen und ergänzende Dokumente zählen nie als Fassung des Vertrags."}
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="dokument-mieter">Mieter (optional)</Label>
+                {parteien.isLoading ? (
+                  <p className="text-sm text-muted-foreground">Mieter werden geladen …</p>
+                ) : parteien.isError ? (
+                  <p className="text-sm text-destructive">Die Mieter ließen sich nicht laden — das Dokument wird ohne Zuordnung abgelegt.</p>
+                ) : (parteien.data?.length ?? 0) === 0 ? (
+                  <p className="text-sm text-muted-foreground">Der Vertrag hat keine Mieter zum Zuordnen.</p>
+                ) : (
+                  <Select value={uploadMieter || "ohne"} onValueChange={(v) => setUploadMieter(v === "ohne" ? "" : v)}>
+                    <SelectTrigger id="dokument-mieter">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ohne">Ohne Zuordnung</SelectItem>
+                      {parteien.data?.map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          {m.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+            </>
           )}
           {uploading && (
             <div className="space-y-2">
@@ -813,7 +923,7 @@ export function MietvertragDocumentsTab({
           >
             Abbrechen
           </Button>
-          <Button onClick={handleUpload} disabled={!selectedFile || uploading || legtAb}>
+          <Button onClick={handleUpload} disabled={!selectedFile || uploading || legtAb || (vertragsdokument && !uploadArt)}>
             {uploading || legtAb ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />

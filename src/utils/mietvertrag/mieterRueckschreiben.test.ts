@@ -91,6 +91,9 @@ describe('Vertrags-PDF-Dialog und Datenabfrage', () => {
     expect(dialog).toMatch(/onOpenChange=\{o => !o && versucheSchliessen\(\)\}/);
     expect(dialog).toMatch(/\{rueckfrageDialog\}/);
     expect(dialog).not.toMatch(/storage\.from\('dokumente'\)\.remove/);
-    expect(dialog.match(/raeumeNachDokumentFehlerAuf\(/g)).toHaveLength(2);
+    // Anlagen hier; das Vertrags-PDF seit 30.11.2026 über die gemeinsame Ablage, die genauso erst nachsieht
+    expect(dialog.match(/raeumeNachDokumentFehlerAuf\(/g)).toHaveLength(1);
+    expect(dialog).toMatch(/legeVertragsdokumentAb\(\{[\s\S]*?art: 'entwurf'/);
+    expect(readFileSync('src/services/vertragsdokumentAblage.ts', 'utf-8')).toMatch(/raeumeNachDokumentFehlerAuf\(pfad\)/);
   });
 });

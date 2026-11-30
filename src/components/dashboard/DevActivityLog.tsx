@@ -28,6 +28,12 @@ const ACTION_LABELS: Record<string, string> = {
   pdf_generiert: "PDF generiert",
   mietforderung_erstellt: "Forderung erstellt",
   "zählerstand_geaendert": "Zählerstand",
+  // 30.11.2026: gemeinsame Ablage von App und Claude (vertragsdokument_ablegen), Vorlagen, Rechte für Claude
+  vertragsdokument_abgelegt: "Vertragsdokument",
+  vertragsvorlage_abgelegt: "Vorlage abgelegt",
+  vertragsvorlage_aktiviert: "Vorlage aktiv",
+  ki_recht_erteilt: "Claude-Recht erteilt",
+  ki_recht_entzogen: "Claude-Recht entzogen",
 };
 
 const ACTION_COLORS: Record<string, string> = {
@@ -155,6 +161,14 @@ function buildSummary(action: string, details: Record<string, unknown> | null): 
       if (dateiname && kategorie) return `${dateiname} (${kategorie})`;
       if (dateiname) return dateiname;
       return "Dokument hochgeladen";
+    }
+
+    case "vertragsdokument_abgelegt": {
+      const art = details.dokumentart ? String(details.dokumentart) : "Dokument";
+      const kanal = details.kanal === "claude" ? "über Claude" : "in der App";
+      const version = details.version ? `, Version ${details.version}` : "";
+      if (details.bereits_vorhanden) return `${art} ${kanal} — schon vorhanden${version}`;
+      return `${art} ${kanal}${version}${details.merker_aufgehoben ? " — Unterschrift nachgereicht" : ""}`;
     }
 
     case "mahnung_gesendet": {

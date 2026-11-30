@@ -30,8 +30,10 @@ import {
   type MoeglicheDublette,
 } from '@/utils/mietvertrag/entwurf';
 import { weitesterAusAltbestand } from '@/utils/mietvertrag/entwurfProzess';
-import { vertragsTitel, type VertragsKennung } from '@/utils/mietvertrag/fassungen';
 import type { MietvertragDaten } from '@/utils/mietvertrag/typen';
+import { legeVertragsdokumentAb, type AblageErgebnis } from './vertragsdokumentAblage';
+
+export { ladeVertragsKennung } from './vertragsdokumentAblage';
 
 export const ENTWURF_ORDNER = 'mietvertrag-entwuerfe';
 
@@ -299,7 +301,7 @@ export async function verwirfEntwurf(entwurf: Pick<EntwurfZeile, 'id' | 'dateien
 /**
  * Abschließen der Vermietung (seit 11.11.2026 ohne unterschriebene Fassung und ohne PDF — „ganz normal abschließen,
  * die Erstellung des Mietvertrags ist optional und kann jederzeit nachträglich erzeugt werden“). Der Vertrag trägt
- * `unterschrift_ausstehend`, bis die unterschriebene Fassung über `reicheUnterschriftNach` vorliegt.
+ * `unterschrift_ausstehend`, bis die unterschriebene Fassung über `legeUnterschriebeneFassungAb` vorliegt.
  */
 export interface AktivierenArgs {
   entwurf: EntwurfZeile;
@@ -466,116 +468,14 @@ export async function legeMieterAusEntwurfAn(entwurfId: string): Promise<MieterA
 // ─── Unterschriebene Fassung ────────────────────────────────────────────────
 
 /**
- * Mieter, Adresse und Lage eines Vertrags für den Titel seiner Dokumente (`vertragsTitel`). Scheitert das Laden, bleibt
- * der Titel kürzer — das Ablegen der unterschriebenen Fassung hängt nicht daran.
- */
-export async function ladeVertragsKennung(vertragId: string): Promise<VertragsKennung> {
-  const leer: VertragsKennung = { mieter: [], adresse: '', lage: '' };
-  const { data, error } = await supabase
-    .from('mietvertrag')
-    .select(
-      'einheit:einheit_id (etage, bezeichnung, immobilie:immobilie_id (strasse, hausnummer)), mietvertrag_mieter (position, mieter:mieter_id (nachname, firmenname, ist_unternehmen))'
-    )
-    .eq('id', vertragId)
-    .maybeSingle();
-  if (error || !data) return leer;
-  const einheit = data.einheit as { etage: string | null; bezeichnung: string | null; immobilie: { strasse: string | null; hausnummer: string | null } | null } | null;
-  const verknuepfungen = (data.mietvertrag_mieter ?? []) as {
-    position: number | null;
-    mieter: { nachname: string | null; firmenname: string | null; ist_unternehmen: boolean | null } | null;
-  }[];
-  return {
-    mieter: [...verknuepfungen]
-      .sort((a, b) => (a.position ?? 99) - (b.position ?? 99))
-      .map(v => (v.mieter?.ist_unternehmen && v.mieter.firmenname?.trim()) || v.mieter?.nachname?.trim() || '')
-      .filter(Boolean),
-    adresse: [einheit?.immobilie?.strasse, einheit?.immobilie?.hausnummer].filter(Boolean).join(' ').trim(),
-    lage: (einheit?.etage || einheit?.bezeichnung || '').trim(),
-  };
-}
-
-function unterschriftDokument(vertragId: string, datei: File, kennung: VertragsKennung) {
-  const endung = dateiendung(datei.name, datei.type, 'pdf');
-  const jetzt = new Date();
-  return {
-    // Mieter, Mietsache und Zeitpunkt: mehrere Fassungen lassen sich nach dem Herunterladen unterscheiden (12.11.2026)
-    titel: vertragsTitel(kennung, { art: 'unterschrieben', zeitpunkt: jetzt }),
-    pfad: `mietvertraege/${vertragId}/Mietvertrag_unterschrieben_${stempel(jetzt)}.${endung}`,
-    kategorie: 'Mietvertrag' as const,
-    dateityp: datei.type || 'application/pdf',
-    groesse_bytes: datei.size,
-  };
-}
-
-/**
- * Unterschriebene Fassung zu einem Vertrag nachreichen, der ohne sie aktiviert wurde (11.11.2026). Datei hochladen,
- * dann Dokument und Merker in einer Transaktion (`unterschrift_nachreichen`); scheitert das, fliegt die Datei wieder raus.
- */
-export async function reicheUnterschriftNach(vertragId: string, datei: File): Promise<void> {
-  const dokument = unterschriftDokument(vertragId, datei, await ladeVertragsKennung(vertragId));
-  await hochladen(dokument.pfad, datei, dokument.dateityp);
-  const { error } = await supabase.rpc('unterschrift_nachreichen', {
-    p_vertrag_id: vertragId,
-    p_dokument: dokument as unknown as Json,
-  });
-  if (error) {
-    // Kam nur die Antwort nicht an, liegt das Dokument schon — dann bleibt die Datei, sonst wäre die
-    // einzige unterschriebene Fassung weg (Review 11.11.2026)
-    const { data: liegt, error: pruefFehler } = await supabase
-      .from('dokumente')
-      .select('id')
-      .eq('pfad', dokument.pfad)
-      .eq('geloescht', false)
-      .limit(1);
-    if (pruefFehler) {
-      throw new Error(
-        `${error.message} Ob die Fassung abgelegt wurde, ließ sich nicht prüfen. Bitte die Seite neu laden und in den Dokumenten des Vertrags nachsehen.`
-      );
-    }
-    if (liegt && liegt.length > 0) return;
-    await entfernen([dokument.pfad]);
-    throw new Error(`Die unterschriebene Fassung wurde nicht abgelegt: ${error.message}`);
-  }
-}
-
-/**
  * Unterschriebene Fassung ablegen — für jeden Vertrag (12.11.2026: der Mietvertrag lässt sich an jeder Stelle erstellen,
- * ändern und nachreichen). Steht der Merker `unterschrift_ausstehend`, läuft es über `reicheUnterschriftNach` (Dokument
- * und Merker in einer Transaktion). Sonst ist es eine weitere Fassung, etwa nach einer Änderung oder ein Nachtrag:
- * Datei hochladen und als Vertragsdokument eintragen; scheitert der Eintrag, fliegt die Datei wieder raus.
+ * ändern und nachreichen). Seit 30.11.2026 über die gemeinsame Ablage (`legeVertragsdokumentAb` →
+ * `vertragsdokument_ablegen`), dieselbe wie bei Claude: Die Datenbank hebt den Merker `unterschrift_ausstehend` auf, wenn
+ * er steht — auch wenn die Anzeige veraltet ist —, sonst kommt eine weitere Fassung hinzu (Änderung, Nachtrag). Bis dahin
+ * unterschied die App selbst zwischen Nachreichen (RPC `unterschrift_nachreichen`) und direktem Eintrag.
  */
-export async function legeUnterschriebeneFassungAb(vertragId: string, datei: File, ausstehend: boolean): Promise<void> {
-  if (ausstehend) return reicheUnterschriftNach(vertragId, datei);
-  // Die Anzeige kann veraltet sein: Steht der Merker in der Datenbank doch, muss er weg — sonst bliebe der Vertrag
-  // als nicht unterschrieben stehen (Review 12.11.2026). Andersherum fängt die RPC ein zweites Nachreichen ab.
-  const { data: vertrag, error: merkerFehler } = await supabase
-    .from('mietvertrag')
-    .select('unterschrift_ausstehend')
-    .eq('id', vertragId)
-    .maybeSingle();
-  if (merkerFehler) throw new Error(`Der Vertrag konnte nicht geladen werden: ${merkerFehler.message}`);
-  if (!vertrag) throw new Error('Den Vertrag gibt es nicht mehr.');
-  if (vertrag.unterschrift_ausstehend) return reicheUnterschriftNach(vertragId, datei);
-  const dokument = unterschriftDokument(vertragId, datei, await ladeVertragsKennung(vertragId));
-  await hochladen(dokument.pfad, datei, dokument.dateityp);
-  const { data: user } = await supabase.auth.getUser();
-  const { error } = await supabase.from('dokumente').insert({
-    ...dokument,
-    mietvertrag_id: vertragId,
-    erstellt_von: user.user?.id ?? null,
-    geloescht: false,
-  });
-  if (!error) return;
-  // Kam nur die Antwort nicht an, steht der Eintrag schon — dann bleibt die Datei
-  const { data: liegt, error: pruefFehler } = await supabase.from('dokumente').select('id').eq('pfad', dokument.pfad).limit(1);
-  if (pruefFehler) {
-    throw new Error(
-      `${error.message} Ob die Fassung abgelegt wurde, ließ sich nicht prüfen. Bitte die Seite neu laden und in den Dokumenten des Vertrags nachsehen.`
-    );
-  }
-  if (liegt && liegt.length > 0) return;
-  await entfernen([dokument.pfad]);
-  throw new Error(`Die unterschriebene Fassung wurde nicht abgelegt: ${error.message}`);
+export async function legeUnterschriebeneFassungAb(vertragId: string, datei: File): Promise<AblageErgebnis> {
+  return legeVertragsdokumentAb({ vertragId, art: 'unterschrieben', datei, dateiname: datei.name });
 }
 
 // ─── Vermietung zurücknehmen ────────────────────────────────────────────────

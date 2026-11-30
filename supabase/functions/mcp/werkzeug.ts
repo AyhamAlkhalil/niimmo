@@ -2,6 +2,7 @@
 // Ohne Bibliotheksimporte, damit Deno und Vitest dieselbe Datei laden.
 
 import type { Schema } from './eingabe.ts';
+import { type KiRecht, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
 import { mieterName } from '../_shared/namen.ts';
 
 export type Rolle = 'admin' | 'hausmeister';
@@ -37,6 +38,11 @@ export interface Werkzeug {
   schreibt: boolean;
   /** Löscht oder nimmt etwas unumkehrbar zurück */
   zerstoerend?: boolean;
+  /**
+   * Ein zweiter Aufruf mit denselben Argumenten ändert nichts mehr (idempotentHint, 30.11.2026) — etwa der Abschluss
+   * eines Uploads mit derselben upload_id. Nur für schreibende Werkzeuge; lesende gelten ohnehin als wiederholbar.
+   */
+  idempotent?: boolean;
   ausfuehren(eingabe: Record<string, unknown>, ctx: Kontext): Promise<unknown>;
 }
 
@@ -142,6 +148,19 @@ export async function loescheZeile(ctx: Kontext, tabelle: string, id: string, wa
   const { data, error } = await ctx.db.from(tabelle).delete().eq('id', id).select('id');
   if (error) throw schreibfehler(error, was);
   if (!data || data.length === 0) throw new Fachfehler(`${was}: Datensatz nicht gefunden oder keine Berechtigung.`);
+}
+
+/**
+ * Hat das angemeldete Konto das Recht für Claude (ki_rechte, 30.11.2026)? Vor dem Upload geprüft, damit Claude keine
+ * Datei umsonst hochlädt; die Datenbank setzt es beim Schreiben selbst noch einmal durch (Trigger dokumente_ki_recht,
+ * vertragsvorlagen_ki_recht).
+ */
+export async function pruefeKiRecht(ctx: Kontext, recht: KiRecht): Promise<void> {
+  const zeile = ergebnis<{ recht: string } | null>(
+    await ctx.db.from('ki_rechte').select('recht').eq('user_id', ctx.benutzerId).eq('recht', recht).maybeSingle(),
+    'Lesen: Rechte für Claude',
+  );
+  if (!zeile) throw new Fachfehler(ohneKiRechtMeldung(recht));
 }
 
 /** Genau eine Zeile oder Fachfehler „nicht gefunden“ (auch, wenn RLS sie verbirgt) */

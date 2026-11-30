@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import {
-  Activity, Building, ChevronDown, FilePlus2, FileSpreadsheet, Gauge, KeyRound, Landmark,
+  Activity, Bot, Building, ChevronDown, FilePenLine, FilePlus2, FileSpreadsheet, Gauge, KeyRound, Landmark,
   ListChecks, Mail, Menu, Search, Settings, ShieldAlert, TableProperties, Wrench, type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -33,7 +33,9 @@ export type Ziel =
   | "blacklist"
   | "aufgaben"
   | "mails"
-  | "devlog";
+  | "devlog"
+  | "vorlagen"
+  | "claude";
 
 export type Bereich = "portfolio" | "verwaltung" | "finanzen" | "system";
 
@@ -56,6 +58,8 @@ const GRUPPEN: { bereich: Exclude<Bereich, "portfolio">; label: string; eintraeg
       { ziel: "uebergabe", label: "Übergabe", beschreibung: "Einzug und Auszug mit Protokoll", icon: KeyRound },
       { ziel: "stammdaten", label: "Stammdaten", beschreibung: "Einheiten, Mieter und Verträge bearbeiten", icon: TableProperties },
       { ziel: "zaehler", label: "Zählerverwaltung", beschreibung: "Zähler, Stände und Historie", icon: Gauge },
+      // 30.11.2026: die extern erstellte Vorlage (DOCX/PDF), versioniert; Claude ruft sie über den Konnektor ab
+      { ziel: "vorlagen", label: "Mietvertragsvorlage", beschreibung: "Vorlage in Versionen hinterlegen und abrufen", icon: FilePenLine, nurAdmin: true },
     ],
   },
   {
@@ -75,6 +79,8 @@ const GRUPPEN: { bereich: Exclude<Bereich, "portfolio">; label: string; eintraeg
       { ziel: "aufgaben", label: "Aufgaben", beschreibung: "Meldungen und Zuständigkeiten", icon: ListChecks },
       { ziel: "mails", label: "Mails", beschreibung: "Versendete Mails ansehen", icon: Mail },
       { ziel: "devlog", label: "Activity Log", beschreibung: "Aktivitäten im System", icon: Activity, nurAdmin: true },
+      // 30.11.2026: was Claude je Admin-Konto ablegen darf (ki_rechte)
+      { ziel: "claude", label: "Claude-Zugang", beschreibung: "Rechte für Claude je Konto", icon: Bot, nurAdmin: true },
     ],
   },
 ];

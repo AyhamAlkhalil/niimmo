@@ -781,6 +781,8 @@ export type Database = {
       dokumente: {
         Row: {
           dateityp: string | null
+          dokumentart: string | null
+          einheit_id: string | null
           erstellt_von: string | null
           geloescht: boolean
           groesse_bytes: number | null
@@ -788,12 +790,16 @@ export type Database = {
           id: string
           immobilie_id: string | null
           kategorie: Database["public"]["Enums"]["kategorie"] | null
+          mieter_id: string | null
           mietvertrag_id: string | null
           pfad: string | null
+          sha256: string | null
           titel: string | null
         }
         Insert: {
           dateityp?: string | null
+          dokumentart?: string | null
+          einheit_id?: string | null
           erstellt_von?: string | null
           geloescht?: boolean
           groesse_bytes?: number | null
@@ -801,12 +807,16 @@ export type Database = {
           id?: string
           immobilie_id?: string | null
           kategorie?: Database["public"]["Enums"]["kategorie"] | null
+          mieter_id?: string | null
           mietvertrag_id?: string | null
           pfad?: string | null
+          sha256?: string | null
           titel?: string | null
         }
         Update: {
           dateityp?: string | null
+          dokumentart?: string | null
+          einheit_id?: string | null
           erstellt_von?: string | null
           geloescht?: boolean
           groesse_bytes?: number | null
@@ -814,16 +824,32 @@ export type Database = {
           id?: string
           immobilie_id?: string | null
           kategorie?: Database["public"]["Enums"]["kategorie"] | null
+          mieter_id?: string | null
           mietvertrag_id?: string | null
           pfad?: string | null
+          sha256?: string | null
           titel?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "dokumente_einheit_id_fkey"
+            columns: ["einheit_id"]
+            isOneToOne: false
+            referencedRelation: "einheiten"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "dokumente_immobilie_id_fkey"
             columns: ["immobilie_id"]
             isOneToOne: false
             referencedRelation: "immobilien"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "dokumente_mieter_id_fkey"
+            columns: ["mieter_id"]
+            isOneToOne: false
+            referencedRelation: "mieter"
             referencedColumns: ["id"]
           },
           {
@@ -1153,6 +1179,33 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      ki_rechte: {
+        Row: {
+          created_at: string
+          erteilt_von: string | null
+          id: string
+          recht: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          erteilt_von?: string | null
+          id?: string
+          recht: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          erteilt_von?: string | null
+          id?: string
+          recht?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
       kostenposition_anteile: {
         Row: {
@@ -1497,54 +1550,84 @@ export type Database = {
       mcp_dokument_uploads: {
         Row: {
           abgeschlossen_am: string | null
+          als_aktiv: boolean
+          bereits_vorhanden: boolean
+          beschreibung: string | null
           created_at: string
           dateiname: string
           dokument_id: string | null
+          dokumentart: string | null
+          einheit_id: string | null
           erstellt_von: string
           groesse_bytes: number
           gueltig_bis: string
           id: string
           immobilie_id: string | null
-          kategorie: Database["public"]["Enums"]["kategorie"]
+          kategorie: Database["public"]["Enums"]["kategorie"] | null
+          kopie_verwerfen: boolean
+          mieter_id: string | null
           mietvertrag_id: string | null
           mime_type: string
           pfad: string
+          sha256: string | null
           titel: string
           updated_at: string
+          vorlage_id: string | null
+          ziel: string
         }
         Insert: {
           abgeschlossen_am?: string | null
+          als_aktiv?: boolean
+          bereits_vorhanden?: boolean
+          beschreibung?: string | null
           created_at?: string
           dateiname: string
           dokument_id?: string | null
+          dokumentart?: string | null
+          einheit_id?: string | null
           erstellt_von?: string
           groesse_bytes: number
           gueltig_bis: string
           id?: string
           immobilie_id?: string | null
-          kategorie: Database["public"]["Enums"]["kategorie"]
+          kategorie?: Database["public"]["Enums"]["kategorie"] | null
+          kopie_verwerfen?: boolean
+          mieter_id?: string | null
           mietvertrag_id?: string | null
           mime_type: string
           pfad: string
+          sha256?: string | null
           titel: string
           updated_at?: string
+          vorlage_id?: string | null
+          ziel?: string
         }
         Update: {
           abgeschlossen_am?: string | null
+          als_aktiv?: boolean
+          bereits_vorhanden?: boolean
+          beschreibung?: string | null
           created_at?: string
           dateiname?: string
           dokument_id?: string | null
+          dokumentart?: string | null
+          einheit_id?: string | null
           erstellt_von?: string
           groesse_bytes?: number
           gueltig_bis?: string
           id?: string
           immobilie_id?: string | null
-          kategorie?: Database["public"]["Enums"]["kategorie"]
+          kategorie?: Database["public"]["Enums"]["kategorie"] | null
+          kopie_verwerfen?: boolean
+          mieter_id?: string | null
           mietvertrag_id?: string | null
           mime_type?: string
           pfad?: string
+          sha256?: string | null
           titel?: string
           updated_at?: string
+          vorlage_id?: string | null
+          ziel?: string
         }
         Relationships: [
           {
@@ -1555,6 +1638,13 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "mcp_dokument_uploads_einheit_id_fkey"
+            columns: ["einheit_id"]
+            isOneToOne: false
+            referencedRelation: "einheiten"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "mcp_dokument_uploads_immobilie_id_fkey"
             columns: ["immobilie_id"]
             isOneToOne: false
@@ -1562,10 +1652,24 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "mcp_dokument_uploads_mieter_id_fkey"
+            columns: ["mieter_id"]
+            isOneToOne: false
+            referencedRelation: "mieter"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "mcp_dokument_uploads_mietvertrag_id_fkey"
             columns: ["mietvertrag_id"]
             isOneToOne: false
             referencedRelation: "mietvertrag"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "mcp_dokument_uploads_vorlage_id_fkey"
+            columns: ["vorlage_id"]
+            isOneToOne: false
+            referencedRelation: "vertragsvorlagen"
             referencedColumns: ["id"]
           },
         ]
@@ -2835,6 +2939,51 @@ export type Database = {
           },
         ]
       }
+      vertragsvorlagen: {
+        Row: {
+          aktiv: boolean
+          beschreibung: string | null
+          created_at: string
+          dateityp: string
+          erstellt_von: string | null
+          groesse_bytes: number
+          id: string
+          pfad: string
+          sha256: string
+          titel: string
+          updated_at: string
+          version: number
+        }
+        Insert: {
+          aktiv?: boolean
+          beschreibung?: string | null
+          created_at?: string
+          dateityp: string
+          erstellt_von?: string | null
+          groesse_bytes: number
+          id?: string
+          pfad: string
+          sha256: string
+          titel: string
+          updated_at?: string
+          version: number
+        }
+        Update: {
+          aktiv?: boolean
+          beschreibung?: string | null
+          created_at?: string
+          dateityp?: string
+          erstellt_von?: string | null
+          groesse_bytes?: number
+          id?: string
+          pfad?: string
+          sha256?: string
+          titel?: string
+          updated_at?: string
+          version?: number
+        }
+        Relationships: []
+      }
       whatsapp_nachrichten: {
         Row: {
           absender_name: string | null
@@ -3194,6 +3343,19 @@ export type Database = {
           zahlung_id: string
         }[]
       }
+      dokument_zuordnung_pruefen: {
+        Args: {
+          p_dokumentart: string
+          p_einheit_id: string
+          p_immobilie_id: string
+          p_kategorie: string
+          p_mieter_id: string
+          p_mietvertrag_id: string
+          p_pfad: string
+        }
+        Returns: undefined
+      }
+      dokumentart_aus_pfad: { Args: { p_pfad: string }; Returns: string }
       generate_monthly_mietforderungen: {
         Args: never
         Returns: {
@@ -3209,6 +3371,7 @@ export type Database = {
         }
         Returns: boolean
       }
+      hat_ki_recht: { Args: { p_recht: string }; Returns: boolean }
       heute_berlin: { Args: never; Returns: string }
       hybrid_search: {
         Args: {
@@ -3230,10 +3393,16 @@ export type Database = {
       is_admin: { Args: { _user_id: string }; Returns: boolean }
       is_hausmeister: { Args: { _user_id: string }; Returns: boolean }
       ist_angespannter_markt: { Args: { _ort: string }; Returns: boolean }
+      ist_unterschriebene_fassung: {
+        Args: { p_pfad: string }
+        Returns: boolean
+      }
       kaution_ist_berechnen: {
         Args: { p_grundwert: number; p_mietvertrag_id: string }
         Returns: number
       }
+      ki_recht_meldung: { Args: { p_recht: string }; Returns: string }
+      ki_zugriff: { Args: never; Returns: boolean }
       kostenpositionen_zahlung_speichern: {
         Args: {
           p_immobilie_id: string
@@ -3263,7 +3432,11 @@ export type Database = {
         Returns: Json
       }
       mcp_dokument_upload_abschliessen: {
-        Args: { p_groesse_bytes: number; p_upload_id: string }
+        Args: {
+          p_groesse_bytes: number
+          p_sha256?: string
+          p_upload_id: string
+        }
         Returns: Json
       }
       mein_app_benutzer_id: { Args: never; Returns: string }
@@ -3377,6 +3550,39 @@ export type Database = {
       }
       vermietung_zuruecknehmen: {
         Args: { p_vertrag_id: string }
+        Returns: Json
+      }
+      vertragsdokument_ablegen: {
+        Args: {
+          p_dateityp: string
+          p_dokumentart: string
+          p_einheit_id?: string
+          p_groesse_bytes: number
+          p_immobilie_id?: string
+          p_kanal?: string
+          p_mieter_id?: string
+          p_mietvertrag_id?: string
+          p_pfad: string
+          p_sha256?: string
+          p_titel: string
+        }
+        Returns: Json
+      }
+      vertragsvorlage_ablegen: {
+        Args: {
+          p_aktiv?: boolean
+          p_beschreibung?: string
+          p_dateityp: string
+          p_groesse_bytes: number
+          p_kanal?: string
+          p_pfad: string
+          p_sha256: string
+          p_titel: string
+        }
+        Returns: Json
+      }
+      vertragsvorlage_aktivieren: {
+        Args: { p_kanal?: string; p_vorlage_id: string }
         Returns: Json
       }
       zaehlerstand_aktuell_nachziehen: {

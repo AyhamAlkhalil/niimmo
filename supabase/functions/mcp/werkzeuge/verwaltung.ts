@@ -3,6 +3,7 @@
 import { darlehenStand, summiereDarlehen } from '../../_shared/darlehen.ts';
 import { ANZAHL, BETRAG, DATUM_FELD, ID, objekt, TEXT } from '../eingabe.ts';
 import { IMMOBILIE_SPALTEN, type ImmobilieZeile, nachId, objektName } from '../daten.ts';
+import { DOKUMENTARTEN, kurzHash } from '../../_shared/vertragsdokumente.ts';
 import {
   aendereZeile,
   cent,
@@ -11,6 +12,7 @@ import {
   genauEine,
   loescheZeile,
   NUR_ADMIN,
+  pruefeKiRecht,
   schreibfehler,
   type Werkzeug,
 } from '../werkzeug.ts';
@@ -59,7 +61,10 @@ export function pruefeDarlehen(neu: DarlehenAenderung, alt: { restschuld_stichta
   if (stichtag && ende && ende < stichtag) throw new Fachfehler('Das Laufzeitende liegt vor dem Stichtag der Restschuld.');
 }
 
-/** Dokumente der Kategorie Mietvertrag tragen die Vertragsfassungen (utils/mietvertrag/fassungen.ts) — nur in der App ändern */
+/**
+ * Dokumente der Kategorie Mietvertrag tragen die Vertragsfassungen (utils/mietvertrag/fassungen.ts) — umsortieren und
+ * löschen nur in der App. Neue Vertragsdokumente legt Claude seit 30.11.2026 über den Upload mit dokumentart ab.
+ */
 export function dokumentAenderbar(kategorie: string | null, neueKategorie?: string): void {
   if (kategorie === 'Mietvertrag' || neueKategorie === 'Mietvertrag') {
     throw new Fachfehler(
@@ -445,23 +450,39 @@ const darlehenAendern: Werkzeug = {
 const dokumenteAuflisten: Werkzeug = {
   name: 'dokumente_auflisten',
   titel: 'Dokumente auflisten',
-  beschreibung: 'Dokumente an einem Vertrag oder Objekt (ohne gelöschte), neueste zuerst. Den Inhalt öffnet dokument_link.',
+  beschreibung:
+    'Dokumente an einem Vertrag oder Objekt bzw. eines Mieters oder einer Einheit (ohne gelöschte), neueste zuerst, mit ' +
+    'Dokumentart und Zuordnung. Den Inhalt öffnet dokument_link; den Stand des Mietvertrags zeigt vertragsdokumente_anzeigen.',
   eingabe: objekt({
     mietvertrag_id: ID('Dokumente dieses Vertrags'),
     objekt_id: ID('Dokumente dieses Objekts'),
+    mieter_id: ID('Nur Dokumente, die diesem Mieter zugeordnet sind'),
+    einheit_id: ID('Nur Dokumente, die dieser Einheit zugeordnet sind'),
     kategorie: { type: 'string', enum: DOKUMENT_KATEGORIEN, description: 'Nur diese Kategorie' },
+    dokumentart: { type: 'string', enum: DOKUMENTARTEN, description: 'Nur diese Art von Mietvertrags-Dokument (entwurf, unterschrieben, anlage, ergaenzend)' },
     anzahl: ANZAHL('Höchstens so viele (Standard 50)', 200),
   }),
   rollen: NUR_ADMIN,
   schreibt: false,
   async ausfuehren(e, ctx) {
-    if (!e.mietvertrag_id === !e.objekt_id) throw new Fachfehler('Genau eines von mietvertrag_id oder objekt_id angeben.');
-    let q = ctx.db.from('dokumente').select('id, titel, kategorie, dateityp, groesse_bytes, hochgeladen_am, erstellt_von')
+    if (e.mietvertrag_id && e.objekt_id) throw new Fachfehler('Höchstens eines von mietvertrag_id oder objekt_id angeben.');
+    if (!e.mietvertrag_id && !e.objekt_id && !e.mieter_id && !e.einheit_id) {
+      throw new Fachfehler('Bitte mietvertrag_id, objekt_id, mieter_id oder einheit_id angeben — ohne Bezug liste ich nicht alle Dokumente.');
+    }
+    let q = ctx.db.from('dokumente')
+      .select('id, titel, kategorie, dokumentart, mietvertrag_id, immobilie_id, mieter_id, einheit_id, dateityp, groesse_bytes, sha256, hochgeladen_am, erstellt_von')
       .eq('geloescht', false);
-    q = e.mietvertrag_id ? q.eq('mietvertrag_id', e.mietvertrag_id) : q.eq('immobilie_id', e.objekt_id);
+    if (e.mietvertrag_id) q = q.eq('mietvertrag_id', e.mietvertrag_id);
+    if (e.objekt_id) q = q.eq('immobilie_id', e.objekt_id);
+    if (e.mieter_id) q = q.eq('mieter_id', e.mieter_id);
+    if (e.einheit_id) q = q.eq('einheit_id', e.einheit_id);
     if (e.kategorie) q = q.eq('kategorie', e.kategorie);
-    const zeilen = ergebnis(await q.order('hochgeladen_am', { ascending: false }).limit((e.anzahl as number | undefined) ?? 50), 'Lesen: Dokumente');
-    return { dokumente: zeilen ?? [] };
+    if (e.dokumentart) q = q.eq('dokumentart', e.dokumentart);
+    const zeilen = ergebnis<(Record<string, unknown> & { sha256: string | null })[]>(
+      await q.order('hochgeladen_am', { ascending: false }).limit((e.anzahl as number | undefined) ?? 50),
+      'Lesen: Dokumente',
+    ) ?? [];
+    return { dokumente: zeilen.map((z) => ({ ...z, sha256: kurzHash(z.sha256) })) };
   },
 };
 
@@ -501,7 +522,9 @@ const dokumentKategorieAendern: Werkzeug = {
   }, ['dokument_id', 'kategorie']),
   rollen: NUR_ADMIN,
   schreibt: true,
+  idempotent: true,
   async ausfuehren(e, ctx) {
+    await pruefeKiRecht(ctx, 'dokumente_ablegen');
     const dok = genauEine<{ id: string; kategorie: string | null }>(
       await ctx.db.from('dokumente').select('id, kategorie').eq('id', e.dokument_id).maybeSingle(),
       'Dokument',
@@ -523,7 +546,9 @@ const dokumentLoeschen: Werkzeug = {
   rollen: NUR_ADMIN,
   schreibt: true,
   zerstoerend: true,
+  idempotent: true,
   async ausfuehren(e, ctx) {
+    await pruefeKiRecht(ctx, 'dokumente_ablegen');
     const dok = genauEine<{ id: string; kategorie: string | null; titel: string }>(
       await ctx.db.from('dokumente').select('id, kategorie, titel').eq('id', e.dokument_id).maybeSingle(),
       'Dokument',

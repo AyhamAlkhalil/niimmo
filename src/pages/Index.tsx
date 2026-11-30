@@ -19,6 +19,8 @@ import { ZaehlerVerwaltung } from "@/components/dashboard/ZaehlerVerwaltung";
 import { MietaufstellungBank } from "@/components/dashboard/MietaufstellungBank";
 import { DevActivityLog } from "@/components/dashboard/DevActivityLog";
 import { BlacklistVerwaltung } from "@/components/dashboard/BlacklistVerwaltung";
+import { KiZugangVerwaltung } from "@/components/dashboard/KiZugangVerwaltung";
+import { VertragsvorlagenVerwaltung } from "@/components/dashboard/VertragsvorlagenVerwaltung";
 import { AufgabenBoard } from "@/components/aufgaben/AufgabenBoard";
 import { MailProtokoll } from "@/components/dashboard/MailProtokoll";
 import { NeuerMietvertragDialog } from "@/components/dashboard/NeuerMietvertragDialog";
@@ -74,6 +76,9 @@ const Index = () => {
   const [showDevLog, setShowDevLog] = useState<boolean>(false);
   const [showBlacklist, setShowBlacklist] = useState<boolean>(false);
   const [showMails, setShowMails] = useState<boolean>(false);
+  // 30.11.2026: Mietvertragsvorlage und Rechte für Claude (nur Admins)
+  const [showVorlagen, setShowVorlagen] = useState<boolean>(false);
+  const [showKiZugang, setShowKiZugang] = useState<boolean>(false);
   const [showNeuerMietvertrag, setShowNeuerMietvertrag] = useState<boolean>(false);
   const [showVermieter, setShowVermieter] = useState<boolean>(false);
   const [rueckstaendeOpen, setRueckstaendeOpen] = useState<boolean>(false);
@@ -341,6 +346,8 @@ const Index = () => {
     setShowDevLog(ziel === 'devlog');
     setShowBlacklist(ziel === 'blacklist');
     setShowMails(ziel === 'mails');
+    setShowVorlagen(ziel === 'vorlagen');
+    setShowKiZugang(ziel === 'claude');
     setListSource(null);
     setScrollToContractId(null);
     updateNav({
@@ -414,6 +421,12 @@ const Index = () => {
   } else if (showBlacklist && isAdmin) {
     bereich = 'system';
     inhalt = <BlacklistVerwaltung onBack={() => setShowBlacklist(false)} />;
+  } else if (showKiZugang && isAdmin) {
+    bereich = 'system';
+    inhalt = <KiZugangVerwaltung onBack={() => setShowKiZugang(false)} />;
+  } else if (showVorlagen && isAdmin) {
+    bereich = 'verwaltung';
+    inhalt = <VertragsvorlagenVerwaltung onBack={() => setShowVorlagen(false)} />;
   } else if (showStammdaten) {
     bereich = 'verwaltung';
     inhalt = <EditableMietUebersicht onBack={() => setShowStammdaten(false)} />;

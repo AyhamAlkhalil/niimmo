@@ -17,6 +17,7 @@ import {
   uploadPfad,
   zufallsteil,
 } from '../../../supabase/functions/mcp/werkzeuge/hochladen.ts';
+import { sha256Hex } from '../../../supabase/functions/_shared/vertragsdokumente.ts';
 import { DOKUMENT_KATEGORIEN } from '../../../supabase/functions/mcp/werkzeuge/verwaltung.ts';
 
 const V1 = '11111111-1111-4111-8111-111111111111';
@@ -218,16 +219,18 @@ describe('Angaben aus Schritt 1', () => {
 // ---------- Werkzeuge ----------
 
 describe('Katalog', () => {
-  it('beide Werkzeuge nur für Admins, schreibend, nicht zerstörend; Mietvertrag nicht als Kategorie', () => {
+  it('beide Werkzeuge nur für Admins, schreibend, nicht zerstörend; seit 30.11.2026 jede Kategorie, nur der Abschluss wiederholbar', () => {
     for (const w of [vorbereiten, abschliessen]) {
       expect(w.rollen).toEqual(['admin']);
       expect(w.schreibt).toBe(true);
       expect(w.zerstoerend).toBeFalsy();
     }
     const kategorien = vorbereiten.eingabe.properties?.kategorie.enum ?? [];
-    expect(kategorien).not.toContain('Mietvertrag');
-    expect([...kategorien, 'Mietvertrag'].sort()).toEqual([...DOKUMENT_KATEGORIEN].sort());
+    expect([...kategorien].sort()).toEqual([...DOKUMENT_KATEGORIEN].sort());
     expect(UPLOAD_KATEGORIEN).toEqual(kategorien);
+    expect(vorbereiten.eingabe.properties?.dokumentart.enum).toEqual(['entwurf', 'unterschrieben', 'anlage', 'ergaenzend']);
+    expect(abschliessen.idempotent).toBe(true);
+    expect(vorbereiten.idempotent).toBeFalsy();
     expect(SERVER.hinweise).toContain('dokument_upload_vorbereiten und dokument_upload_abschliessen');
   });
 });
@@ -241,6 +244,7 @@ describe('dokument_upload_vorbereiten', () => {
     groesse_bytes: 96695,
   };
   const normal = (a: Aufruf): Antwort => {
+    if (a.ziel === 'ki_rechte') return ok({ recht: 'dokumente_ablegen' });
     if (a.ziel === 'mietvertrag') return ok({ id: V1 });
     if (a.ziel === 'immobilien') return ok({ id: O1 });
     if (a.ziel === 'mcp_dokument_uploads' && a.art === 'select') return ok([]);
@@ -291,8 +295,8 @@ describe('dokument_upload_vorbereiten', () => {
       [{ ...eingabe, mietvertrag_id: undefined }, 'Genau eines von mietvertrag_id oder objekt_id angeben.'],
       [{ ...eingabe, mime_type: 'image/gif' }, /nicht erlaubt\. Erlaubt sind PDF, JPG, PNG, DOCX und XLSX/],
       [{ ...eingabe, groesse_bytes: 60 * 1024 * 1024 }, 'Die Datei ist 60 MB groß; über diesen Weg gehen höchstens 50 MB.'],
-      [{ ...eingabe, kategorie: 'Mietvertrag' }, 'Mietvertrags-Dokumente tragen die Fassungen des Vertrags. Bitte in der App im Baustein Mietvertrag hochladen.'],
-      [{ ...eingabe, kategorie: 'Unbekannt' }, /^Die Kategorie „Unbekannt“ gibt es nicht\. Erlaubt sind: Kündigung, /],
+      [{ ...eingabe, kategorie: 'Mietvertrag' }, /^In der Kategorie Mietvertrag bitte die dokumentart angeben: entwurf/],
+      [{ ...eingabe, kategorie: 'Unbekannt' }, /^Die Kategorie „Unbekannt“ gibt es nicht\. Erlaubt sind: Mietvertrag, Kündigung, /],
       [{ ...eingabe, mietvertrag_id: '', objekt_id: '' }, 'Genau eines von mietvertrag_id oder objekt_id angeben.'],
       [{ ...eingabe, dateiname: ' \n ', titel: 'Titel' }, 'Bitte einen Dateinamen angeben.'],
       [{ ...eingabe, groesse_bytes: Number.NaN }, /Größe der Datei fehlt oder ist ungültig/],
@@ -362,6 +366,7 @@ describe('dokument_upload_abschliessen', () => {
     attrappe((a) => {
       const sonder = weiter(a);
       if (sonder) return sonder;
+      if (a.ziel === 'ki_rechte') return ok({ recht: 'dokumente_ablegen' });
       if (a.ziel === 'mcp_dokument_uploads') return ok(zeile);
       if (a.art === 'auflisten') {
         return ok(datei ? [{ name: `${NAME}x`, metadata: { size: 1 } }, { name: NAME, metadata: { size: datei.size, mimetype: datei.type } }] : []);
@@ -373,21 +378,24 @@ describe('dokument_upload_abschliessen', () => {
     });
   const pdf = () => new Blob([PDF_BYTES], { type: 'application/pdf' });
 
-  it('prüft die Datei, legt das Dokument per RPC an und liefert den Link', async () => {
+  it('prüft die Datei, rechnet den Inhalts-Hash, legt das Dokument per RPC an und liefert den Link', async () => {
     const { db, aufrufe } = mit(vorgang(), pdf());
     const r = await abschliessen.ausfuehren({ upload_id: U1 }, ctx(db));
+    const sha = await sha256Hex(PDF_BYTES);
     expect(aufrufe.find((a) => a.art === 'auflisten')?.daten).toEqual({ ordner: V1, optionen: { limit: 10, search: NAME } });
     expect(aufrufe.find((a) => a.art === 'rpc')).toMatchObject({
       ziel: 'mcp_dokument_upload_abschliessen',
-      daten: { p_upload_id: U1, p_groesse_bytes: PDF_BYTES.length },
+      daten: { p_upload_id: U1, p_groesse_bytes: PDF_BYTES.length, p_sha256: sha },
     });
     expect(aufrufe.some((a) => a.art === 'ersetzen' || a.art === 'entfernen')).toBe(false);
     expect(r).toEqual({
       ok: true,
       bereits_abgeschlossen: false,
+      bereits_vorhanden: false,
       dokument_id: D1,
       titel: '20261127 Kündigung.pdf',
       kategorie: 'Kündigung',
+      sha256: sha.slice(0, 12),
       link: 'https://example.invalid/link',
       link_gueltig_minuten: 10,
     });

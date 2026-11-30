@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { useQuery } from '@tanstack/react-query';
 
 import { supabase } from '@/integrations/supabase/client';
@@ -13,9 +14,10 @@ export function useMietvertragFassungen(vertragId: string, aktiv = true) {
     queryKey: ['dokumente-detail', vertragId, 'mietvertrag'],
     enabled: aktiv && !!vertragId,
     queryFn: async (): Promise<VertragsDokument[]> => {
-      const { data, error } = await supabase
+      // dokumentart (seit 30.11.2026) hat Vorrang vor dem Pfad; sie steht noch nicht in types.ts
+      const { data, error } = await (supabase as unknown as SupabaseClient)
         .from('dokumente')
-        .select('id, titel, pfad, hochgeladen_am, kategorie, geloescht')
+        .select('id, titel, pfad, hochgeladen_am, kategorie, geloescht, dokumentart')
         .eq('mietvertrag_id', vertragId)
         .eq('kategorie', 'Mietvertrag')
         .eq('geloescht', false)
@@ -23,7 +25,7 @@ export function useMietvertragFassungen(vertragId: string, aktiv = true) {
         // Live höchstens ein gutes Dutzend je Vertrag; die Grenze nur gegen stille Kürzung bei 1000
         .range(0, 499);
       if (error) throw error;
-      return data ?? [];
+      return (data ?? []) as VertragsDokument[];
     },
   });
 }

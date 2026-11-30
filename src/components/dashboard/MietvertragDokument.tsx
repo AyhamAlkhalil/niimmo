@@ -33,8 +33,9 @@ import { useMietvertragFassungen } from '@/hooks/useMietvertragFassungen';
 import { dokumentHerunterladen, dokumentOeffnen } from '@/lib/dokumentOeffnen';
 import { cn } from '@/lib/utils';
 import { legeUnterschriebeneFassungAb, nimmVermietungZurueck } from '@/services/mietvertragEntwurfService';
+import { ablageMeldung } from '@/services/vertragsdokumentAblage';
 import { downloadDateiname } from '@/utils/dokumentDateiname';
-import { fassungDatum, fassungenStand, type VertragsDokument } from '@/utils/mietvertrag/fassungen';
+import { fassungArt, fassungDatum, fassungenStand, type VertragsDokument } from '@/utils/mietvertrag/fassungen';
 
 import MietvertragErstellungModal from './MietvertragErstellungModal';
 
@@ -121,8 +122,12 @@ export function MietvertragDokument({
   async function hochladen(datei: File) {
     setLaedtHoch(true);
     try {
-      await legeUnterschriebeneFassungAb(vertragId, datei, ausstehend);
-      toast({ title: 'Unterschriebene Fassung abgelegt', description: 'Sie steht in den Dokumenten des Vertrags.' });
+      // Den Merker hebt die Datenbank auf, wenn er steht (vertragsdokument_ablegen) — nicht diese Anzeige
+      const ergebnis = await legeUnterschriebeneFassungAb(vertragId, datei);
+      toast({
+        title: ergebnis.neu ? 'Unterschriebene Fassung abgelegt' : 'Schon vorhanden',
+        description: ablageMeldung(ergebnis, 'unterschrieben'),
+      });
     } catch (e) {
       toast({ title: 'Nicht abgelegt', description: e instanceof Error ? e.message : 'Unbekannter Fehler', variant: 'destructive' });
     } finally {
@@ -204,7 +209,9 @@ export function MietvertragDokument({
       {stand.offenesPdf && (
         <Zeile erledigt={false}>
           <span>
-            PDF erstellt{fassungDatum(stand.offenesPdf) ? ` am ${fassungDatum(stand.offenesPdf)}` : ''}, noch nicht unterschrieben
+            {/* Seit 30.11.2026 kann ein Entwurf auch hochgeladen sein (etwa ein DOCX von Claude), nicht nur aus dem Generator */}
+            {stand.offenesPdf.pfad && fassungArt(stand.offenesPdf.pfad) === 'erstellt' ? 'PDF erstellt' : 'Entwurf hochgeladen'}
+            {fassungDatum(stand.offenesPdf) ? ` am ${fassungDatum(stand.offenesPdf)}` : ''}, noch nicht unterschrieben
           </span>
           <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => void ansehen(stand.offenesPdf!)}>
             <Eye className="h-3 w-3" />

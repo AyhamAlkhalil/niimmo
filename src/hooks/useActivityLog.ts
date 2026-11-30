@@ -24,6 +24,8 @@ export type ActivityAction =
   | "mieter_aus_entwurf_angelegt"
   | "mieter_ohne_vertrag_geloescht"
   | "vermietung_zurueckgenommen"
+  | "ki_recht_erteilt"
+  | "ki_recht_entzogen"
   | "zählerstand_geaendert";
 
 export const useActivityLog = () => {

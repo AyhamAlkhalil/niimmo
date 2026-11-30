@@ -52,6 +52,8 @@ function werkzeugBeschreibung(w: Werkzeug) {
       title: w.titel,
       readOnlyHint: !w.schreibt,
       destructiveHint: w.schreibt ? Boolean(w.zerstoerend) : false,
+      // Seit 30.11.2026: Wiederholbare Schreibwerkzeuge (etwa der Abschluss eines Uploads) melden das dem Client
+      idempotentHint: w.schreibt ? Boolean(w.idempotent) : true,
       openWorldHint: false,
     },
   };

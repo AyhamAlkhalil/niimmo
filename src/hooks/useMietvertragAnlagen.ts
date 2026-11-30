@@ -1,3 +1,4 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { useQuery } from '@tanstack/react-query';
 
 import { supabase } from '@/integrations/supabase/client';
@@ -22,9 +23,10 @@ export function useMietvertragAnlagen(vertragId: string, aktiv: boolean) {
     queryFn: async (): Promise<{ gemerkt: string[]; kandidaten: AnlagenKandidat[] }> => {
       const [vertrag, dokumente] = await Promise.all([
         supabase.from('mietvertrag').select('pdf_anlagen').eq('id', vertragId).maybeSingle(),
-        supabase
+        // dokumentart steht noch nicht in types.ts (Migration 20261130170000)
+        (supabase as unknown as SupabaseClient)
           .from('dokumente')
-          .select('id, titel, pfad, dateityp, kategorie')
+          .select('id, titel, pfad, dateityp, kategorie, dokumentart')
           .eq('mietvertrag_id', vertragId)
           .eq('geloescht', false)
           .order('hochgeladen_am', { ascending: false })
@@ -32,8 +34,10 @@ export function useMietvertragAnlagen(vertragId: string, aktiv: boolean) {
       ]);
       if (vertrag.error) throw vertrag.error;
       if (dokumente.error) throw dokumente.error;
-      const kandidaten = (dokumente.data ?? [])
-        .filter(d => !!d.pfad && d.kategorie !== 'Mietvertrag' && (d.dateityp === 'application/pdf' || /\.pdf$/i.test(d.pfad)))
+      // Seit 30.11.2026 auch Dokumente der Art „Anlage“ in der Kategorie Mietvertrag — Fassungen des Vertrags weiter nicht
+      const zeilen = (dokumente.data ?? []) as { id: string; titel: string | null; pfad: string | null; dateityp: string | null; kategorie: string | null; dokumentart: string | null }[];
+      const kandidaten = zeilen
+        .filter(d => !!d.pfad && (d.kategorie !== 'Mietvertrag' || d.dokumentart === 'anlage') && (d.dateityp === 'application/pdf' || /\.pdf$/i.test(d.pfad)))
         .map(d => ({ id: d.id, titel: d.titel?.trim() || (d.pfad.split('/').pop() ?? 'Dokument'), pfad: d.pfad }));
       return { gemerkt: vertrag.data?.pdf_anlagen ?? [], kandidaten };
     },

@@ -8,6 +8,7 @@ import { HOCHLADE_WERKZEUGE } from './werkzeuge/hochladen.ts';
 import { MIETKONTO_WERKZEUGE } from './werkzeuge/mietkonto.ts';
 import { PFLEGE_WERKZEUGE } from './werkzeuge/pflege.ts';
 import { VERTRAGS_WERKZEUGE } from './werkzeuge/vertraege.ts';
+import { VERTRAGSDOKUMENT_WERKZEUGE } from './werkzeuge/vertragsdokumente.ts';
 import { VERWALTUNGS_WERKZEUGE } from './werkzeuge/verwaltung.ts';
 import { ZAHLUNGS_WERKZEUGE } from './werkzeuge/zahlungen.ts';
 
@@ -19,12 +20,14 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...PFLEGE_WERKZEUGE,
   ...VERWALTUNGS_WERKZEUGE,
   ...HOCHLADE_WERKZEUGE,
+  ...VERTRAGSDOKUMENT_WERKZEUGE,
 ];
 
 export const SERVER: ServerBeschreibung = {
   name: 'niimmo',
   titel: 'NiImmo Immobilienverwaltung',
-  version: '1.0.0',
+  // 1.1.0 am 30.11.2026: Vertragsdokumente mit Art, Vorlagen, Rechte für Claude, idempotentHint
+  version: '1.1.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -40,8 +43,14 @@ export const SERVER: ServerBeschreibung = {
     '- Die Mahnstufe steigt nur durch den Versand einer Mahnung in der App; hier lässt sie sich nur senken.',
     '- Dateien hochladen geht über dokument_upload_vorbereiten und dokument_upload_abschliessen: dazwischen die Datei',
     '  aus der Arbeitsumgebung per HTTP-PUT an die upload_url schicken (curl-Befehl steht in der Antwort).',
-    '- Schriftstücke (Mietvertrag, Mahnung, Kündigungsschreiben, Mieterhöhungsverlangen, Betriebskostenabrechnung,',
-    '  Übergabeprotokoll), die Vermietung einer Einheit und der Import von Kontoauszügen gehen nur in der App:',
-    '  https://dashboard.niimmo.de',
+    '- Mietvertrags-Dokumente mit dokumentart ablegen: entwurf, unterschrieben (hebt „Unterschrift ausstehend“ auf),',
+    '  anlage oder ergaenzend; vorher vertragsdokumente_anzeigen. Nichts wird überschrieben, jede Ablage ist eine neue',
+    '  Version; dieselbe Datei ein zweites Mal ergibt kein zweites Dokument. Bei „unterschrieben“ vorher nachfragen.',
+    '- Die Mietvertragsvorlage (DOCX/PDF) liegt zentral: vorlagen_auflisten, vorlage_link; neue Version per Upload mit',
+    '  ziel „vorlage“. Der Generator im Dashboard füllt diese Datei nicht aus.',
+    '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',
+    '- Schriftstücke erzeugen (Mietvertrag als PDF, Mahnung, Kündigungsschreiben, Mieterhöhungsverlangen,',
+    '  Betriebskostenabrechnung, Übergabeprotokoll), die Vermietung einer Einheit und der Import von Kontoauszügen',
+    '  gehen nur in der App: https://dashboard.niimmo.de',
   ].join('\n'),
 };
