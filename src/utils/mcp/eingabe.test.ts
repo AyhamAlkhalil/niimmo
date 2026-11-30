@@ -58,6 +58,6 @@ describe('Eingabeprüfung der MCP-Werkzeuge', () => {
     expect(pruefeEingabe(JSON.parse('{"id":"11111111-2222-4333-8444-555555555555","__proto__":{"x":1},"constructor":1,"toString":"x"}'), schema))
       .toEqual(['__proto__: unbekanntes Feld', 'constructor: unbekanntes Feld', 'toString: unbekanntes Feld']);
     expect(() => pruefeSchema({ type: 'object', properties: {}, required: ['toString'] })).toThrow(/Pflichtfeld toString/);
-    expect(pruefeEingabe({}, objekt({ toString: { type: 'string', description: 'x' } }, ['toString']))).toEqual(['toString: fehlt']);
+    expect(pruefeEingabe({}, objekt({ toString: { type: 'string' as const, description: 'x' } }, ['toString']))).toEqual(['toString: fehlt']);
   });
 });

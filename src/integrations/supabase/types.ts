@@ -325,6 +325,44 @@ export type Database = {
           },
         ]
       }
+      betriebskosten_vorauszahlung_monate: {
+        Row: {
+          betrag: number
+          created_at: string
+          erfasst_von: string | null
+          id: string
+          mietvertrag_id: string
+          monat: string
+          updated_at: string
+        }
+        Insert: {
+          betrag: number
+          created_at?: string
+          erfasst_von?: string | null
+          id?: string
+          mietvertrag_id: string
+          monat: string
+          updated_at?: string
+        }
+        Update: {
+          betrag?: number
+          created_at?: string
+          erfasst_von?: string | null
+          id?: string
+          mietvertrag_id?: string
+          monat?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "betriebskosten_vorauszahlung_monate_mietvertrag_id_fkey"
+            columns: ["mietvertrag_id"]
+            isOneToOne: false
+            referencedRelation: "mietvertrag"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       bewerbung_blacklist: {
         Row: {
           created_at: string
@@ -1776,6 +1814,7 @@ export type Database = {
           naechste_mahnung_am: string | null
           neue_anschrift: string | null
           pdf_anlagen: string[]
+          raeumungsfrist_bis: string | null
           raumaufstellung: string | null
           ruecklastschrift_gebuehr: number | null
           schliessanlage_art:
@@ -1861,6 +1900,7 @@ export type Database = {
           naechste_mahnung_am?: string | null
           neue_anschrift?: string | null
           pdf_anlagen?: string[]
+          raeumungsfrist_bis?: string | null
           raumaufstellung?: string | null
           ruecklastschrift_gebuehr?: number | null
           schliessanlage_art?:
@@ -1946,6 +1986,7 @@ export type Database = {
           naechste_mahnung_am?: string | null
           neue_anschrift?: string | null
           pdf_anlagen?: string[]
+          raeumungsfrist_bis?: string | null
           raumaufstellung?: string | null
           ruecklastschrift_gebuehr?: number | null
           schliessanlage_art?:
@@ -2163,10 +2204,13 @@ export type Database = {
           aktualisiert_am: string | null
           erstellt_am: string | null
           erstellt_von: string | null
+          erstmals_mitgeteilt_am: string | null
+          fristgerechter_saldo: number | null
           id: string
           kosten_gesamt: number
           mietvertrag_id: string
           pdf_erstellt_am: string | null
+          post_zugestellt_am: string | null
           saldo: number
           versandt_am: string | null
           versandt_an: string | null
@@ -2177,10 +2221,13 @@ export type Database = {
           aktualisiert_am?: string | null
           erstellt_am?: string | null
           erstellt_von?: string | null
+          erstmals_mitgeteilt_am?: string | null
+          fristgerechter_saldo?: number | null
           id?: string
           kosten_gesamt: number
           mietvertrag_id: string
           pdf_erstellt_am?: string | null
+          post_zugestellt_am?: string | null
           saldo: number
           versandt_am?: string | null
           versandt_an?: string | null
@@ -2191,10 +2238,13 @@ export type Database = {
           aktualisiert_am?: string | null
           erstellt_am?: string | null
           erstellt_von?: string | null
+          erstmals_mitgeteilt_am?: string | null
+          fristgerechter_saldo?: number | null
           id?: string
           kosten_gesamt?: number
           mietvertrag_id?: string
           pdf_erstellt_am?: string | null
+          post_zugestellt_am?: string | null
           saldo?: number
           versandt_am?: string | null
           versandt_an?: string | null
@@ -2499,18 +2549,21 @@ export type Database = {
       sollstellung_monate: {
         Row: {
           created_at: string
+          herkunft: string
           mietvertrag_id: string
           sollmonat: string
           updated_at: string
         }
         Insert: {
           created_at?: string
+          herkunft?: string
           mietvertrag_id: string
           sollmonat: string
           updated_at?: string
         }
         Update: {
           created_at?: string
+          herkunft?: string
           mietvertrag_id?: string
           sollmonat?: string
           updated_at?: string
@@ -2981,6 +3034,48 @@ export type Database = {
           },
         ]
       }
+      zahlungen_aufteilungen: {
+        Row: {
+          betrag: number
+          buchungsdatum: string
+          created_at: string
+          empfaengername: string
+          erstellt_von: string | null
+          iban: string
+          id: string
+          split_gruppe: string
+          teilzahlung_ids: string[]
+          updated_at: string
+          verwendungszweck: string
+        }
+        Insert: {
+          betrag: number
+          buchungsdatum: string
+          created_at?: string
+          empfaengername?: string
+          erstellt_von?: string | null
+          iban?: string
+          id?: string
+          split_gruppe: string
+          teilzahlung_ids?: string[]
+          updated_at?: string
+          verwendungszweck?: string
+        }
+        Update: {
+          betrag?: number
+          buchungsdatum?: string
+          created_at?: string
+          empfaengername?: string
+          erstellt_von?: string | null
+          iban?: string
+          id?: string
+          split_gruppe?: string
+          teilzahlung_ids?: string[]
+          updated_at?: string
+          verwendungszweck?: string
+        }
+        Relationships: []
+      }
       zahlungs_anomalien: {
         Row: {
           begruendung: string
@@ -3139,6 +3234,15 @@ export type Database = {
         Args: { p_grundwert: number; p_mietvertrag_id: string }
         Returns: number
       }
+      kostenpositionen_zahlung_speichern: {
+        Args: {
+          p_immobilie_id: string
+          p_loeschen: string[]
+          p_positionen: Json
+          p_zahlung_id: string
+        }
+        Returns: number
+      }
       lege_benachrichtigung_an: {
         Args: {
           _ausloeser: string
@@ -3173,6 +3277,13 @@ export type Database = {
           p_vor: string
         }
         Returns: number
+      }
+      mieter_kurz_je_einheit: {
+        Args: { p_einheit_ids: string[] }
+        Returns: {
+          einheit_id: string
+          mieter_kurz: string
+        }[]
       }
       mieterhoehung_anwenden: {
         Args: { p_mieterhoehung_id: string; p_trotz_abweichung?: boolean }

@@ -7,6 +7,24 @@ am Code kartiert, jeder Befund von einem zweiten Durchgang gegengeprüft (32 ver
 Dieses Dokument ordnet und priorisiert. Die vollständige Liste zum Abarbeiten steht in
 [befundliste.md](befundliste.md), die Regeln zur Vermeidung in [architektur.md](architektur.md).
 
+## Stand der Umsetzung (30.11.2026)
+
+**30.11.2026 — Gesamtprüfung vor der Übergabe umgesetzt** (Bericht `.tmp/abnahmepruefung-2026-11-30.md`, nicht
+eingecheckt). Behoben: Stufe-3-Kündigung nur schriftlich und Sollstellung bis zur Rückgabe (§§ 568, 546a), Schwelle
+nach § 543 Abs. 2 Nr. 3 a/b, Forderungstyp „Sonstige“, Mahnfolge nach Ausgleich, Kündigungsfristen in Bestätigung
+und Vermieterkündigung (§§ 573c, 573 Abs. 3, 580a), Mieterhöhung ab Zugang, BKA-Ausschlussfrist nach Mitteilung statt
+Klicktag, Leerstand im Personenschlüssel, ungeklärte BK-Vorauszahlungen gesperrt bis zur Feststellung, beendete
+Verträge bekommen ihre Forderungen, Handforderung für künftige Monate ersetzt die automatische Miete, Abbuchungen nie
+als Miete vorausgewählt, aufgeteilte Zahlungen beim erneuten Import erkannt, Euro-Beträge „1.200“ nie still als 1,20 €,
+**A1 vollständig** (bis dahin galt die Rollenprüfung nur für Anlegen/Löschen: Der Hausmeister konnte Geburtsdatum,
+Ausweisnummer und IBAN lesen und jede Spalte von Objekten/Einheiten ändern), Änderungsprotokoll für alle Admins,
+PDF.js 4.10 (CVE-2024-4367), HTML-Maskierung im Druck der Mietaufstellung, Passwort-Reset, Übergabe-PDF-Größe,
+globale Fehlergrenze, Rückfrage vor dem Schließen großer Dialoge, Pflichtangaben in Mails, Storage-Backup-Skript.
+
+Weiter offen und **Kundensache**: Auftragsverarbeitung mit Lovable für das KI-Gateway (A4), ob der Hausmeister
+Geschäftsdaten (Kaufpreis, Restschuld, Vermieter-IBAN) sehen darf, SPF-Eintrag für niimmo.de, Ort und Betrieb des
+Storage-Backups, Umstellung auf die neuen Supabase-Schlüssel vor Anfang 2027.
+
 ## Stand der Umsetzung (06.09.2026)
 
 **Erledigt:** A1–A3 und A5 (Zugriffsschutz), B1–B5 (rechtlich fehlerhafte Schreiben), C1, C2, C4, C7
@@ -87,7 +105,7 @@ Restschulden), A4 (personenbezogene Daten am KI-Gateway), E (Briefgeneratoren zu
 Diese vier Punkte sind keine Fehler im Ablauf, sondern offene Türen. Sie gelten unabhängig davon, was das
 Frontend anzeigt.
 
-**A1 ✅ · Jedes angemeldete Konto darf Mieter, Einheiten und Immobilien ändern und löschen.**
+**A1 ✅ (vollständig erst seit 30.11.2026, siehe oben) · Jedes angemeldete Konto darf Mieter, Einheiten und Immobilien ändern und löschen.**
 `supabase/migrations/20260824140000_anon_zugriff_schliessen.sql:14-18` schließt nur den anonymen Zugriff; für
 angemeldete Konten bleibt Schreibrecht ohne Rollenprüfung. Ein Hausmeisterkonto — oder ein neu angelegtes Konto
 ganz ohne Rolle — kann per REST-Aufruf Mieterstammdaten ändern und Einheiten samt Vertragshistorie löschen. Die

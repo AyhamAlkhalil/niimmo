@@ -71,3 +71,25 @@ Yes, you can!
 To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
 
 Read more here: [Setting up a custom domain](https://docs.lovable.dev/tips-tricks/custom-domain#step-by-step-guide)
+
+## Backup der Dokumente (Storage)
+
+Die täglichen Datenbank-Backups von Supabase enthalten **nicht** die Dateien im Bucket `dokumente` (unterschriebene
+Verträge, Übergabeprotokolle, Mahnungen), nur ihre Metadaten. Eine gelöschte oder überschriebene Datei ist ohne
+eigenes Backup endgültig weg. Das Skript `scripts/storage-backup.mjs` sichert den Bucket inkrementell in einen
+lokalen Ordner:
+
+```sh
+SUPABASE_URL=https://kmtgzrnpitlslivdvlyq.supabase.co \
+SUPABASE_SERVICE_ROLE_KEY=<service-role-key> \
+node scripts/storage-backup.mjs /pfad/zum/backup
+```
+
+- lädt nur neue oder geänderte Dateien; löscht lokal nie etwas (im Speicher gelöschte Dateien bleiben im Backup)
+- legt eine geänderte Datei neben die alte Fassung (`name.bis-JJJJ-MM-TT.pdf`)
+- schreibt je Lauf ein Protokoll nach `_protokoll/JJJJ-MM-TT.json` und endet mit Exit-Code 1, wenn etwas fehlt
+- der Schlüssel umgeht RLS: nur auf einem vertrauenswürdigen Rechner, nie ins Repository
+
+Empfehlung: täglich per Cron auf einem Rechner des Kunden (oder einem vertraglich abgesicherten Dienst) laufen lassen
+und das Ziel zusätzlich extern sichern. Für die Datenbank selbst reichen die Supabase-Backups nur wenige Tage zurück;
+für längere Aufbewahrung zusätzlich `supabase db dump --linked` sichern.

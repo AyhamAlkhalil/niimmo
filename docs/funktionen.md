@@ -364,7 +364,7 @@ Seit 14.09.2026 ausgedünnt: Es gibt nur noch eine Benachrichtigung, den Hinweis
 | **Rollenerkennung (admin / hausmeister)** | Liest genau eine Zeile aus user_roles und leitet isAdmin/isHausmeister ab; Fehler werden zu null… | `src/hooks/useUserRole.ts:10-38` | teilweise |
 | **Rollenabhaengige Oberflaeche** | Hausmeister bekommt ein eigenes Dashboard, alle Aktionsknoepfe, Kennzahlen, Rueckstands- und… | `src/pages/Index.tsx:292-294` | fertig |
 | **Hausmeister-Dashboard (Zaehlerstaende erfassen)** | Objekte aufklappen, Hausanschluss- und Einheitenzaehler samt Nummer, Stand und Datum eintragen und je… | `src/components/dashboard/HausmeisterDashboard.tsx:52-130` | teilweise |
-| **Entwickleransicht per E-Mail-Abgleich** | Wer mit der in VITE_DEV_EMAIL hinterlegten Adresse angemeldet ist, sieht zusaetzlich den Knopf zum… | `src/pages/Index.tsx:43 mit src/constants/config.ts:7` | teilweise |
+| **Änderungsprotokoll für Admins** | Seit 30.11.2026 sehen alle Admins das Änderungsprotokoll (`activity_logs`); bis dahin nur das Entwicklerkonto über VITE_DEV_EMAIL. | `src/pages/Index.tsx` | ja |
 | **Internes Personenverzeichnis (Erwaehnungen, Melder)** | app_benutzer ist bewusst von auth.users getrennt, damit Personen ohne Konto erwaehnt werden koennen;… | `src/hooks/useAppBenutzer.ts:42-87` | teilweise |
 | **Aktivitaetsprotokoll (Wer hat was geaendert)** | Schreibt fachliche Aenderungen nach activity_logs; nur sechs der dreizehn deklarierten Aktionsarten… | `src/hooks/useActivityLog.ts:22-50` | teilweise |
 | **Chatbot Chilla im Dashboard** | Schwebender Knopf oeffnet einen Streaming-Chat; die Function laedt siebzehn Tabellen und baut daraus… | `src/components/chatbot/ModernChatbotTrigger.tsx:105 (aus src/…` | teilweise |
