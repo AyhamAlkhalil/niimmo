@@ -52,6 +52,7 @@ export type Database = {
           user_email: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           created_at?: string
@@ -102,6 +103,7 @@ export type Database = {
           tool_output_preview: string | null
           user_role: string | null
         }
+        ComputedFields: never
         Insert: {
           content?: string | null
           created_at?: string
@@ -165,6 +167,7 @@ export type Database = {
           updated_at: string
           verordnung: string | null
         }
+        ComputedFields: never
         Insert: {
           bundesland: string
           created_at?: string
@@ -201,6 +204,7 @@ export type Database = {
           letzte_reset_mail: string | null
           sortierung: number
         }
+        ComputedFields: never
         Insert: {
           aktiv?: boolean
           anzeigename: string
@@ -241,6 +245,7 @@ export type Database = {
           titel: string
           typ: string
         }
+        ComputedFields: never
         Insert: {
           ausgeloest_von?: string | null
           empfaenger_id: string
@@ -297,6 +302,7 @@ export type Database = {
           mietvertrag_id: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           betriebskosten_alt?: number | null
           betriebskosten_neu?: number | null
@@ -335,6 +341,7 @@ export type Database = {
           monat: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           betrag: number
           created_at?: string
@@ -374,6 +381,7 @@ export type Database = {
           telefon: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email?: string | null
@@ -407,6 +415,7 @@ export type Database = {
           unterschrift: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email: string
@@ -441,6 +450,7 @@ export type Database = {
           zeitraum_bis: string | null
           zeitraum_von: string | null
         }
+        ComputedFields: never
         Insert: {
           anzahl_datensaetze?: number | null
           dateigroe_bytes?: number | null
@@ -483,6 +493,7 @@ export type Database = {
           tilgungssatz_prozent: number | null
           zinssatz_prozent: number | null
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string | null
           bank?: string | null
@@ -526,6 +537,7 @@ export type Database = {
           id: string
           immobilie_id: string
         }
+        ComputedFields: never
         Insert: {
           darlehen_id: string
           erstellt_am?: string | null
@@ -569,6 +581,7 @@ export type Database = {
           zahlung_ref_id: string | null
           zinsanteil: number | null
         }
+        ComputedFields: never
         Insert: {
           betrag?: number
           buchungsdatum: string
@@ -626,6 +639,7 @@ export type Database = {
           id: string
           ticket_id: string
         }
+        ComputedFields: never
         Insert: {
           benutzer_id: string
           erstellt_am?: string
@@ -664,6 +678,7 @@ export type Database = {
           ticket_id: string
           verfasser_id: string | null
         }
+        ComputedFields: never
         Insert: {
           erstellt_am?: string
           erstellt_von?: string | null
@@ -719,6 +734,7 @@ export type Database = {
           typ: string
           verantwortlich_id: string | null
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string
           beschreibung?: string | null
@@ -782,6 +798,7 @@ export type Database = {
         Row: {
           dateityp: string | null
           dokumentart: string | null
+          eingeordnet_als: string | null
           einheit_id: string | null
           erstellt_von: string | null
           geloescht: boolean
@@ -789,6 +806,7 @@ export type Database = {
           hochgeladen_am: string | null
           id: string
           immobilie_id: string | null
+          kanal: string | null
           kategorie: Database["public"]["Enums"]["kategorie"] | null
           mieter_id: string | null
           mietvertrag_id: string | null
@@ -796,9 +814,11 @@ export type Database = {
           sha256: string | null
           titel: string | null
         }
+        ComputedFields: never
         Insert: {
           dateityp?: string | null
           dokumentart?: string | null
+          eingeordnet_als?: string | null
           einheit_id?: string | null
           erstellt_von?: string | null
           geloescht?: boolean
@@ -806,6 +826,7 @@ export type Database = {
           hochgeladen_am?: string | null
           id?: string
           immobilie_id?: string | null
+          kanal?: string | null
           kategorie?: Database["public"]["Enums"]["kategorie"] | null
           mieter_id?: string | null
           mietvertrag_id?: string | null
@@ -816,6 +837,7 @@ export type Database = {
         Update: {
           dateityp?: string | null
           dokumentart?: string | null
+          eingeordnet_als?: string | null
           einheit_id?: string | null
           erstellt_von?: string | null
           geloescht?: boolean
@@ -823,6 +845,7 @@ export type Database = {
           hochgeladen_am?: string | null
           id?: string
           immobilie_id?: string | null
+          kanal?: string | null
           kategorie?: Database["public"]["Enums"]["kategorie"] | null
           mieter_id?: string | null
           mietvertrag_id?: string | null
@@ -831,6 +854,13 @@ export type Database = {
           titel?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "dokumente_eingeordnet_als_fkey"
+            columns: ["eingeordnet_als"]
+            isOneToOne: false
+            referencedRelation: "dokumente"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "dokumente_einheit_id_fkey"
             columns: ["einheit_id"]
@@ -881,7 +911,7 @@ export type Database = {
           kaltwasser_zaehler: string | null
           nebenraeume: string | null
           qm: number | null
-          raeume: Json
+          raeume: NonNullable<Json>
           soll_miete: number | null
           strom_stand_aktuell: number | null
           strom_stand_datum: string | null
@@ -893,6 +923,7 @@ export type Database = {
           warmwasser_zaehler: string | null
           zaehler: number | null
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string | null
           anzahl_zimmer?: number | null
@@ -912,7 +943,7 @@ export type Database = {
           kaltwasser_zaehler?: string | null
           nebenraeume?: string | null
           qm?: number | null
-          raeume?: Json
+          raeume?: NonNullable<Json>
           soll_miete?: number | null
           strom_stand_aktuell?: number | null
           strom_stand_datum?: string | null
@@ -943,7 +974,7 @@ export type Database = {
           kaltwasser_zaehler?: string | null
           nebenraeume?: string | null
           qm?: number | null
-          raeume?: Json
+          raeume?: NonNullable<Json>
           soll_miete?: number | null
           strom_stand_aktuell?: number | null
           strom_stand_datum?: string | null
@@ -1034,6 +1065,7 @@ export type Database = {
           warmwasser: string | null
           zaehlerarten_einheiten: string[]
         }
+        ComputedFields: never
         Insert: {
           adresse: string
           aktualisiert_am?: string | null
@@ -1189,6 +1221,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           erteilt_von?: string | null
@@ -1222,6 +1255,7 @@ export type Database = {
           zeitraum_bis: string | null
           zeitraum_von: string | null
         }
+        ComputedFields: never
         Insert: {
           anteil_betrag: number
           anteil_prozent: number
@@ -1283,6 +1317,7 @@ export type Database = {
           zeitraum_bis: string
           zeitraum_von: string
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string | null
           bezeichnung?: string | null
@@ -1346,6 +1381,7 @@ export type Database = {
           naechste_mahnung_am: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           letzte_mahnung_am?: string | null
@@ -1385,6 +1421,7 @@ export type Database = {
           zahlungsfrist: string | null
           zugang_am: string | null
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string
           betraege?: Json | null
@@ -1462,6 +1499,7 @@ export type Database = {
           text: string
           typ: string
         }
+        ComputedFields: never
         Insert: {
           anhang_name?: string | null
           anhang_pfad?: string | null
@@ -1527,6 +1565,7 @@ export type Database = {
           typ: string
           wert: number
         }
+        ComputedFields: never
         Insert: {
           abgerufen_am?: string
           created_at?: string
@@ -1575,6 +1614,7 @@ export type Database = {
           vorlage_id: string | null
           ziel: string
         }
+        ComputedFields: never
         Insert: {
           abgeschlossen_am?: string | null
           als_aktiv?: boolean
@@ -1695,6 +1735,7 @@ export type Database = {
           vorname: string
           weitere_mails: string | null
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string | null
           anrede?: Database["public"]["Enums"]["anrede"] | null
@@ -1762,6 +1803,7 @@ export type Database = {
           wirksam_ab: string
           zugestimmt_am: string | null
         }
+        ComputedFields: never
         Insert: {
           abgelehnt_am?: string | null
           aktualisiert_am?: string
@@ -1833,6 +1875,7 @@ export type Database = {
           sollmonat: string
           typ: string | null
         }
+        ComputedFields: never
         Insert: {
           erzeugt_am?: string | null
           faellig_seit?: string | null
@@ -1924,7 +1967,7 @@ export type Database = {
           schliessanlage_art:
             | Database["public"]["Enums"]["schliessanlage_art"]
             | null
-          schluessel: Json
+          schluessel: NonNullable<Json>
           schoenheitsreparaturen: boolean
           sepa_mandat_datum: string | null
           sepa_mandatsreferenz: string | null
@@ -1954,6 +1997,7 @@ export type Database = {
           zusatzflaechen: string | null
           zusatzvereinbarungen: string | null
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string | null
           anzahl_personen?: number | null
@@ -2010,7 +2054,7 @@ export type Database = {
           schliessanlage_art?:
             | Database["public"]["Enums"]["schliessanlage_art"]
             | null
-          schluessel?: Json
+          schluessel?: NonNullable<Json>
           schoenheitsreparaturen?: boolean
           sepa_mandat_datum?: string | null
           sepa_mandatsreferenz?: string | null
@@ -2096,7 +2140,7 @@ export type Database = {
           schliessanlage_art?:
             | Database["public"]["Enums"]["schliessanlage_art"]
             | null
-          schluessel?: Json
+          schluessel?: NonNullable<Json>
           schoenheitsreparaturen?: boolean
           sepa_mandat_datum?: string | null
           sepa_mandatsreferenz?: string | null
@@ -2153,6 +2197,7 @@ export type Database = {
           rolle: Database["public"]["Enums"]["objektrolle"]
           teilmiete: number | null
         }
+        ComputedFields: never
         Insert: {
           bemerkung?: string | null
           einheit_id: string
@@ -2191,42 +2236,43 @@ export type Database = {
       mietvertrag_entwuerfe: {
         Row: {
           aktualisiert_am: string
-          dateien: Json
-          daten: Json
+          dateien: NonNullable<Json>
+          daten: NonNullable<Json>
           einheit_id: string
           erstellt_am: string
           erstellt_von: string | null
-          herkunft: Json
+          herkunft: NonNullable<Json>
           id: string
-          personen: Json
+          personen: NonNullable<Json>
           schritt: string | null
           vorvertrag_id: string | null
           weitester_schritt: string | null
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string
-          dateien?: Json
-          daten: Json
+          dateien?: NonNullable<Json>
+          daten: NonNullable<Json>
           einheit_id: string
           erstellt_am?: string
           erstellt_von?: string | null
-          herkunft?: Json
+          herkunft?: NonNullable<Json>
           id?: string
-          personen?: Json
+          personen?: NonNullable<Json>
           schritt?: string | null
           vorvertrag_id?: string | null
           weitester_schritt?: string | null
         }
         Update: {
           aktualisiert_am?: string
-          dateien?: Json
-          daten?: Json
+          dateien?: NonNullable<Json>
+          daten?: NonNullable<Json>
           einheit_id?: string
           erstellt_am?: string
           erstellt_von?: string | null
-          herkunft?: Json
+          herkunft?: NonNullable<Json>
           id?: string
-          personen?: Json
+          personen?: NonNullable<Json>
           schritt?: string | null
           vorvertrag_id?: string | null
           weitester_schritt?: string | null
@@ -2255,6 +2301,7 @@ export type Database = {
           position: number
           rolle: Database["public"]["Enums"]["mieterrolle"]
         }
+        ComputedFields: never
         Insert: {
           mieter_id: string
           mietvertrag_id: string
@@ -2287,17 +2334,18 @@ export type Database = {
       n8n_chat_histories: {
         Row: {
           id: number
-          message: Json
+          message: NonNullable<Json>
           session_id: string
         }
+        ComputedFields: never
         Insert: {
           id?: number
-          message: Json
+          message: NonNullable<Json>
           session_id: string
         }
         Update: {
           id?: number
-          message?: Json
+          message?: NonNullable<Json>
           session_id?: string
         }
         Relationships: []
@@ -2320,6 +2368,7 @@ export type Database = {
           versandt_an: string | null
           vorauszahlungen: number
         }
+        ComputedFields: never
         Insert: {
           abrechnungsjahr: number
           aktualisiert_am?: string | null
@@ -2373,6 +2422,7 @@ export type Database = {
           id: string
           nebenkostenart_id: string
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string | null
           anteil_wert?: number | null
@@ -2420,6 +2470,7 @@ export type Database = {
           uebersprungen: boolean
           zahlung_id: string
         }
+        ComputedFields: never
         Insert: {
           bestaetigt?: boolean
           bestaetigt_am?: string | null
@@ -2478,6 +2529,7 @@ export type Database = {
           zeitraum_bis: string
           zeitraum_von: string
         }
+        ComputedFields: never
         Insert: {
           abrechnungsjahr: number
           aktualisiert_am?: string
@@ -2539,6 +2591,7 @@ export type Database = {
           verteilung_typ: string
           zahlung_id: string
         }
+        ComputedFields: never
         Insert: {
           einheit_id?: string | null
           erstellt_am?: string | null
@@ -2590,6 +2643,7 @@ export type Database = {
           name: string
           verteilerschluessel_art: string
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string | null
           beschreibung?: string | null
@@ -2630,6 +2684,7 @@ export type Database = {
           regel_typ: string
           wert: string
         }
+        ComputedFields: never
         Insert: {
           aktiv?: boolean
           aktualisiert_am?: string
@@ -2658,6 +2713,7 @@ export type Database = {
           sollmonat: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           herkunft?: string
@@ -2696,6 +2752,7 @@ export type Database = {
           ziel_kategorie: string
           ziel_mieter_name: string | null
         }
+        ComputedFields: never
         Insert: {
           aktiv?: boolean
           aktualisiert_am?: string
@@ -2730,6 +2787,7 @@ export type Database = {
           id: string
           message: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -2755,6 +2813,7 @@ export type Database = {
           user_agent: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           component?: string | null
           event_data?: Json | null
@@ -2788,6 +2847,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -2830,6 +2890,7 @@ export type Database = {
           vertreten_durch: string[]
           vertretung_art: Database["public"]["Enums"]["vertretungsart"]
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string
           email?: string | null
@@ -2901,6 +2962,7 @@ export type Database = {
           typ: string
           vertragsnummer: string | null
         }
+        ComputedFields: never
         Insert: {
           aktualisiert_am?: string | null
           email?: string | null
@@ -2954,6 +3016,7 @@ export type Database = {
           updated_at: string
           version: number
         }
+        ComputedFields: never
         Insert: {
           aktiv?: boolean
           beschreibung?: string | null
@@ -2999,6 +3062,7 @@ export type Database = {
           telefonnummer: string
           zeitstempel: string
         }
+        ComputedFields: never
         Insert: {
           absender_name?: string | null
           empfaenger_name?: string | null
@@ -3062,6 +3126,7 @@ export type Database = {
           zaehler_nummer: string | null
           zaehler_typ: string
         }
+        ComputedFields: never
         Insert: {
           datum: string
           einheit_id?: string | null
@@ -3136,6 +3201,7 @@ export type Database = {
           verwendungszweck: string | null
           zugeordneter_monat: string | null
         }
+        ComputedFields: never
         Insert: {
           betrag?: number
           buchungsdatum: string
@@ -3197,6 +3263,7 @@ export type Database = {
           updated_at: string
           verwendungszweck: string
         }
+        ComputedFields: never
         Insert: {
           betrag: number
           buchungsdatum: string
@@ -3242,6 +3309,7 @@ export type Database = {
           zugeordneter_mietvertrag_id: string | null
           zugeordneter_vertrag_diff: number | null
         }
+        ComputedFields: never
         Insert: {
           begruendung: string
           betrag: number
@@ -3308,6 +3376,7 @@ export type Database = {
           typ: string | null
           wert: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
     }
@@ -3357,7 +3426,7 @@ export type Database = {
       }
       dokumentart_aus_pfad: { Args: { p_pfad: string }; Returns: string }
       generate_monthly_mietforderungen: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           action: string
           mietvertrag_id: string
@@ -3372,7 +3441,7 @@ export type Database = {
         Returns: boolean
       }
       hat_ki_recht: { Args: { p_recht: string }; Returns: boolean }
-      heute_berlin: { Args: never; Returns: string }
+      heute_berlin: { Args: Record<PropertyKey, never>; Returns: string }
       hybrid_search: {
         Args: {
           full_text_weight?: number
@@ -3402,7 +3471,7 @@ export type Database = {
         Returns: number
       }
       ki_recht_meldung: { Args: { p_recht: string }; Returns: string }
-      ki_zugriff: { Args: never; Returns: boolean }
+      ki_zugriff: { Args: Record<PropertyKey, never>; Returns: boolean }
       kostenpositionen_zahlung_speichern: {
         Args: {
           p_immobilie_id: string
@@ -3439,7 +3508,10 @@ export type Database = {
         }
         Returns: Json
       }
-      mein_app_benutzer_id: { Args: never; Returns: string }
+      mein_app_benutzer_id: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
       miete_vor_erhoehung: {
         Args: {
           p_betrag: number
@@ -3483,7 +3555,10 @@ export type Database = {
         Args: { p_mieterhoehung_id: string }
         Returns: Json
       }
-      mieterhoehungen_anwenden: { Args: never; Returns: number }
+      mieterhoehungen_anwenden: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       mietforderungen_nachholen: {
         Args: { p_mietvertrag_id: string }
         Returns: number
@@ -3523,9 +3598,12 @@ export type Database = {
         Args: { p_anteile: Json; p_kostenposition_ids: string[] }
         Returns: number
       }
-      show_limit: { Args: never; Returns: number }
+      show_limit: { Args: Record<PropertyKey, never>; Returns: number }
       show_trgm: { Args: { "": string }; Returns: string[] }
-      staffelmieten_anwenden: { Args: never; Returns: number }
+      staffelmieten_anwenden: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       staffelstufen: {
         Args: { p_plan: Json }
         Returns: {
@@ -3537,9 +3615,12 @@ export type Database = {
         Args: { p_dokument: Json; p_vertrag_id: string }
         Returns: undefined
       }
-      update_expired_terminated_contracts: { Args: never; Returns: number }
+      update_expired_terminated_contracts: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       update_faellige_forderungen: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           faelligkeitsdatum: string
           forderung_id: string
@@ -3564,6 +3645,22 @@ export type Database = {
           p_mietvertrag_id?: string
           p_pfad: string
           p_sha256?: string
+          p_titel: string
+        }
+        Returns: Json
+      }
+      vertragsdokument_einordnen: {
+        Args: {
+          p_dateityp: string
+          p_dokumentart: string
+          p_einheit_id?: string
+          p_groesse_bytes: number
+          p_kanal?: string
+          p_mieter_id?: string
+          p_mietvertrag_id: string
+          p_pfad: string
+          p_quelle_id: string
+          p_sha256: string
           p_titel: string
         }
         Returns: Json

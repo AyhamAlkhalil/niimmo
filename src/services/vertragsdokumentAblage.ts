@@ -24,6 +24,15 @@ import {
   type VertragsKennung,
 } from '@/utils/mietvertrag/fassungen';
 import { dateiendung } from '@/utils/storagePfad';
+import {
+  EinordnenFehler,
+  ordneAlsVertragsdokumentEin,
+  type EinordnenErgebnis,
+  type QuellDokument,
+} from '../../supabase/functions/_shared/vertragsdokumentEinordnen.ts';
+
+export type { EinordnenErgebnis, QuellDokument } from '../../supabase/functions/_shared/vertragsdokumentEinordnen.ts';
+export { istAltbestand } from '../../supabase/functions/_shared/vertragsdokumentEinordnen.ts';
 
 /** Die Funktion steht noch nicht in types.ts (Migration 20261130170000) */
 const db = supabase as unknown as SupabaseClient;
@@ -152,4 +161,53 @@ export function ablageMeldung(e: AblageErgebnis, art: Dokumentart): string {
       : `Weitere unterschriebene Fassung${e.version ? ` (Version ${e.version})` : ''} abgelegt; frühere bleiben unverändert.`;
   }
   return `Abgelegt${e.version ? ` als Version ${e.version}` : ''}; es steht in den Dokumenten des Vertrags.`;
+}
+
+// ─── Vorhandenes Dokument einordnen ────────────────────────────────────────
+
+export interface EinordnenAuftrag {
+  /** Das falsch abgelegte Dokument (Zeile aus dem Reiter Dokumente) */
+  quelle: QuellDokument;
+  vertragId: string;
+  art: Dokumentart;
+  mieterId?: string | null;
+}
+
+/**
+ * Ein vorhandenes Dokument als Vertragsdokument einordnen (01.12.2026) — derselbe Ablauf wie bei Claude
+ * (`_shared/vertragsdokumentEinordnen.ts`): Datei an den Ablageort der Art kopieren, über `vertragsdokument_einordnen`
+ * ablegen (Regeln, Dublette, Version, Merker, Protokoll) und die Quelle ausblenden; scheitert es, fliegt die Kopie raus.
+ */
+export async function ordneVertragsdokumentEin(a: EinordnenAuftrag): Promise<EinordnenErgebnis> {
+  const { data: vertrag, error } = await supabase
+    .from('mietvertrag')
+    .select('id, einheit:einheit_id (immobilie_id)')
+    .eq('id', a.vertragId)
+    .maybeSingle();
+  if (error) throw new Error(`Der Vertrag konnte nicht geladen werden: ${error.message}`);
+  if (!vertrag) throw new Error('Den Vertrag gibt es nicht mehr.');
+  const objektId = (vertrag.einheit as { immobilie_id: string | null } | null)?.immobilie_id ?? null;
+  try {
+    return await ordneAlsVertragsdokumentEin(db, {
+      quelle: a.quelle,
+      ziel: { id: a.vertragId, objektId },
+      art: a.art,
+      mieterId: a.mieterId ?? null,
+      kennung: await ladeVertragsKennung(a.vertragId),
+      kanal: 'app',
+      zufall: zufallsteil,
+    });
+  } catch (e) {
+    if (e instanceof EinordnenFehler) {
+      if (e.ursache) console.error('[Vertragsdokument] Einordnen', e.ursache);
+      throw new Error(e.message);
+    }
+    throw e;
+  }
+}
+
+/** Darf diese Zeile im Reiter Dokumente als Vertragsdokument eingeordnet werden? Nicht, was schon eine Art trägt. */
+export function einordenbar(d: { kategorie?: string | null; dokumentart?: string | null; pfad?: string | null; geloescht?: boolean | null }): boolean {
+  if (!d.pfad || d.geloescht) return false;
+  return d.kategorie !== 'Mietvertrag' || !d.dokumentart;
 }

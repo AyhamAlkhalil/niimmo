@@ -27,7 +27,8 @@ export const SERVER: ServerBeschreibung = {
   name: 'niimmo',
   titel: 'NiImmo Immobilienverwaltung',
   // 1.1.0 am 30.11.2026: Vertragsdokumente mit Art, Vorlagen, Rechte für Claude, idempotentHint
-  version: '1.1.0',
+  // 1.2.0 am 01.12.2026: vorhandene Dokumente als Vertragsdokument einordnen, eigene Fehlablagen ausblenden
+  version: '1.2.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -46,6 +47,9 @@ export const SERVER: ServerBeschreibung = {
     '- Mietvertrags-Dokumente mit dokumentart ablegen: entwurf, unterschrieben (hebt „Unterschrift ausstehend“ auf),',
     '  anlage oder ergaenzend; vorher vertragsdokumente_anzeigen. Nichts wird überschrieben, jede Ablage ist eine neue',
     '  Version; dieselbe Datei ein zweites Mal ergibt kein zweites Dokument. Bei „unterschrieben“ vorher nachfragen.',
+    '- Liegt ein Dokument, das zum Mietvertrag gehört, falsch (z. B. unter Mieterunterlagen), es mit',
+    '  dokument_als_vertragsdokument_einordnen einordnen — nicht umsortieren und nicht neu hochladen. Eigene falsch',
+    '  abgelegte Entwürfe, Anlagen und Ergänzungen blendet dokument_loeschen aus.',
     '- Die Mietvertragsvorlage (DOCX/PDF) liegt zentral: vorlagen_auflisten, vorlage_link; neue Version per Upload mit',
     '  ziel „vorlage“. Der Generator im Dashboard füllt diese Datei nicht aus.',
     '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',

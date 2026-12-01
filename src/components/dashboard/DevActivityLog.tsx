@@ -30,6 +30,7 @@ const ACTION_LABELS: Record<string, string> = {
   "zählerstand_geaendert": "Zählerstand",
   // 30.11.2026: gemeinsame Ablage von App und Claude (vertragsdokument_ablegen), Vorlagen, Rechte für Claude
   vertragsdokument_abgelegt: "Vertragsdokument",
+  vertragsdokument_eingeordnet: "Eingeordnet",
   vertragsvorlage_abgelegt: "Vorlage abgelegt",
   vertragsvorlage_aktiviert: "Vorlage aktiv",
   ki_recht_erteilt: "Claude-Recht erteilt",
@@ -169,6 +170,13 @@ function buildSummary(action: string, details: Record<string, unknown> | null): 
       const version = details.version ? `, Version ${details.version}` : "";
       if (details.bereits_vorhanden) return `${art} ${kanal} — schon vorhanden${version}`;
       return `${art} ${kanal}${version}${details.merker_aufgehoben ? " — Unterschrift nachgereicht" : ""}`;
+    }
+
+    case "vertragsdokument_eingeordnet": {
+      const art = details.dokumentart ? String(details.dokumentart) : "Vertragsdokument";
+      const kanal = details.kanal === "claude" ? "über Claude" : "in der App";
+      const von = details.quelle_kategorie ? ` aus ${details.quelle_kategorie}` : "";
+      return `Als ${art} eingeordnet${von} ${kanal}${details.bereits_vorhanden ? " — Datei lag schon vor" : ""}`;
     }
 
     case "mahnung_gesendet": {

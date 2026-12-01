@@ -1,4 +1,5 @@
-// MCP-Werkzeuge rund um Vertragsdokumente und die Mietvertragsvorlage (30.11.2026).
+// MCP-Werkzeuge rund um Vertragsdokumente und die Mietvertragsvorlage (30.11.2026; Einordnen vorhandener Dokumente
+// seit 01.12.2026).
 //
 // Seit dem 30.11.2026 trägt dokumente.dokumentart die fachliche Art eines Vertragsdokuments (entwurf, unterschrieben,
 // anlage, ergaenzend). Den Stand liest dieselbe Fachlogik wie der Baustein Mietvertrag der App
@@ -6,8 +7,18 @@
 // Datenbank über vertragsdokument_ablegen() bzw. vertragsvorlage_ablegen(). Welche Dokumente Claude ablegen darf,
 // regeln die Rechte in ki_rechte (_shared/kiRechte.ts), zusätzlich zur Rolle.
 
+import { noetigesKiRecht } from '../../_shared/kiRechte.ts';
 import {
+  EinordnenFehler,
+  ordneAlsVertragsdokumentEin,
+  QUELLE_SPALTEN,
+  type QuellDokument,
+  quellenRecht,
+} from '../../_shared/vertragsdokumentEinordnen.ts';
+import {
+  type Dokumentart,
   DOKUMENTART_TEXT,
+  DOKUMENTARTEN,
   istDokumentart,
   kurzHash,
   type VersionsEintrag,
@@ -15,10 +26,11 @@ import {
   vertragsdokumenteUebersicht,
   vertragsKennungAus,
   type VertragsKennung,
+  zufallsteil,
 } from '../../_shared/vertragsdokumente.ts';
 import { EINHEIT_SPALTEN, type EinheitZeile, einheitText, ladeVertragsmieter } from '../daten.ts';
 import { ID, objekt } from '../eingabe.ts';
-import { ergebnis, Fachfehler, genauEine, type Kontext, NUR_ADMIN, type Werkzeug } from '../werkzeug.ts';
+import { ergebnis, Fachfehler, genauEine, type Kontext, NUR_ADMIN, pruefeKiRecht, type Werkzeug } from '../werkzeug.ts';
 import { LINK_SEKUNDEN } from './verwaltung.ts';
 
 // ---------- Kennung für Titel ----------
@@ -62,9 +74,11 @@ export interface DokumentZeile extends VertragsDokument {
   sha256: string | null;
   dateityp: string | null;
   groesse_bytes: number | null;
+  /** Seit 01.12.2026; leer = App oder Altbestand */
+  kanal?: string | null;
 }
 
-export const DOKUMENT_SPALTEN = 'id, titel, pfad, hochgeladen_am, kategorie, geloescht, dokumentart, mieter_id, einheit_id, sha256, dateityp, groesse_bytes';
+export const DOKUMENT_SPALTEN = 'id, titel, pfad, hochgeladen_am, kategorie, geloescht, dokumentart, mieter_id, einheit_id, sha256, dateityp, groesse_bytes, kanal';
 
 /** Ein Eintrag des Verlaufs für Claude: ohne Pfad, Hash gekürzt, Zuordnung mit Namen */
 export function verlaufEintrag(
@@ -81,7 +95,7 @@ export function verlaufEintrag(
     art_text: istDokumentart(e.art) ? DOKUMENTART_TEXT[e.art] : 'Ohne Art (Altbestand, gilt wie bisher am Dateinamen)',
     version: e.version,
     abgelegt_am: d.hochgeladen_am,
-    kanal: kanalClaude.has(d.id) ? 'claude' : 'app',
+    kanal: d.kanal === 'claude' || kanalClaude.has(d.id) ? 'claude' : 'app',
     mieter: d.mieter_id ? { id: d.mieter_id, name: mieterNamen.get(d.mieter_id) ?? null } : null,
     einheit: d.einheit_id ? { id: d.einheit_id, text: einheitNamen.get(d.einheit_id) ?? null } : null,
     sha256: kurzHash(d.sha256),
@@ -232,4 +246,127 @@ const vorlageLink: Werkzeug = {
   },
 };
 
-export const VERTRAGSDOKUMENT_WERKZEUGE: readonly Werkzeug[] = [vertragsdokumenteAnzeigen, vorlagenAuflisten, vorlageLink];
+const dokumentAlsVertragsdokumentEinordnen: Werkzeug = {
+  name: 'dokument_als_vertragsdokument_einordnen',
+  titel: 'Vorhandenes Dokument als Vertragsdokument einordnen',
+  beschreibung:
+    'Für ein Dokument, das falsch abgelegt ist, aber zum Mietvertrag gehört — etwa ein Mietvertrag unter ' +
+    '„Mieterunterlagen“ oder „Sonstiges“, ein Scan ohne Art oder ein Entwurf, der in Wahrheit die unterschriebene ' +
+    'Fassung ist. Legt die Datei als Vertragsdokument mit dokumentart (entwurf, unterschrieben, anlage, ergaenzend) am ' +
+    'Vertrag ab — wie ein Upload, mit Dublettenprüfung, Version und bei „unterschrieben“ dem Aufheben von „Unterschrift ' +
+    'ausstehend“ — und blendet das falsch abgelegte Dokument aus. Kein neuer Upload nötig. Quelle: ein sichtbares ' +
+    'Dokument am Vertrag oder am Objekt des Vertrags, nie eine unterschriebene Fassung. Ein Mietvertrags-Dokument ohne ' +
+    'Art (Altscan) nur als „unterschrieben“. Achtung: Eine Quelle am Objekt (etwa eine Hausordnung für mehrere ' +
+    'Verträge) ist danach am Objekt ausgeblendet — dann lieber die Datei neu als Anlage hochladen. Gefahrlos wiederholbar.',
+  eingabe: objekt({
+    dokument_id: ID('Das falsch abgelegte Dokument (aus dokumente_auflisten)'),
+    mietvertrag_id: ID('Vertrag, zu dem es gehört — Pflicht, wenn das Dokument am Objekt hängt; sonst dessen Vertrag'),
+    dokumentart: { type: 'string', enum: DOKUMENTARTEN, description: 'entwurf, unterschrieben, anlage oder ergaenzend' },
+    mieter_id: ID('Optional: Vertragspartei, der das Dokument zugeordnet wird (aus vertragsdokumente_anzeigen)'),
+    einheit_id: ID('Optional: Einheit des Vertrags'),
+  }, ['dokument_id', 'dokumentart']),
+  rollen: NUR_ADMIN,
+  schreibt: true,
+  idempotent: true,
+  async ausfuehren(e, ctx) {
+    const art = e.dokumentart as string;
+    if (!istDokumentart(art)) throw new Fachfehler(`Die dokumentart „${art}“ gibt es nicht. Erlaubt sind: ${DOKUMENTARTEN.join(', ')}.`);
+    // Recht der Ziel-Art plus dokumente_ablegen (die Quelle wird ausgeblendet); die Datenbank prüft beides noch einmal
+    await pruefeKiRecht(ctx, noetigesKiRecht({ dokumentart: art }));
+    await pruefeKiRecht(ctx, 'dokumente_ablegen');
+
+    const quelle = genauEine<QuellDokument>(
+      await ctx.db.from('dokumente').select(QUELLE_SPALTEN).eq('id', e.dokument_id).maybeSingle(),
+      'Dokument',
+    );
+    // Auch das Recht, das das Ausblenden der Quelle braucht (Altbestand wie eine unterschriebene Fassung) — die
+    // Datenbank prüft es im Trigger dokumente_ki_recht noch einmal (Review 01.12.2026)
+    if (!quelle.geloescht) await pruefeKiRecht(ctx, quellenRecht(quelle));
+    const vertragId = (e.mietvertrag_id as string | undefined) ?? quelle.mietvertrag_id;
+    if (!vertragId) {
+      throw new Fachfehler(
+        'Das Dokument hängt an einem Objekt. Bitte mietvertrag_id des Vertrags angeben, zu dem es gehört (aus ' +
+          'objekt_anzeigen oder suche).',
+      );
+    }
+    const vertrag = genauEine<{ id: string; einheit_id: string | null }>(
+      await ctx.db.from('mietvertrag').select('id, einheit_id').eq('id', vertragId).maybeSingle(),
+      'Mietvertrag',
+    );
+    const einheit = vertrag.einheit_id
+      ? ((await ctx.db.from('einheiten').select('immobilie_id').eq('id', vertrag.einheit_id).maybeSingle()).data as { immobilie_id: string | null } | null)
+      : null;
+
+    let r;
+    try {
+      r = await ordneAlsVertragsdokumentEin(ctx.db, {
+        quelle,
+        ziel: { id: vertrag.id, objektId: einheit?.immobilie_id ?? null },
+        art,
+        mieterId: (e.mieter_id as string | undefined) ?? null,
+        einheitId: (e.einheit_id as string | undefined) ?? null,
+        kennung: await ladeKennung(ctx, { vertragId: vertrag.id }),
+        kanal: 'claude',
+        zufall: zufallsteil,
+      });
+    } catch (fehler) {
+      if (fehler instanceof EinordnenFehler) {
+        if (fehler.ursache) console.error('[mcp] Einordnen:', fehler.ursache);
+        throw new Fachfehler(fehler.message);
+      }
+      throw fehler;
+    }
+
+    if (r.bereitsEingeordnet) {
+      return {
+        ok: true,
+        bereits_eingeordnet: true,
+        quelle_id: quelle.id,
+        dokument_id: r.dokumentId,
+        hinweis: 'Dieses Dokument wurde schon eingeordnet und ist ausgeblendet; das Vertragsdokument ist dokument_id. Den Stand zeigt vertragsdokumente_anzeigen.',
+      };
+    }
+    let link: string | null = null;
+    if (r.pfad) {
+      const { data, error } = await ctx.db.storage.from('dokumente').createSignedUrl(r.pfad, LINK_SEKUNDEN);
+      if (error || !data?.signedUrl) console.error('[mcp] Link nicht erzeugt:', error?.message ?? 'ohne Antwort');
+      else link = data.signedUrl;
+    }
+    return {
+      ok: true,
+      bereits_eingeordnet: false,
+      quelle_id: quelle.id,
+      quelle_ausgeblendet: true,
+      dokument_id: r.dokumentId,
+      titel: r.titel,
+      dokumentart: art,
+      dokumentart_text: DOKUMENTART_TEXT[art as Dokumentart],
+      version: r.version,
+      bereits_vorhanden: !r.neu,
+      zuordnung: { mietvertrag_id: vertrag.id, mieter_id: r.mieterId, einheit_id: r.einheitId },
+      sha256: kurzHash(r.sha256),
+      ...(art === 'unterschrieben'
+        ? {
+          merker_aufgehoben: r.merkerAufgehoben,
+          unterschrift: r.merkerAufgehoben
+            ? 'Der Vertrag stand auf „Unterschrift ausstehend“ und gilt jetzt als unterschrieben.'
+            : 'Der Vertrag galt schon als unterschrieben; diese Fassung ist als weitere unterschriebene Fassung hinterlegt.',
+        }
+        : {}),
+      link,
+      ...(link ? { link_gueltig_minuten: LINK_SEKUNDEN / 60 } : {}),
+      hinweis: [
+        !r.neu ? 'Genau diese Datei lag schon als dieses Vertragsdokument vor; das falsch abgelegte Dokument verweist jetzt darauf.' : null,
+        'Das falsch abgelegte Dokument ist ausgeblendet.',
+        r.kopieLiegtNoch ? 'Eine nicht gebrauchte Kopie der Datei ließ sich nicht entfernen (unsichtbar im Speicher).' : null,
+      ].filter(Boolean).join(' '),
+    };
+  },
+};
+
+export const VERTRAGSDOKUMENT_WERKZEUGE: readonly Werkzeug[] = [
+  vertragsdokumenteAnzeigen,
+  vorlagenAuflisten,
+  vorlageLink,
+  dokumentAlsVertragsdokumentEinordnen,
+];

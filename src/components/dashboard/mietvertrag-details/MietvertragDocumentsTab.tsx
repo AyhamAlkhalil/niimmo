@@ -1,6 +1,6 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { FileText, Download, Loader2, ArrowUpDown, ArrowUp, ArrowDown, Edit3, X, Eye, Plus, Upload, Trash2, AlertCircle, Mail } from "lucide-react";
+import { FileText, Download, Loader2, ArrowUpDown, ArrowUp, ArrowDown, Edit3, X, Eye, Plus, Upload, Trash2, AlertCircle, Mail, FilePenLine } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { supabase } from "@/integrations/supabase/client";
 import { useState, useMemo } from "react";
@@ -18,7 +18,7 @@ import { downloadDateiname } from "@/utils/dokumentDateiname";
 import type { Database } from "@/integrations/supabase/types";
 import { istProtokollPdf, protokollArt } from "@/utils/uebergabeProtokolle";
 import { UebergabeProtokollVersand } from "../handover/UebergabeProtokollVersand";
-import { ablageMeldung, legeVertragsdokumentAb } from "@/services/vertragsdokumentAblage";
+import { ablageMeldung, einordenbar, istAltbestand, legeVertragsdokumentAb, ordneVertragsdokumentEin } from "@/services/vertragsdokumentAblage";
 import { DOKUMENTART_TEXT, DOKUMENTARTEN, type Dokumentart } from "@/utils/mietvertrag/fassungen";
 import { mieterName } from "@/utils/benutzerName";
 
@@ -61,6 +61,47 @@ const ART_KURZ: Record<Dokumentart, string> = {
   anlage: 'Anlage',
   ergaenzend: 'Ergänzung',
 };
+
+interface Partei {
+  id: string;
+  name: string;
+}
+
+/** Optionale Zuordnung zu einer Vertragspartei — beim Hochladen und beim Einordnen dieselbe Auswahl */
+function MieterAuswahl({
+  id,
+  parteien,
+  laedt,
+  fehler,
+  wert,
+  onWert,
+}: {
+  id: string;
+  parteien: Partei[] | undefined;
+  laedt: boolean;
+  fehler: boolean;
+  wert: string;
+  onWert: (v: string) => void;
+}) {
+  if (laedt) return <p className="text-sm text-muted-foreground">Mieter werden geladen …</p>;
+  if (fehler) return <p className="text-sm text-destructive">Die Mieter ließen sich nicht laden — das Dokument wird ohne Zuordnung abgelegt.</p>;
+  if ((parteien?.length ?? 0) === 0) return <p className="text-sm text-muted-foreground">Der Vertrag hat keine Mieter zum Zuordnen.</p>;
+  return (
+    <Select value={wert || "ohne"} onValueChange={(v) => onWert(v === "ohne" ? "" : v)}>
+      <SelectTrigger id={id}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="ohne">Ohne Zuordnung</SelectItem>
+        {parteien?.map((m) => (
+          <SelectItem key={m.id} value={m.id}>
+            {m.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 function ArtMarke({ art }: { art?: string | null }) {
   if (!art || !(art in ART_KURZ)) return null;
@@ -125,10 +166,24 @@ export function MietvertragDocumentsTab({
     setIsUploadDialogOpen(true);
   };
 
-  // Vertragsparteien für die optionale Zuordnung — nur, wenn ein Vertragsdokument hochgeladen wird
+  // Vorhandenes Dokument als Vertragsdokument einordnen (01.12.2026): Art bewusst wählen, „unterschrieben“ nur bei
+  // ausstehender Unterschrift vorbelegt — wie beim Hochladen
+  const [einordnen, setEinordnen] = useState<any | null>(null);
+  const [einordnenArt, setEinordnenArt] = useState<Dokumentart | "">("");
+  const [einordnenMieter, setEinordnenMieter] = useState<string>("");
+  const [ordnetEin, setOrdnetEin] = useState(false);
+  // Altbestand (Mietvertrag ohne Art) gilt als hinterlegter Vertrag und wird nur als unterschriebene Fassung eingeordnet
+  const einordnenAltbestand = !!einordnen && istAltbestand(einordnen);
+  const oeffneEinordnen = (dok: any) => {
+    setEinordnenArt(unterschriftAusstehend || istAltbestand(dok) ? "unterschrieben" : "");
+    setEinordnenMieter("");
+    setEinordnen(dok);
+  };
+
+  // Vertragsparteien für die optionale Zuordnung — nur, wenn ein Vertragsdokument hochgeladen oder eingeordnet wird
   const parteien = useQuery({
     queryKey: ['vertragsparteien', mietvertragId],
-    enabled: isUploadDialogOpen && vertragsdokument && !!mietvertragId,
+    enabled: ((isUploadDialogOpen && vertragsdokument) || !!einordnen) && !!mietvertragId,
     queryFn: async () => {
       const { data, error } = await supabase
         .from('mietvertrag_mieter')
@@ -398,6 +453,32 @@ export function MietvertragDocumentsTab({
     }
   };
 
+  const handleEinordnen = async () => {
+    if (!einordnen || !einordnenArt) return;
+    setOrdnetEin(true);
+    try {
+      const e = await ordneVertragsdokumentEin({ quelle: einordnen, vertragId: mietvertragId, art: einordnenArt, mieterId: einordnenMieter || null });
+      toast({
+        title: e.bereitsEingeordnet ? "Schon eingeordnet" : `Als ${DOKUMENTART_TEXT[einordnenArt]} eingeordnet`,
+        description: e.bereitsEingeordnet
+          ? "Dieses Dokument wurde schon eingeordnet; das Vertragsdokument steht in der Liste."
+          : [
+              !e.neu ? "Genau diese Datei lag schon als dieses Vertragsdokument vor." : null,
+              einordnenArt === "unterschrieben" && e.merkerAufgehoben ? "Der Mietvertrag gilt jetzt als unterschrieben." : null,
+              "Das bisherige Dokument ist ausgeblendet.",
+              e.kopieLiegtNoch ? "Eine nicht gebrauchte Kopie der Datei ließ sich nicht entfernen." : null,
+            ].filter(Boolean).join(" "),
+      });
+      setEinordnen(null);
+    } catch (err) {
+      toast({ title: "Nicht eingeordnet", description: err instanceof Error ? err.message : "Unbekannter Fehler", variant: "destructive" });
+    } finally {
+      setOrdnetEin(false);
+      // Vertrag (Merker), Stand des Mietvertrags und Dokumente hängen daran
+      void queryClient.invalidateQueries();
+    }
+  };
+
   const handleDeleteClick = (documentId: string) => {
     setDocumentToDelete(documentId);
     setDeleteDialogOpen(true);
@@ -649,6 +730,19 @@ export function MietvertragDocumentsTab({
                             <span>{downloading === dok.id ? 'Lädt...' : 'Download'}</span>
                           </Button>
                           
+                          {einordenbar(dok) && (
+                            <Button
+                              onClick={() => oeffneEinordnen(dok)}
+                              size="sm"
+                              variant="outline"
+                              className="flex items-center space-x-2"
+                              aria-label="Als Vertragsdokument einordnen"
+                            >
+                              <FilePenLine className="h-4 w-4" />
+                              <span className="hidden lg:inline">Als Vertragsdokument</span>
+                            </Button>
+                          )}
+
                           <Button
                             onClick={() => handleDeleteClick(dok.id)}
                             size="sm"
@@ -769,6 +863,19 @@ export function MietvertragDocumentsTab({
                         <span>{downloading === dok.id ? 'Lädt...' : 'Download'}</span>
                       </Button>
                       
+                      {einordenbar(dok) && (
+                        <Button
+                          onClick={() => oeffneEinordnen(dok)}
+                          size="sm"
+                          variant="outline"
+                          className="flex items-center space-x-2"
+                          aria-label="Als Vertragsdokument einordnen"
+                        >
+                          <FilePenLine className="h-4 w-4" />
+                          <span className="hidden lg:inline">Als Vertragsdokument</span>
+                        </Button>
+                      )}
+
                       <Button
                         onClick={() => handleDeleteClick(dok.id)}
                         size="sm"
@@ -877,27 +984,14 @@ export function MietvertragDocumentsTab({
               </div>
               <div className="space-y-2">
                 <Label htmlFor="dokument-mieter">Mieter (optional)</Label>
-                {parteien.isLoading ? (
-                  <p className="text-sm text-muted-foreground">Mieter werden geladen …</p>
-                ) : parteien.isError ? (
-                  <p className="text-sm text-destructive">Die Mieter ließen sich nicht laden — das Dokument wird ohne Zuordnung abgelegt.</p>
-                ) : (parteien.data?.length ?? 0) === 0 ? (
-                  <p className="text-sm text-muted-foreground">Der Vertrag hat keine Mieter zum Zuordnen.</p>
-                ) : (
-                  <Select value={uploadMieter || "ohne"} onValueChange={(v) => setUploadMieter(v === "ohne" ? "" : v)}>
-                    <SelectTrigger id="dokument-mieter">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ohne">Ohne Zuordnung</SelectItem>
-                      {parteien.data?.map((m) => (
-                        <SelectItem key={m.id} value={m.id}>
-                          {m.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
+                <MieterAuswahl
+                  id="dokument-mieter"
+                  parteien={parteien.data}
+                  laedt={parteien.isLoading}
+                  fehler={parteien.isError}
+                  wert={uploadMieter}
+                  onWert={setUploadMieter}
+                />
               </div>
             </>
           )}
@@ -935,6 +1029,72 @@ export function MietvertragDocumentsTab({
                 Hochladen
               </>
             )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    {/* Als Vertragsdokument einordnen (01.12.2026) */}
+    <Dialog open={!!einordnen} onOpenChange={(o) => !o && !ordnetEin && setEinordnen(null)}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <FilePenLine className="h-5 w-5" />
+            Als Vertragsdokument einordnen
+          </DialogTitle>
+        </DialogHeader>
+        <div className="space-y-4 py-2">
+          <p className="text-sm text-muted-foreground">
+            „{einordnen?.titel}“ wird als Vertragsdokument abgelegt (Kategorie Mietvertrag, mit Art); das bisherige Dokument
+            wird ausgeblendet. Liegt genau diese Datei schon als Vertragsdokument vor, entsteht kein zweites.
+          </p>
+          <div className="space-y-2">
+            <Label htmlFor="einordnen-art">Art des Vertragsdokuments</Label>
+            <Select value={einordnenArt || undefined} onValueChange={(v) => setEinordnenArt(v as Dokumentart)}>
+              <SelectTrigger id="einordnen-art">
+                <SelectValue placeholder="Bitte wählen" />
+              </SelectTrigger>
+              <SelectContent>
+                {(einordnenAltbestand ? (["unterschrieben"] as const) : DOKUMENTARTEN).map((art) => (
+                  <SelectItem key={art} value={art}>
+                    {DOKUMENTART_TEXT[art]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {einordnenAltbestand && (
+              <p className="text-xs text-muted-foreground">
+                Ein Mietvertrags-Dokument ohne Art gilt als hinterlegter Vertrag und wird nur als unterschriebene Fassung
+                eingeordnet. Ist es eine Anlage oder ein Nachtrag, erst die Kategorie ändern.
+              </p>
+            )}
+            {einordnenArt === "unterschrieben" && (
+              <p className="text-xs text-muted-foreground">
+                {unterschriftAusstehend
+                  ? "Danach gilt der Mietvertrag als unterschrieben."
+                  : "Kommt als weitere unterschriebene Fassung hinzu; frühere bleiben unverändert."}
+              </p>
+            )}
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="einordnen-mieter">Mieter (optional)</Label>
+            <MieterAuswahl
+              id="einordnen-mieter"
+              parteien={parteien.data}
+              laedt={parteien.isLoading}
+              fehler={parteien.isError}
+              wert={einordnenMieter}
+              onWert={setEinordnenMieter}
+            />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setEinordnen(null)} disabled={ordnetEin}>
+            Abbrechen
+          </Button>
+          <Button onClick={() => void handleEinordnen()} disabled={!einordnenArt || ordnetEin}>
+            {ordnetEin ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FilePenLine className="mr-2 h-4 w-4" />}
+            Einordnen
           </Button>
         </DialogFooter>
       </DialogContent>

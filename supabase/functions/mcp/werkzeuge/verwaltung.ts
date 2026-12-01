@@ -3,6 +3,7 @@
 import { darlehenStand, summiereDarlehen } from '../../_shared/darlehen.ts';
 import { ANZAHL, BETRAG, DATUM_FELD, ID, objekt, TEXT } from '../eingabe.ts';
 import { IMMOBILIE_SPALTEN, type ImmobilieZeile, nachId, objektName } from '../daten.ts';
+import type { KiRecht } from '../../_shared/kiRechte.ts';
 import { DOKUMENTARTEN, kurzHash } from '../../_shared/vertragsdokumente.ts';
 import {
   aendereZeile,
@@ -62,16 +63,55 @@ export function pruefeDarlehen(neu: DarlehenAenderung, alt: { restschuld_stichta
 }
 
 /**
- * Dokumente der Kategorie Mietvertrag tragen die Vertragsfassungen (utils/mietvertrag/fassungen.ts) — umsortieren und
- * löschen nur in der App. Neue Vertragsdokumente legt Claude seit 30.11.2026 über den Upload mit dokumentart ab.
+ * Dokumente der Kategorie Mietvertrag tragen die Vertragsfassungen (utils/mietvertrag/fassungen.ts) — umsortieren nur in
+ * der App. Hinein kommt ein Dokument nur mit Art: neu über den Upload mit dokumentart, ein vorhandenes seit 01.12.2026
+ * über dokument_als_vertragsdokument_einordnen (Live-Prüfung: Claude hatte Mietverträge als Mieterunterlagen abgelegt
+ * und fand danach keinen Weg).
  */
 export function dokumentAenderbar(kategorie: string | null, neueKategorie?: string): void {
-  if (kategorie === 'Mietvertrag' || neueKategorie === 'Mietvertrag') {
+  if (neueKategorie === 'Mietvertrag' && kategorie !== 'Mietvertrag') {
     throw new Fachfehler(
-      'Mietvertrags-Dokumente tragen die Fassungen des Vertrags (unterschrieben/offen). Bitte in der App im Baustein ' +
-        'Mietvertrag bearbeiten.',
+      'In die Kategorie Mietvertrag kommt ein Dokument nur mit seiner Art. Gehört es zum Mietvertrag (Entwurf, ' +
+        'unterschriebene Fassung, Anlage, Ergänzung), bitte dokument_als_vertragsdokument_einordnen mit dokument_id und ' +
+        'dokumentart aufrufen — das legt es richtig ab und blendet die falsch abgelegte Fassung aus.',
     );
   }
+  if (kategorie === 'Mietvertrag') {
+    throw new Fachfehler(
+      'Mietvertrags-Dokumente tragen die Fassungen des Vertrags; umsortieren geht nur in der App im Reiter Dokumente. ' +
+        'Einen selbst falsch abgelegten Entwurf, eine Anlage oder Ergänzung blendet dokument_loeschen aus; ein Dokument ' +
+        'mit falscher Art ordnet dokument_als_vertragsdokument_einordnen neu ein.',
+    );
+  }
+}
+
+/**
+ * Welches Recht Claude zum Ausblenden braucht (01.12.2026: eigene Fehlablagen zurücknehmen). In der Kategorie
+ * Mietvertrag nur Entwurf, Anlage und Ergänzung, und nur, wenn Claude sie abgelegt hat (dokumente.kanal = claude, auch
+ * für eingeordnete); eine unterschriebene Fassung und Altbestand ohne Art bleiben der App vorbehalten. Die Datenbank
+ * prüft dasselbe (Trigger dokumente_ki_recht).
+ */
+export function loeschRecht(dok: { kategorie: string | null; dokumentart: string | null; kanal?: string | null }): KiRecht {
+  if (dok.kategorie !== 'Mietvertrag') return 'dokumente_ablegen';
+  if (dok.dokumentart === 'entwurf' || dok.dokumentart === 'anlage' || dok.dokumentart === 'ergaenzend') {
+    if (dok.kanal !== 'claude') {
+      throw new Fachfehler(
+        'Dieses Vertragsdokument wurde in der App abgelegt; ausblenden geht nur dort (Reiter Dokumente des Vertrags). ' +
+          'Claude blendet nur eigene Fehlablagen aus.',
+      );
+    }
+    return 'vertragsentwuerfe_ablegen';
+  }
+  if (dok.dokumentart === 'unterschrieben') {
+    throw new Fachfehler(
+      'Eine unterschriebene Fassung blendet nur die App aus (Reiter Dokumente des Vertrags), nicht Claude. Ist sie falsch, ' +
+        'bitte den Nutzer bitten, sie dort auszublenden, und die richtige als weitere Fassung ablegen.',
+    );
+  }
+  throw new Fachfehler(
+    'Mietvertrags-Dokumente aus dem Altbestand (ohne Art) blendet nur die App aus. Gehört die Datei als Vertragsdokument ' +
+      'zum Vertrag, sie mit dokument_als_vertragsdokument_einordnen einordnen.',
+  );
 }
 
 // ---------- Aufgaben ----------
@@ -515,7 +555,9 @@ const dokumentLink: Werkzeug = {
 const dokumentKategorieAendern: Werkzeug = {
   name: 'dokument_kategorie_aendern',
   titel: 'Kategorie eines Dokuments ändern',
-  beschreibung: 'Ordnet ein Dokument einer anderen Kategorie zu. Mietvertrags-Dokumente bleiben der App vorbehalten.',
+  beschreibung:
+    'Ordnet ein Dokument einer anderen Kategorie zu. Nicht für die Kategorie Mietvertrag: Ein Dokument, das zum ' +
+    'Mietvertrag gehört, ordnet dokument_als_vertragsdokument_einordnen ein; Mietvertrags-Dokumente sortiert nur die App um.',
   eingabe: objekt({
     dokument_id: ID('ID des Dokuments'),
     kategorie: { type: 'string', enum: DOKUMENT_KATEGORIEN, description: 'Neue Kategorie' },
@@ -541,22 +583,22 @@ const dokumentLoeschen: Werkzeug = {
   titel: 'Dokument löschen',
   beschreibung:
     'Blendet ein Dokument aus (wie „Löschen“ in der App; die Datei bleibt im Speicher, wiederherstellen kann die App nicht). ' +
-    'Mietvertrags-Dokumente bleiben der App vorbehalten.',
+    'Zum Mietvertrag nur eigene Fehlablagen — Entwürfe, Anlagen und Ergänzungen, die Claude abgelegt hat; alles andere ' +
+    'in der Kategorie Mietvertrag (unterschriebene Fassung, Altbestand, in der App Abgelegtes) bleibt der App vorbehalten.',
   eingabe: objekt({ dokument_id: ID('ID des Dokuments') }, ['dokument_id']),
   rollen: NUR_ADMIN,
   schreibt: true,
   zerstoerend: true,
   idempotent: true,
   async ausfuehren(e, ctx) {
-    await pruefeKiRecht(ctx, 'dokumente_ablegen');
-    const dok = genauEine<{ id: string; kategorie: string | null; titel: string }>(
-      await ctx.db.from('dokumente').select('id, kategorie, titel').eq('id', e.dokument_id).maybeSingle(),
+    const dok = genauEine<{ id: string; kategorie: string | null; dokumentart: string | null; kanal: string | null; titel: string }>(
+      await ctx.db.from('dokumente').select('id, kategorie, dokumentart, kanal, titel').eq('id', e.dokument_id).maybeSingle(),
       'Dokument',
     );
-    dokumentAenderbar(dok.kategorie);
+    await pruefeKiRecht(ctx, loeschRecht(dok));
     // ImmobilienDocumentsTab.tsx:241, MietvertragDocumentsTab.tsx:346 (Soft-Delete)
     await aendereZeile(ctx, 'dokumente', dok.id, { geloescht: true }, 'Dokument löschen');
-    return { ok: true, dokument_id: dok.id, titel: dok.titel };
+    return { ok: true, dokument_id: dok.id, titel: dok.titel, ...(dok.dokumentart ? { dokumentart: dok.dokumentart } : {}) };
   },
 };
 

@@ -10,6 +10,7 @@ import { verarbeite } from '../../../supabase/functions/mcp/protokoll.ts';
 import { SERVER, WERKZEUGE } from '../../../supabase/functions/mcp/server.ts';
 import { Fachfehler, type Kontext } from '../../../supabase/functions/mcp/werkzeug.ts';
 import { planeUpload, raeumeAuf } from '../../../supabase/functions/mcp/werkzeuge/hochladen.ts';
+import { dokumentAenderbar, loeschRecht } from '../../../supabase/functions/mcp/werkzeuge/verwaltung.ts';
 
 const V1 = '11111111-1111-4111-8111-111111111111';
 const O1 = '55555555-5555-4555-8555-555555555555';
@@ -71,6 +72,7 @@ function attrappe(antworten: (a: Aufruf) => Antwort | undefined) {
         remove: (pfade: string[]) => speicher('entfernen', pfade),
         update: (pfad: string, _b: unknown, optionen: unknown) => speicher('ersetzen', { pfad, optionen }),
         createSignedUrl: (pfad: string) => speicher('link', pfad),
+        copy: (von: string, nach: string) => speicher('kopieren', [von, nach]),
       }),
     },
   };
@@ -449,13 +451,20 @@ describe('Katalog und Rechte', () => {
       expect(werkzeug(name).rollen).toEqual(['admin']);
       expect(werkzeug(name).schreibt).toBe(false);
     }
-    for (const name of ['dokument_kategorie_aendern', 'dokument_loeschen']) {
+    {
       const { db, aufrufe } = attrappe((a) => (a.ziel === 'ki_rechte' ? ok(null) : undefined));
-      await expect(werkzeug(name).ausfuehren({ dokument_id: D1, kategorie: 'Sonstiges' }, ctx(db))).rejects.toThrow(ohneKiRechtMeldung('dokumente_ablegen'));
+      await expect(werkzeug('dokument_kategorie_aendern').ausfuehren({ dokument_id: D1, kategorie: 'Sonstiges' }, ctx(db))).rejects.toThrow(ohneKiRechtMeldung('dokumente_ablegen'));
       expect(aufrufe.map((a) => a.ziel)).toEqual(['ki_rechte']);
-      expect(werkzeug(name).idempotent).toBe(true);
     }
+    // dokument_loeschen liest erst das Dokument: Das Recht hängt an seiner Art (01.12.2026)
+    {
+      const { db, aufrufe } = attrappe((a) => (a.ziel === 'ki_rechte' ? ok(null) : a.ziel === 'dokumente' ? ok({ id: D1, kategorie: 'Rechnung', dokumentart: null, titel: 'R' }) : undefined));
+      await expect(werkzeug('dokument_loeschen').ausfuehren({ dokument_id: D1 }, ctx(db))).rejects.toThrow(ohneKiRechtMeldung('dokumente_ablegen'));
+      expect(aufrufe.some((a) => a.art === 'update')).toBe(false);
+    }
+    for (const name of ['dokument_kategorie_aendern', 'dokument_loeschen']) expect(werkzeug(name).idempotent).toBe(true);
     expect(SERVER.hinweise).toContain('vertragsdokumente_anzeigen');
+    expect(SERVER.hinweise).toContain('dokument_als_vertragsdokument_einordnen');
   });
 
   it('meldet idempotentHint an den Client', async () => {
@@ -474,5 +483,143 @@ describe('Katalog und Rechte', () => {
     }
     expect(MIGRATION).toContain("'. Ein Admin kann es in der App unter System → Claude-Zugang erteilen.'");
     expect(() => { throw new Fachfehler(ohneKiRechtMeldung('vorlagen_pflegen')); }).toThrow(/Mietvertragsvorlagen zu pflegen/);
+  });
+});
+
+// ---------- Fehlablagen zurücknehmen und vorhandene Dokumente einordnen (01.12.2026) ----------
+
+describe('Eigene Fehlablagen ausblenden', () => {
+  it('erlaubt Entwurf, Anlage und Ergänzung mit dem Recht für Vertragsentwürfe, sperrt unterschriebene Fassung und Altbestand', () => {
+    expect(loeschRecht({ kategorie: 'Rechnung', dokumentart: null })).toBe('dokumente_ablegen');
+    for (const art of ['entwurf', 'anlage', 'ergaenzend']) {
+      expect(loeschRecht({ kategorie: 'Mietvertrag', dokumentart: art, kanal: 'claude' })).toBe('vertragsentwuerfe_ablegen');
+      // Nur eigene Fehlablagen: in der App Abgelegtes bleibt der App vorbehalten (Review 01.12.2026)
+      expect(() => loeschRecht({ kategorie: 'Mietvertrag', dokumentart: art, kanal: 'app' })).toThrow(/in der App abgelegt; ausblenden geht nur dort/);
+      expect(() => loeschRecht({ kategorie: 'Mietvertrag', dokumentart: art, kanal: null })).toThrow(/nur eigene Fehlablagen/);
+    }
+    expect(() => loeschRecht({ kategorie: 'Mietvertrag', dokumentart: 'unterschrieben' })).toThrow(/blendet nur die App aus/);
+    expect(() => loeschRecht({ kategorie: 'Mietvertrag', dokumentart: null })).toThrow(/Altbestand .* dokument_als_vertragsdokument_einordnen/);
+  });
+
+  it('blendet eine eigene Anlage aus und prüft dafür das Recht für Vertragsentwürfe', async () => {
+    const { db, aufrufe } = attrappe((a) => {
+      if (a.ziel === 'ki_rechte') return ok({ recht: 'vertragsentwuerfe_ablegen' });
+      if (a.ziel === 'dokumente' && a.art === 'select') return ok({ id: D1, kategorie: 'Mietvertrag', dokumentart: 'anlage', kanal: 'claude', titel: 'Anlage' });
+      if (a.ziel === 'dokumente' && a.art === 'update') return ok([{ id: D1 }]);
+      return undefined;
+    });
+    const r = await werkzeug('dokument_loeschen').ausfuehren({ dokument_id: D1 }, ctx(db));
+    expect(aufrufe.find((a) => a.ziel === 'ki_rechte')?.filter).toContainEqual(['eq', 'recht', 'vertragsentwuerfe_ablegen']);
+    expect(aufrufe.find((a) => a.art === 'update')?.daten).toEqual({ geloescht: true });
+    expect(r).toMatchObject({ ok: true, dokument_id: D1, dokumentart: 'anlage' });
+  });
+
+  it('blendet eine in der App abgelegte Anlage nicht aus und liest dafür kein Recht', async () => {
+    const { db, aufrufe } = attrappe((a) => (a.ziel === 'dokumente' ? ok({ id: D1, kategorie: 'Mietvertrag', dokumentart: 'anlage', kanal: null, titel: 'A' }) : undefined));
+    await expect(werkzeug('dokument_loeschen').ausfuehren({ dokument_id: D1 }, ctx(db))).rejects.toThrow(/Claude blendet nur eigene Fehlablagen aus/);
+    expect(aufrufe.find((a) => a.ziel === 'dokumente')?.spalten).toContain('kanal');
+    expect(aufrufe.some((a) => a.art === 'update' || a.ziel === 'ki_rechte')).toBe(false);
+  });
+
+  it('verweist beim Umsortieren in die Kategorie Mietvertrag auf das Einordnen', () => {
+    expect(() => dokumentAenderbar('Mieterunterlagen', 'Mietvertrag')).toThrow(/dokument_als_vertragsdokument_einordnen mit dokument_id und dokumentart/);
+    expect(() => dokumentAenderbar('Mietvertrag', 'Sonstiges')).toThrow(/dokument_loeschen aus/);
+  });
+});
+
+describe('dokument_als_vertragsdokument_einordnen', () => {
+  const einordnen = werkzeug('dokument_als_vertragsdokument_einordnen');
+  const QUELLE = {
+    id: D1, pfad: `${V1}/1764500000000_abcd1234.pdf`, titel: 'Mietvertrag Probe.pdf', kategorie: 'Mieterunterlagen',
+    dokumentart: null, mietvertrag_id: V1, immobilie_id: null, geloescht: false, dateityp: PDF, eingeordnet_als: null,
+  };
+  const ZIEL = `mietvertraege/${V1}/Mietvertrag_unterschrieben_2026-11-30_110000_`;
+  const antwort = (quelle: Record<string, unknown>, rechte: string[] = ['unterschriebene_vertraege_ablegen', 'vertragsentwuerfe_ablegen', 'dokumente_ablegen']) =>
+    (a: Aufruf): Antwort | undefined => {
+      if (a.ziel === 'ki_rechte') {
+        const recht = a.filter.find(([, k]) => k === 'recht')?.[2] as string;
+        return ok(rechte.includes(recht) ? { recht } : null);
+      }
+      if (a.ziel === 'dokumente') return ok(quelle);
+      if (a.ziel === 'mietvertrag' && a.spalten === 'id, einheit_id') return ok({ id: V1, einheit_id: E1 });
+      if (a.ziel === 'mietvertrag') return ok({ einheit_id: E1 });
+      if (a.ziel === 'einheiten' && a.spalten === 'immobilie_id') return ok({ immobilie_id: O1 });
+      if (a.ziel === 'einheiten') return ok({ etage: 'EG', bezeichnung: null, immobilie_id: O1 });
+      if (a.ziel === 'immobilien') return ok({ strasse: 'Weg', hausnummer: '1' });
+      if (a.ziel === 'mietvertrag_mieter') return ok([{ position: 1, mieter: { nachname: 'Probe', firmenname: null, ist_unternehmen: false } }]);
+      if (a.art === 'laden') return ok(new Blob([PDF_BYTES], { type: PDF }));
+      if (a.art === 'link') return ok({ signedUrl: 'https://example.invalid/neu' });
+      if (a.ziel === 'vertragsdokument_einordnen') {
+        const pfad = (a.daten as { p_pfad: string }).p_pfad;
+        return ok({ dokument_id: D0, neu: true, version: 1, merker_aufgehoben: true, pfad, titel: 'Mietvertrag (unterschrieben) – Probe', quelle_id: D1 });
+      }
+      return undefined;
+    };
+
+  it('ist ein Werkzeug für Admins, schreibend, wiederholbar, mit Art als Pflicht', () => {
+    expect(einordnen.rollen).toEqual(['admin']);
+    expect(einordnen.schreibt).toBe(true);
+    expect(einordnen.idempotent).toBe(true);
+    expect(einordnen.zerstoerend).toBeFalsy();
+    expect(einordnen.eingabe.required).toEqual(['dokument_id', 'dokumentart']);
+    expect(einordnen.beschreibung).toMatch(/falsch abgelegt ist, aber zum Mietvertrag gehört/);
+  });
+
+  it('ordnet einen Mietvertrag unter „Mieterunterlagen“ als unterschriebene Fassung ein und blendet die Quelle aus', async () => {
+    const { db, aufrufe } = attrappe(antwort(QUELLE));
+    const r = await einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'unterschrieben' }, ctx(db)) as Record<string, unknown>;
+    const rechte = aufrufe.filter((a) => a.ziel === 'ki_rechte').map((a) => a.filter.find(([, k]) => k === 'recht')?.[2]);
+    expect(rechte).toEqual(['unterschriebene_vertraege_ablegen', 'dokumente_ablegen', 'dokumente_ablegen']);
+    const reihe = aufrufe.map((a) => (a.ziel === 'speicher' ? a.art : a.ziel));
+    expect(reihe.indexOf('dokument_zuordnung_pruefen')).toBeLessThan(reihe.indexOf('kopieren'));
+    expect(reihe.indexOf('kopieren')).toBeLessThan(reihe.indexOf('vertragsdokument_einordnen'));
+    const rpc = aufrufe.find((a) => a.ziel === 'vertragsdokument_einordnen')?.daten as Record<string, unknown>;
+    expect(rpc).toMatchObject({ p_quelle_id: D1, p_dokumentart: 'unterschrieben', p_mietvertrag_id: V1, p_kanal: 'claude', p_sha256: await sha256Hex(PDF_BYTES) });
+    expect(String(rpc.p_pfad)).toMatch(new RegExp(`^${ZIEL}[a-z0-9]{12}\\.pdf$`));
+    expect(r).toMatchObject({
+      ok: true, bereits_eingeordnet: false, quelle_id: D1, quelle_ausgeblendet: true, dokument_id: D0, dokumentart: 'unterschrieben',
+      version: 1, bereits_vorhanden: false, merker_aufgehoben: true, link: 'https://example.invalid/neu',
+    });
+    expect(aufrufe.some((a) => a.art === 'entfernen')).toBe(false);
+  });
+
+  it('ändert beim zweiten Aufruf nichts und nennt das Vertragsdokument', async () => {
+    const { db, aufrufe } = attrappe(antwort({ ...QUELLE, geloescht: true, eingeordnet_als: D0 }));
+    const r = await einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'unterschrieben' }, ctx(db));
+    expect(r).toMatchObject({ ok: true, bereits_eingeordnet: true, dokument_id: D0 });
+    expect(aufrufe.some((a) => ['kopieren', 'laden'].includes(a.art) || a.ziel === 'vertragsdokument_einordnen')).toBe(false);
+  });
+
+  it('lehnt ohne Recht ab, bevor etwas gelesen wird', async () => {
+    const ohneUnterschrieben = attrappe(antwort(QUELLE, ['dokumente_ablegen']));
+    await expect(einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'unterschrieben' }, ctx(ohneUnterschrieben.db)))
+      .rejects.toThrow(ohneKiRechtMeldung('unterschriebene_vertraege_ablegen'));
+    const ohneAllgemein = attrappe(antwort(QUELLE, ['vertragsentwuerfe_ablegen']));
+    await expect(einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'anlage' }, ctx(ohneAllgemein.db)))
+      .rejects.toThrow(ohneKiRechtMeldung('dokumente_ablegen'));
+    expect([...ohneUnterschrieben.aufrufe, ...ohneAllgemein.aufrufe].every((a) => a.ziel === 'ki_rechte')).toBe(true);
+  });
+
+  it('ordnet Altbestand nur als unterschrieben ein und nur mit dem Recht für unterschriebene Verträge (Review 01.12.2026)', async () => {
+    const ALT = { ...QUELLE, kategorie: 'Mietvertrag' };
+    const alsAnlage = attrappe(antwort(ALT));
+    await expect(einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'anlage' }, ctx(alsAnlage.db))).rejects.toThrow(/nur als unterschriebene Fassung einordnen/);
+    expect(alsAnlage.aufrufe.some((a) => a.art === 'kopieren' || a.art === 'laden')).toBe(false);
+    // Ohne das Recht: abgelehnt, sobald die Quelle als Altbestand erkannt ist — vor Laden und Kopieren
+    const ohneRecht = attrappe(antwort(ALT, ['vertragsentwuerfe_ablegen', 'dokumente_ablegen', 'unterschriebene_vertraege_ablegen'].filter((r) => r !== 'unterschriebene_vertraege_ablegen')));
+    await expect(einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'unterschrieben' }, ctx(ohneRecht.db))).rejects.toThrow(ohneKiRechtMeldung('unterschriebene_vertraege_ablegen'));
+    // Mit Ziel-Art „entwurf“ und einer Mieterunterlage: das Recht der Quelle ist dokumente_ablegen
+    const mieterunterlage = attrappe(antwort(QUELLE));
+    await einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'entwurf' }, ctx(mieterunterlage.db));
+    const geprueft = mieterunterlage.aufrufe.filter((a) => a.ziel === 'ki_rechte').map((a) => a.filter.find(([, k]) => k === 'recht')?.[2]);
+    expect(geprueft).toEqual(['vertragsentwuerfe_ablegen', 'dokumente_ablegen', 'dokumente_ablegen']);
+  });
+
+  it('nimmt keine unterschriebene Fassung als Quelle und verlangt am Objekt den Vertrag', async () => {
+    const unterschrieben = attrappe(antwort({ ...QUELLE, kategorie: 'Mietvertrag', dokumentart: 'unterschrieben' }));
+    await expect(einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'anlage' }, ctx(unterschrieben.db))).rejects.toThrow(/schon eine unterschriebene Fassung/);
+    expect(unterschrieben.aufrufe.some((a) => a.art === 'kopieren')).toBe(false);
+    const amObjekt = attrappe(antwort({ ...QUELLE, mietvertrag_id: null, immobilie_id: O1 }));
+    await expect(einordnen.ausfuehren({ dokument_id: D1, dokumentart: 'anlage' }, ctx(amObjekt.db))).rejects.toThrow(/hängt an einem Objekt\. Bitte mietvertrag_id/);
   });
 });
