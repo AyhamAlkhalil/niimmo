@@ -9,6 +9,7 @@ import { MIETKONTO_WERKZEUGE } from './werkzeuge/mietkonto.ts';
 import { NEBENKOSTEN_WERKZEUGE } from './werkzeuge/nebenkosten.ts';
 import { NEBENKOSTEN_SCHREIBEN } from './werkzeuge/nebenkostenSchreiben.ts';
 import { PFLEGE_WERKZEUGE } from './werkzeuge/pflege.ts';
+import { STAMMDATEN_WERKZEUGE } from './werkzeuge/stammdaten.ts';
 import { VERTRAGS_WERKZEUGE } from './werkzeuge/vertraege.ts';
 import { VERTRAGSDOKUMENT_WERKZEUGE } from './werkzeuge/vertragsdokumente.ts';
 import { VERWALTUNGS_WERKZEUGE } from './werkzeuge/verwaltung.ts';
@@ -25,6 +26,7 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...VERTRAGSDOKUMENT_WERKZEUGE,
   ...NEBENKOSTEN_WERKZEUGE,
   ...NEBENKOSTEN_SCHREIBEN,
+  ...STAMMDATEN_WERKZEUGE,
 ];
 
 export const SERVER: ServerBeschreibung = {
@@ -34,7 +36,9 @@ export const SERVER: ServerBeschreibung = {
   // 1.2.0 am 01.12.2026: vorhandene Dokumente als Vertragsdokument einordnen, eigene Fehlablagen ausblenden
   // 1.3.0 am 04.12.2026: Betriebskosten lesen (Kostenarten, Kostenpositionen, offene Ausgaben, Abrechnung, Auswertung)
   // und pflegen (Kostenpositionen, Aufteilen, Schlüssel, Verbrauch, Vorauszahlung, BKA-Forderungen)
-  version: '1.3.0',
+  // 1.4.0 am 04.12.2026: Stammdaten (Hausangaben, Einheit, Darlehen anlegen/löschen, Marktdaten, Indexmiete,
+  // Zugang der Betriebskostenabrechnung)
+  version: '1.4.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -64,6 +68,9 @@ export const SERVER: ServerBeschreibung = {
     '  trägt der Vermieter. Abgerechnet wird erst nach Ablauf des Jahres; Schreiben und Versand entstehen in der App.',
     '  Pflegen: Ausgaben mit kostenposition_anlegen einer Kostenart zuordnen, Schlüssel, Verbrauch und Vorauszahlung',
     '  klären, bis keine Sperrgründe mehr bestehen; bka_forderungen_eintragen erst mit nur_vorschau zeigen.',
+    '- Indexmiete: indexmiete_berechnen zeigen, indexanpassung_erfassen erst, wenn das Schreiben an den Mieter verschickt',
+    '  ist (zugang_am = Tag des Zugangs). Basiszins und VPI kommen automatisch; marktdaten_korrigieren nur bei fehlendem',
+    '  oder falschem Wert und nach Rückfrage.',
     '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',
     '- Schriftstücke erzeugen (Mietvertrag als PDF, Mahnung, Kündigungsschreiben, Mieterhöhungsverlangen,',
     '  Betriebskostenabrechnung, Übergabeprotokoll), die Vermietung einer Einheit und der Import von Kontoauszügen',

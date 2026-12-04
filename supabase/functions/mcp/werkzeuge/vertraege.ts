@@ -294,7 +294,7 @@ interface RpcFehler {
   hint?: string | null;
 }
 
-function erhoehungsFehler(fehler: RpcFehler, was: string): Fachfehler {
+export function erhoehungsFehler(fehler: RpcFehler, was: string): Fachfehler {
   console.error(`[mcp] ${was}:`, fehler.code ?? '', fehler.hint ?? '', fehler.message);
   return new Fachfehler(uebernahmeMeldung(fehler.hint, `${was} ist fehlgeschlagen.`));
 }

@@ -28,7 +28,7 @@ import {
   teileKategorie,
   type AufteilungsPosition,
 } from '../../_shared/nebenkostenAufteilung.ts';
-import { mitteilungsstand, planeBkaForderungen, uebersprungGrundText, type BkaKandidat } from '../../_shared/nebenkostenFrist.ts';
+import { fristEndeText, mitteilungsstand, planeBkaForderungen, uebersprungGrundText, type BkaKandidat } from '../../_shared/nebenkostenFrist.ts';
 import { verbrauchsZahl } from '../../_shared/nebenkostenVerbrauch.ts';
 import { eingabeFuerJahr, IMMOBILIE, JAHR, ladeObjektDaten, type ArtZeile, type PositionZeile } from './nebenkosten.ts';
 
@@ -871,6 +871,74 @@ const bkaForderungenEintragen: Werkzeug = {
   },
 };
 
+// ---------- Zugang per Post oder Bote ----------
+
+const bkaZugangBestaetigen: Werkzeug = {
+  name: 'bka_zugang_bestaetigen',
+  titel: 'Zugang der Betriebskostenabrechnung bestätigen',
+  beschreibung:
+    'Bestätigt, an welchem Tag die zuletzt in der App erstellte Betriebskostenabrechnung eines Vertrags dem Mieter per ' +
+    'Post oder Bote zugegangen ist (wie „Zugang bestätigen“ in der App). Erst damit gilt sie als mitgeteilt; für die ' +
+    'Frist (§ 556 Abs. 3 BGB) zählt der Zugang, nicht der Versand. Nicht in der Zukunft, nicht vor Ende des ' +
+    'Abrechnungsjahres. Lässt sich danach nicht zurücknehmen oder vorverlegen — nur nach Rückfrage.',
+  eingabe: objekt({
+    mietvertrag_id: ID('Mietvertrag'),
+    jahr: JAHR('Abrechnungsjahr'),
+    zugestellt_am: DATUM_FELD('Tag des Zugangs (Einwurf, Übergabe durch Boten) — nicht der Tag des Versands'),
+    erneuter_versand: { type: 'boolean', description: 'Nur wenn ein Zugang schon bestätigt ist und die Abrechnung erneut zuging (z. B. geändert): späteres Datum als neue Mitteilung' },
+  }, ['mietvertrag_id', 'jahr', 'zugestellt_am']),
+  rollen: NUR_ADMIN,
+  schreibt: true,
+  async ausfuehren(e, ctx) {
+    const jahr = e.jahr as number;
+    const tag = e.zugestellt_am as string;
+    if (tag > ctx.heute) throw new Fachfehler('Der Zugang kann nicht in der Zukunft liegen.');
+    if (tag < `${jahr + 1}-01-01`) throw new Fachfehler('Der Zugang muss nach dem Ende des Abrechnungsjahres liegen.');
+    const zeile = ergebnis<{ id: string; saldo: number | string | null; pdf_erstellt_am: string | null; post_zugestellt_am: string | null; erstmals_mitgeteilt_am: string | null } | null>(
+      await ctx.db.from('nebenkosten_abrechnungen')
+        .select('id, saldo, pdf_erstellt_am, post_zugestellt_am, erstmals_mitgeteilt_am')
+        .eq('mietvertrag_id', e.mietvertrag_id).eq('abrechnungsjahr', jahr).maybeSingle(),
+      'Lesen: Abrechnung',
+    );
+    if (!zeile) throw new Fachfehler('Zu diesem Vertrag ist für das Jahr noch keine Abrechnung erstellt (das PDF entsteht in der App).');
+    if (!zeile.pdf_erstellt_am) throw new Fachfehler('Ohne erstelltes PDF gibt es keinen Postversand zu bestätigen.');
+    if (zeile.post_zugestellt_am === tag) {
+      return { ok: true, unveraendert: true, abrechnung_id: zeile.id, zugestellt_am: tag, saldo: Number(zeile.saldo ?? 0) };
+    }
+    if (zeile.post_zugestellt_am && tag < zeile.post_zugestellt_am) {
+      throw new Fachfehler(`Der Zugang ist schon zum ${zeile.post_zugestellt_am} bestätigt und lässt sich nicht vorverlegen.`);
+    }
+    // Ein späteres Datum lässt der Trigger als neue Mitteilung zu (erneuter Versand einer geänderten Abrechnung) — aus
+    // Claude nur ausdrücklich, damit kein Tippfehler den bestätigten Zugang überschreibt (Review 04.12.2026)
+    if (zeile.post_zugestellt_am && e.erneuter_versand !== true) {
+      throw new Fachfehler(
+        `Der Zugang ist schon zum ${zeile.post_zugestellt_am} bestätigt. Ein späteres Datum nur, wenn die Abrechnung erneut ` +
+        'zugegangen ist (erneuter_versand: true); die erste Mitteilung bleibt für die Frist maßgeblich.',
+      );
+    }
+    // NebenkostenZugangDialog.tsx (bestaetigen); der Trigger nebenkosten_abrechnung_mitteilung_merken prüft dieselben
+    // Regeln und merkt den rechtzeitig mitgeteilten Saldo
+    const { data, error } = await ctx.db.from('nebenkosten_abrechnungen').update({ post_zugestellt_am: tag }).eq('id', zeile.id)
+      .select('erstmals_mitgeteilt_am, fristgerechter_saldo');
+    if (error) throw schreibfehler(error, 'Zugang bestätigen');
+    if (!data || data.length === 0) throw new Fachfehler('Zugang bestätigen: Keine Berechtigung.');
+    const nachher = data[0] as { erstmals_mitgeteilt_am: string | null; fristgerechter_saldo: number | string | null };
+    return {
+      ok: true,
+      abrechnung_id: zeile.id,
+      zugestellt_am: tag,
+      saldo: Number(zeile.saldo ?? 0),
+      // Für die Frist zählt, was die Datenbank sich gemerkt hat (früheste Mitteilung, zuletzt rechtzeitig mitgeteilter
+      // Saldo) — nicht dieser Aufruf allein
+      dieser_zugang_rechtzeitig: tag <= `${jahr + 1}-12-31`,
+      erstmals_mitgeteilt_am: nachher.erstmals_mitgeteilt_am,
+      frist_ende: fristEndeText(jahr),
+      fristgerechter_saldo: nachher.fristgerechter_saldo === null ? null : Number(nachher.fristgerechter_saldo),
+      vorher: { post_zugestellt_am: zeile.post_zugestellt_am, erstmals_mitgeteilt_am: zeile.erstmals_mitgeteilt_am },
+    };
+  },
+};
+
 export const NEBENKOSTEN_SCHREIBEN: readonly Werkzeug[] = [
   kostenpositionAnlegen,
   kostenpositionAendern,
@@ -880,4 +948,5 @@ export const NEBENKOSTEN_SCHREIBEN: readonly Werkzeug[] = [
   verbrauchErfassen,
   vorauszahlungFeststellen,
   bkaForderungenEintragen,
+  bkaZugangBestaetigen,
 ];

@@ -37,6 +37,13 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.25.0",
+    datum: "2026-12-04",
+    aenderungen: [
+      { art: "neu", titel: "Claude pflegt Stammdaten, Darlehen, Marktdaten und Indexmieten" },
+    ],
+  },
+  {
     version: "1.24.0",
     datum: "2026-12-04",
     aenderungen: [
