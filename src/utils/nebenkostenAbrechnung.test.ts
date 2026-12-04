@@ -65,6 +65,19 @@ describe('berechneNebenkostenabrechnung', () => {
     expect(r.sperrgruende).toEqual([]);
   });
 
+  it('meldet, ob eine Kostenart nach Personen verteilt wird (Schritt 3 nennt nur dann Personentage im Schriftstück)', () => {
+    // Ging beim Herauslösen am 04.12.2026 verloren: Schritt 3 las die Variable weiter, das PDF wäre gescheitert
+    expect(berechneNebenkostenabrechnung(eingabe()).personenSchluesselAktiv).toBe(false);
+    const r = berechneNebenkostenabrechnung(
+      eingabe({
+        kostenpositionen: [
+          { zeitraum_von: '2025-01-01', zeitraum_bis: '2025-12-31', gesamtbetrag: 300, ist_umlagefaehig: true, nebenkostenart: art('a1', 'Wasserversorgung') },
+        ],
+      })
+    );
+    expect(r.personenSchluesselAktiv).toBe(true);
+  });
+
   it('rechnet die Vorauszahlung monatsgenau und den Saldo als Kosten minus Vorauszahlung', () => {
     const r = berechneNebenkostenabrechnung(eingabe());
     const v2 = r.abrechnungen.find((a) => a.mietvertragId === 'v2')!;

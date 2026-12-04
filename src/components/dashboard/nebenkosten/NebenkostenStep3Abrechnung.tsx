@@ -373,6 +373,7 @@ export function NebenkostenStep3Abrechnung({
     gesamtkostenUmlagefaehig,
     unklareSchluessel,
     ohnePersonenzahl,
+    personenSchluesselAktiv,
     einheitenOhneFlaeche,
     personenzahlNoetig,
     sperrgruende,

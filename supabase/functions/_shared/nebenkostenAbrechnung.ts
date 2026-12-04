@@ -113,7 +113,8 @@ export interface MieterAbrechnung {
 
 export interface EinheitFuerAbrechnung {
   id: string;
-  zaehler?: string | null;
+  /** numeric in der Datenbank; nur für die Bezeichnung */
+  zaehler?: string | number | null;
   qm: number | null;
   einheitentyp?: string | null;
 }
@@ -197,6 +198,8 @@ export interface NebenkostenAbrechnung {
   /** Kostenarten mit Altschlüssel ohne Datengrundlage (wie Wohnfläche gerechnet) */
   unklareSchluessel: KategorieKosten[];
   ohnePersonenzahl: MieterAbrechnung[];
+  /** Wird eine Kostenart nach Personen verteilt? Nur dann nennt das Schriftstück Personentage */
+  personenSchluesselAktiv: boolean;
   einheitenOhneFlaeche: EinheitFuerAbrechnung[];
   personenzahlNoetig: boolean;
   /** Jeder Grund sperrt PDF, Mail und Forderungen für das ganze Objekt */
@@ -227,7 +230,7 @@ export function mieterNamenText(namen: readonly string[]): string {
 }
 
 /** Bezeichnung einer Einheit in der Abrechnung */
-export function einheitBezeichnung(einheit: { id: string; zaehler?: string | null } | undefined, einheitId: string): string {
+export function einheitBezeichnung(einheit: { id: string; zaehler?: string | number | null } | undefined, einheitId: string): string {
   return einheit?.zaehler ? `Einheit ${einheit.zaehler}` : `Einheit ${einheitId.slice(-4)}`;
 }
 
@@ -513,6 +516,7 @@ export function berechneNebenkostenabrechnung(e: AbrechnungsEingabe): Nebenkoste
     abrechnungen,
     unklareSchluessel,
     ohnePersonenzahl,
+    personenSchluesselAktiv,
     einheitenOhneFlaeche,
     personenzahlNoetig,
     sperrgruende,

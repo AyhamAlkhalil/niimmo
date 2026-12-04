@@ -54,7 +54,7 @@ export type VersandZeile = AbrechnungsMitteilung & { mietvertrag_id: string; abr
 /** Alles, was die Abrechnung eines Objekts braucht, für mehrere Jahre auf einmal geladen */
 export interface ObjektDaten {
   objekt: { id: string; name: string | null; adresse: string | null; strasse: string | null; hausnummer: string | null; plz: string | null; ort: string | null };
-  einheiten: { id: string; zaehler: string | null; qm: number | null; einheitentyp: string | null }[];
+  einheiten: { id: string; zaehler: string | number | null; qm: number | null; einheitentyp: string | null }[];
   vertraege: VertragFuerAbrechnung[];
   positionen: PositionZeile[];
   verbrauch: (VerbrauchsErfassung & { abrechnungsjahr: number })[];
