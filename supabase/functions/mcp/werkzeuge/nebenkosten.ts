@@ -32,23 +32,24 @@ import type { FestgestellteVorauszahlung, MietkontoForderung } from '../../_shar
 export const JAHR = (description: string): Schema => ({ type: 'integer', minimum: 2000, maximum: 2100, description });
 
 /** Nebenkostenart mit dem Schlüssel, nach dem die Abrechnung sie tatsächlich verteilt */
-interface ArtZeile {
+export interface ArtZeile {
   id: string;
   name: string;
   verteilerschluessel_art: string | null;
   ist_umlagefaehig: boolean | null;
 }
 
-interface PositionZeile extends KostenpositionFuerAbrechnung {
+export interface PositionZeile extends KostenpositionFuerAbrechnung {
   id: string;
   zahlung_id: string | null;
   nebenkostenart_id: string | null;
   bezeichnung: string | null;
   quelle: string | null;
+  erstellt_von?: string | null;
   nebenkostenart: (ArtZeile & { id: string }) | null;
 }
 
-type VersandZeile = AbrechnungsMitteilung & { mietvertrag_id: string; abrechnungsjahr: number; kosten_gesamt?: number | string | null; vorauszahlungen?: number | string | null };
+export type VersandZeile = AbrechnungsMitteilung & { mietvertrag_id: string; abrechnungsjahr: number; kosten_gesamt?: number | string | null; vorauszahlungen?: number | string | null };
 
 /** Alles, was die Abrechnung eines Objekts braucht, für mehrere Jahre auf einmal geladen */
 export interface ObjektDaten {
@@ -104,7 +105,7 @@ export async function ladeObjektDaten(ctx: Kontext, immobilieId: string, jahre: 
         ctx.db
           .from('kostenpositionen')
           .select(
-            'id, zahlung_id, nebenkostenart_id, bezeichnung, quelle, gesamtbetrag, zeitraum_von, zeitraum_bis, ist_umlagefaehig, ' +
+            'id, zahlung_id, nebenkostenart_id, bezeichnung, quelle, erstellt_von, gesamtbetrag, zeitraum_von, zeitraum_bis, ist_umlagefaehig, ' +
               'nebenkostenart:nebenkostenart_id(id, name, verteilerschluessel_art, ist_umlagefaehig)',
           )
           .eq('immobilie_id', immobilieId)
@@ -456,7 +457,7 @@ export function jahresAuswertung(r: NebenkostenAbrechnung, positionen: readonly 
 
 // ---------- Werkzeuge ----------
 
-const IMMOBILIE = ID('Objekt (immobilie_id aus objekte_auflisten oder suche)');
+export const IMMOBILIE = ID('Objekt (immobilie_id aus objekte_auflisten oder suche)');
 
 /** Das laufende und die zwei Jahre davor, oder die übergebenen Grenzen; höchstens zehn Jahre */
 export function jahreAus(e: Record<string, unknown>, heute: string): number[] {
@@ -543,7 +544,7 @@ const kostenpositionenAuflisten: Werkzeug = {
       const z = p.zahlung_id ? zahlungen.get(p.zahlung_id) : undefined;
       return {
         id: p.id,
-        bezeichnung: p.bezeichnung,
+        bezeichnung: ohneIban(p.bezeichnung),
         quelle: p.quelle,
         zeitraum_von: p.zeitraum_von,
         zeitraum_bis: p.zeitraum_bis,
@@ -644,7 +645,7 @@ const ausgabenOffen: Werkzeug = {
           bereits_verteilt: cent(schon),
           offen_als_kosten: rest,
           ki_vorschlag: v
-            ? { kostenart: k?.id ?? null, kostenart_name: k?.name ?? v.category, betriebskosten: v.is_betriebskosten, sicherheit: v.confidence, begruendung: v.reasoning }
+            ? { kostenart: k?.id ?? null, kostenart_name: k?.name ?? v.category, betriebskosten: v.is_betriebskosten, sicherheit: v.confidence, begruendung: ohneIban(v.reasoning) }
             : null,
         };
       }),
@@ -695,16 +696,18 @@ const auswertung: Werkzeug = {
       : (
           await alleZeilen<{ id: string }>((von, bis) => ctx.db.from('immobilien').select('id').order('name').order('id').range(von, bis), 'Objekte')
         ).map((o) => o.id);
-    const objekte = [];
-    for (const id of objektIds) {
+    const werteAus = async (id: string) => {
       const d = await ladeObjektDaten(ctx, id, ladeJahre);
       const vorjahrVon = (jahr: number) => kostenJeArtImJahr(d.positionen, jahr - 1);
-      objekte.push({
+      return {
         immobilie_id: id,
         objekt: d.objekt.name,
         jahre: jahre.map((jahr) => jahresAuswertung(berechneNebenkostenabrechnung(eingabeFuerJahr(d, jahr, ctx.stichtag)), d.positionen, vorjahrVon(jahr), ctx.stichtag)),
-      });
-    }
+      };
+    };
+    // Drei Objekte gleichzeitig (Review 04.12.2026): nacheinander rückt das Zeitlimit der Function bei allen Objekten nahe
+    const objekte: Awaited<ReturnType<typeof werteAus>>[] = [];
+    for (let i = 0; i < objektIds.length; i += 3) objekte.push(...(await Promise.all(objektIds.slice(i, i + 3).map(werteAus))));
     const gesamt = jahre.map((jahr) => {
       const je = objekte.map((o) => o.jahre.find((j) => j.jahr === jahr)!);
       const qm = je.reduce((s, j) => s + j.wohnflaeche_qm, 0);

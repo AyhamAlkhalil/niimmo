@@ -7,6 +7,7 @@ import { BESTAND_WERKZEUGE } from './werkzeuge/bestand.ts';
 import { HOCHLADE_WERKZEUGE } from './werkzeuge/hochladen.ts';
 import { MIETKONTO_WERKZEUGE } from './werkzeuge/mietkonto.ts';
 import { NEBENKOSTEN_WERKZEUGE } from './werkzeuge/nebenkosten.ts';
+import { NEBENKOSTEN_SCHREIBEN } from './werkzeuge/nebenkostenSchreiben.ts';
 import { PFLEGE_WERKZEUGE } from './werkzeuge/pflege.ts';
 import { VERTRAGS_WERKZEUGE } from './werkzeuge/vertraege.ts';
 import { VERTRAGSDOKUMENT_WERKZEUGE } from './werkzeuge/vertragsdokumente.ts';
@@ -23,6 +24,7 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...HOCHLADE_WERKZEUGE,
   ...VERTRAGSDOKUMENT_WERKZEUGE,
   ...NEBENKOSTEN_WERKZEUGE,
+  ...NEBENKOSTEN_SCHREIBEN,
 ];
 
 export const SERVER: ServerBeschreibung = {
@@ -30,7 +32,8 @@ export const SERVER: ServerBeschreibung = {
   titel: 'NiImmo Immobilienverwaltung',
   // 1.1.0 am 30.11.2026: Vertragsdokumente mit Art, Vorlagen, Rechte für Claude, idempotentHint
   // 1.2.0 am 01.12.2026: vorhandene Dokumente als Vertragsdokument einordnen, eigene Fehlablagen ausblenden
-  // 1.3.0 am 04.12.2026: Betriebskosten (Kostenarten, Kostenpositionen, offene Ausgaben, Abrechnung, Auswertung)
+  // 1.3.0 am 04.12.2026: Betriebskosten lesen (Kostenarten, Kostenpositionen, offene Ausgaben, Abrechnung, Auswertung)
+  // und pflegen (Kostenpositionen, Aufteilen, Schlüssel, Verbrauch, Vorauszahlung, BKA-Forderungen)
   version: '1.3.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
@@ -59,6 +62,8 @@ export const SERVER: ServerBeschreibung = {
     '  (Anteile je Mieter und Leerstand, Vorauszahlungen, Saldo, Sperrgründe); nebenkosten_auswertung vergleicht Jahre und',
     '  Objekte (€/m², Vorjahr, Leerstand, Deckung). Salden nie selbst aus Kostenpositionen nachrechnen. Leerstandskosten',
     '  trägt der Vermieter. Abgerechnet wird erst nach Ablauf des Jahres; Schreiben und Versand entstehen in der App.',
+    '  Pflegen: Ausgaben mit kostenposition_anlegen einer Kostenart zuordnen, Schlüssel, Verbrauch und Vorauszahlung',
+    '  klären, bis keine Sperrgründe mehr bestehen; bka_forderungen_eintragen erst mit nur_vorschau zeigen.',
     '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',
     '- Schriftstücke erzeugen (Mietvertrag als PDF, Mahnung, Kündigungsschreiben, Mieterhöhungsverlangen,',
     '  Betriebskostenabrechnung, Übergabeprotokoll), die Vermietung einer Einheit und der Import von Kontoauszügen',

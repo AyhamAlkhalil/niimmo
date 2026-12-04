@@ -37,6 +37,13 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.24.0",
+    datum: "2026-12-04",
+    aenderungen: [
+      { art: "neu", titel: "Claude kann Betriebskosten auswerten und pflegen" },
+    ],
+  },
+  {
     version: "1.23.0",
     datum: "2026-11-30",
     aenderungen: [
