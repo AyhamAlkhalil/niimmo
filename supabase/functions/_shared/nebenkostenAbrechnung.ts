@@ -239,6 +239,8 @@ function jeVertrag<T extends { mietvertrag_id: string }>(zeilen: readonly T[]): 
 
 export function berechneNebenkostenabrechnung(e: AbrechnungsEingabe): NebenkostenAbrechnung {
   const jahr = e.jahr;
+  // Das Jahr kommt seit 04.12.2026 auch frei aus dem MCP-Server; ohne gültigen Kalendertag würde unten still gerechnet
+  if (!Number.isInteger(jahr) || jahr < 1900 || jahr > 2999) throw new RangeError(`Ungültiges Abrechnungsjahr: ${jahr}`);
   const abrStart = parseDatum(`${jahr}-01-01`) as Date;
   const abrEnde = parseDatum(`${jahr}-12-31`) as Date;
   const gesamtTage = tageInZeitraum(abrStart, abrEnde);

@@ -332,7 +332,8 @@ export function NebenkostenStep3Abrechnung({
       berechneNebenkostenabrechnung({
         jahr: selectedYear,
         objekt: immobilie ?? null,
-        einheiten: einheiten ?? [],
+        // Ohne geladene Verträge keine Perioden, wie bis zum 04.12.2026 (sonst wäre jede Einheit „Leerstand“)
+        einheiten: mietvertraege ? einheiten ?? [] : [],
         vertraege: (mietvertraege ?? []) as unknown as VertragFuerAbrechnung[],
         kostenpositionen: alleKostenpositionen ?? [],
         verbrauch: verbrauchErfassungen ?? [],
