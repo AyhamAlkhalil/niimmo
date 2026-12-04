@@ -45,50 +45,29 @@ import { cn } from "@/lib/utils";
 import {
   generateNebenkostenAbrechnungPdf,
   type NebenkostenAbrechnungPdfData,
-  type NebenkostenKostenDetail,
 } from "@/utils/nebenkostenAbrechnungPdfGenerator";
 import {
   BETRKV_KATEGORIEN,
-  findeKategorieNachName,
-  istBerechenbarerSchluessel,
-  type NebenkostenKategorie,
 } from "./nebenkostenKategorien";
 import {
   berechneAnteil,
-  aufCentVerteilen,
-  berechneBezugsgroessen,
-  berechneVorauszahlungen,
   vorauszahlungText,
-  ohneBetriebskostenabrechnung,
   type BetriebskostenAenderung,
-  type VorauszahlungsAbschnitt,
   bezugsgroesseFuerSchluessel,
   istAlleinnutzung,
-  personenzahlErforderlich,
   rechnerischePersonen,
-  ermittlePerioden,
   istAbrechnungsfristAbgelaufen,
-  istAbrechnungsjahrAbgelaufen,
   traegtBetriebskosten,
   kostenAnteilImZeitraum,
   tageInZeitraum,
   objektAdresseEinzeilig,
-  objektAdresseZeilen,
-  nachsendeAdresseZeilen,
-  type Bezugsgroessen,
   type Nutzungsperiode,
   type VerteilerSchluessel,
 } from "@/utils/nebenkostenBerechnung";
-import { nichtUmgelegteKategorien } from "@/utils/mietvertrag/datenAusDb";
 import { useKostenpositionen, useNebenkostenVerbrauch, positionenImZeitraum } from "@/hooks/useNebenkostenDaten";
 import {
   verbrauchFuer,
-  verbrauchsBezug,
-  verbrauchSperrgrund,
-  type VerbrauchsBezug,
 } from "@/utils/nebenkostenVerbrauch";
-import { trenneKostenartenNachSumme } from "@/utils/nebenkostenGutschrift";
-import { mailadressenDerMieter } from "@/utils/kuendigungsbestaetigung";
 import { edgeFehlertext } from "@/utils/edgeFehler";
 import { alleSeiten } from "@/utils/supabaseSeiten";
 import {
@@ -106,18 +85,18 @@ import {
 } from "@/utils/nebenkostenFrist";
 import {
   einheitlicheVorauszahlung,
-  festgestellteJeVertrag,
   monatText,
   monateMitSpaetererErhoehung,
-  monatsmietenJeVertrag,
-  pruefeVorauszahlungsMonate,
-  spaetesteKaltmieteErhoehung,
-  ungeklaerteMonate,
-  vorauszahlungImMonat,
   type FestgestellteVorauszahlung,
   type MietkontoForderung,
-  type VorauszahlungsMonat,
 } from "@/utils/nebenkostenVorauszahlungPruefung";
+import {
+  berechneNebenkostenabrechnung,
+  kategorieDerKostenart,
+  mieterNamenText,
+  type MieterAbrechnung,
+  type VertragFuerAbrechnung,
+} from "../../../../supabase/functions/_shared/nebenkostenAbrechnung.ts";
 import { NebenkostenVorauszahlungDialog } from "./NebenkostenVorauszahlungDialog";
 import { NebenkostenZugangDialog } from "./NebenkostenZugangDialog";
 import { festgestellteVorauszahlungKey, speichereFestgestellteVorauszahlung } from "@/hooks/useNebenkostenDaten";
@@ -125,34 +104,6 @@ import { festgestellteVorauszahlungKey, speichereFestgestellteVorauszahlung } fr
 interface NebenkostenStep3AbrechnungProps {
   immobilieId: string;
   selectedYear: number;
-}
-
-interface MieterAbrechnung {
-  /** Stabile Zeilen-ID, auch für Leerstandszeilen. */
-  id: string;
-  mietvertragId: string | null;
-  mieterNamen: string[];
-  mieterEmails: string[];
-  empfaengerAdresse: string[];
-  einheitName: string;
-  periode: Nutzungsperiode;
-  anzahlMonate: number;
-  monatlicheVorauszahlung: number;
-  /** Monate mit gleicher Vorauszahlung (Verlauf seit 30.10.2026) */
-  vorauszahlungsAbschnitte: VorauszahlungsAbschnitt[];
-  vorauszahlungenGesamt: number;
-  kostenDetails: NebenkostenKostenDetail[];
-  kostenAnteilGesamt: number;
-  saldo: number;
-  isLeerstand: boolean;
-  /** Pauschal- oder Inklusivmiete: keine Abrechnung, der Anteil bleibt beim Vermieter (30.10.2026) */
-  ohneAbrechnung: 'pauschale' | 'inklusiv' | null;
-  /** Anteil der Arten, die der Vertrag nicht umlegt — trägt der Vermieter */
-  nichtUmgelegt: number;
-  /** Jeder Monat der Periode: Mietkonto gegen Kaltmiete + angerechnete Vorauszahlung (30.11.2026, Befund 2.3) */
-  vorauszahlungsMonate: VorauszahlungsMonat[];
-  /** Volle Monate, die nicht zum Mietkonto passen und weder Verlauf noch Feststellung decken — sperren den Vertrag */
-  vorauszahlungUngeklaert: VorauszahlungsMonat[];
 }
 
 /** Zeile aus nebenkosten_abrechnungen; die Spalten zur Frist kennt types.ts noch nicht (Migration 20261130150000) */
@@ -163,35 +114,6 @@ type VersandZeile = AbrechnungsMitteilung & {
   post_zugestellt_am?: string | null;
   saldo: number | string | null;
 };
-
-interface KategorieKosten {
-  kategorieId: string;
-  name: string;
-  betrkvNummer?: string;
-  pdfName: string;
-  schluessel: VerteilerSchluessel;
-  /** Bereits auf den Abrechnungszeitraum heruntergerechnet. */
-  total: number;
-  /** Darin verrechnete Gutschriften der Versorger (Summe der negativen Positionen, <= 0). */
-  gutschriften: number;
-}
-
-/** Kostenart einer Position, wie sie Schritt 3 gruppiert — auch für die Anteile. */
-function kategorieDerPosition(art: { id: string; name: string; verteilerschluessel_art: string | null }) {
-  const kategorie: NebenkostenKategorie | undefined = findeKategorieNachName(art.name);
-  return {
-    kategorie,
-    kategorieId: kategorie?.id ?? `custom_${art.id}`,
-    name: kategorie?.name ?? art.name ?? "Sonstige Betriebskosten",
-    schluessel: (art.verteilerschluessel_art || kategorie?.schluessel || "qm") as VerteilerSchluessel,
-  };
-}
-
-function mieterNamenText(namen: string[]): string {
-  if (namen.length === 0) return "Unbekannter Mieter";
-  if (namen.length === 1) return namen[0];
-  return `${namen.slice(0, -1).join(", ")} und ${namen[namen.length - 1]}`;
-}
 
 export function NebenkostenStep3Abrechnung({
   immobilieId,
@@ -296,11 +218,6 @@ export function NebenkostenStep3Abrechnung({
     },
     enabled: !!mietvertraege,
   });
-  const verlaufJeVertrag = useMemo(() => {
-    const je = new Map<string, BetriebskostenAenderung[]>();
-    for (const a of bkVerlauf ?? []) je.set(a.mietvertrag_id, [...(je.get(a.mietvertrag_id) ?? []), a]);
-    return je;
-  }, [bkVerlauf]);
 
   // Monatsmieten des Jahres im Mietkonto (30.11.2026, Befund 2.3): Gegen sie wird die angerechnete Vorauszahlung je
   // Monat geprüft. Seitenweise, die Tabelle wächst. Ein Ladefehler sperrt, statt ungeprüft abzurechnen.
@@ -323,10 +240,6 @@ export function NebenkostenStep3Abrechnung({
     },
     enabled: !!mietvertraege,
   });
-  const mietkontoJeVertrag = useMemo(
-    () => monatsmietenJeVertrag(mietkontoForderungen ?? []),
-    [mietkontoForderungen]
-  );
 
   // Von Hand festgestellte Vorauszahlungen (Tabelle seit 30.11.2026, noch nicht in types.ts)
   const festgestelltKey = [...festgestellteVorauszahlungKey(immobilieId, selectedYear), vertragIdsSchluessel];
@@ -348,10 +261,6 @@ export function NebenkostenStep3Abrechnung({
     },
     enabled: !!mietvertraege,
   });
-  const festgestelltJeVertrag = useMemo(
-    () => festgestellteJeVertrag(festgestellteZeilen ?? []),
-    [festgestellteZeilen]
-  );
 
   // Wirksame Kaltmieterhöhungen (Review 30.11.2026): Monate davor, deren Mietkonto zur früheren Kaltmiete +
   // Vorauszahlung passt, sperren nicht. Ein Ladefehler lässt sie gesperrt — der sichere Weg.
@@ -373,11 +282,6 @@ export function NebenkostenStep3Abrechnung({
     },
     enabled: !!mietvertraege,
   });
-  const erhoehungenJeVertrag = useMemo(() => {
-    const je = new Map<string, { wirksam_ab: string; alte_kaltmiete: number }[]>();
-    for (const e of erhoehungen ?? []) je.set(e.mietvertrag_id, [...(je.get(e.mietvertrag_id) ?? []), e]);
-    return je;
-  }, [erhoehungen]);
 
   const { data: alleKostenpositionen, isLoading: kostenLoading } =
     useKostenpositionen(immobilieId);
@@ -420,278 +324,61 @@ export function NebenkostenStep3Abrechnung({
   // voran ("29227 Celle, Burger Landstraße 18") und ergäbe zerlegt eine
   // vertauschte Briefanschrift.
   const immobilieAdresse = immobilie ? objektAdresseEinzeilig(immobilie) : "";
-  const objektAdressZeilen = immobilie ? objektAdresseZeilen(immobilie) : [];
-
-  // ── Nutzungsperioden je Einheit (Verträge + Leerstand) ─────────────────────
-  const { perioden, ueberschneidungen } = useMemo(() => {
-    if (!einheiten || !mietvertraege) {
-      return { perioden: [], ueberschneidungen: [] as { vertragA: string; vertragB: string }[] };
-    }
-
-    const alle: {
-      periode: Nutzungsperiode;
-      mietvertragId: string | null;
-      einheitId: string;
-    }[] = [];
-    const konflikte: { vertragA: string; vertragB: string }[] = [];
-
-    einheiten.forEach((einheit) => {
-      const vertraege = mietvertraege.filter((mv) => mv.einheit_id === einheit.id);
-      const ergebnis = ermittlePerioden(einheit, vertraege, abrStart, abrEnde);
-
-      ergebnis.vertragsPerioden.forEach((p) =>
-        alle.push({ periode: p, mietvertragId: p.mietvertragId, einheitId: einheit.id })
-      );
-      ergebnis.leerstandsPerioden.forEach((p) =>
-        alle.push({ periode: p, mietvertragId: null, einheitId: einheit.id })
-      );
-      konflikte.push(...ergebnis.ueberschneidungen);
-    });
-
-    return { perioden: alle, ueberschneidungen: konflikte };
-  }, [einheiten, mietvertraege, abrStart, abrEnde]);
-
-  const bezugsgroessen: Bezugsgroessen = useMemo(
-    () =>
-      berechneBezugsgroessen(
-        einheiten || [],
-        perioden.map((p) => p.periode),
-        gesamtTage
-      ),
-    [einheiten, perioden, gesamtTage]
-  );
-
-  // ── Kosten je BetrKV-Kategorie, anteilig auf den Abrechnungszeitraum ───────
-  const { kostenProKategorie, negativeKostenarten } = useMemo(() => {
-    const map = new Map<string, KategorieKosten>();
-
-    kostenpositionen.forEach((kp) => {
-      const art = kp.nebenkostenart;
-      // Ohne Kostenart zeigen Schritt 1 und 2 die Position nicht; bis zum 27.10.2026 legte Schritt 3
-      // sie trotzdem still als „Sonstige Betriebskosten“ nach Fläche um (live 24 € in Celle 2026).
-      // Jetzt wie in den Schritten davor nicht umgelegt, aber unten benannt.
-      if (!art) return;
-      const { kategorie, kategorieId, name, schluessel } = kategorieDerPosition(art);
-
-      // Gutschriften der Versorger (negative Positionen) zählen seit 28.10.2026 mit und
-      // mindern die Kosten ihrer Art. Bis dahin fiel jede Position <= 0 heraus und die
-      // vollen Abschläge wurden umgelegt. Geprüft wird unten die Summe je Kostenart.
-      const betrag = kostenAnteilImZeitraum(kp, abrStart, abrEnde);
-      if (betrag === 0) return;
-      const gutschrift = betrag < 0 ? betrag : 0;
-
-      const vorhanden = map.get(kategorieId);
-      if (vorhanden) {
-        vorhanden.total += betrag;
-        vorhanden.gutschriften += gutschrift;
-      } else {
-        map.set(kategorieId, {
-          kategorieId,
-          name,
-          betrkvNummer: kategorie?.betrkvNummer,
-          pdfName: kategorie?.pdfName ?? name,
-          schluessel,
-          total: betrag,
-          gutschriften: gutschrift,
-        });
-      }
-    });
-
-    // Nur eine positive Summe je Kostenart wird umgelegt. Übersteigen die
-    // Gutschriften die Kosten, bleibt die Art draußen und wird oben gemeldet.
-    const { umzulegen, negativ } = trenneKostenartenNachSumme(map.values());
-    return {
-      kostenProKategorie: new Map(umzulegen.map((k) => [k.kategorieId, k] as const)),
-      negativeKostenarten: negativ,
-    };
-  }, [kostenpositionen, abrStart, abrEnde]);
-
-  // Je Kostenart mit Schlüssel „verbrauch“ der eingetragene Wert jeder Nutzungsperiode, in der Reihenfolge von
-  // `perioden` — Index i gehört zu perioden[i] und abrechnungen[i]
-  const verbrauchJeKategorie = useMemo(() => {
-    const je = new Map<string, VerbrauchsBezug>();
-    const zuordnung = perioden.map(({ periode, mietvertragId }) => ({ ...periode, mietvertragId }));
-    kostenProKategorie.forEach((kategorie) => {
-      if (kategorie.schluessel !== "verbrauch") return;
-      je.set(kategorie.kategorieId, verbrauchsBezug(verbrauchErfassungen ?? [], kategorie.kategorieId, zuordnung));
-    });
-    return je;
-  }, [kostenProKategorie, perioden, verbrauchErfassungen]);
-
-  const ohneKostenart = useMemo(
-    () => kostenpositionen.filter((kp) => !kp.nebenkostenart && kostenAnteilImZeitraum(kp, abrStart, abrEnde) !== 0),
-    [kostenpositionen, abrStart, abrEnde]
-  );
-  // Kosten und Gutschriften getrennt nennen (28.10.2026): Eine Gutschrift ohne Kostenart
-  // ergäbe sonst „über -45,00 €“. Sie sperrt nichts, sie wird nur nicht umgelegt.
-  const ohneKostenartAnteile = ohneKostenart.map((kp) => kostenAnteilImZeitraum(kp, abrStart, abrEnde));
-  const ohneKostenartKosten = ohneKostenartAnteile.filter((b) => b > 0).reduce((s, b) => s + b, 0);
-  const ohneKostenartGutschriften = ohneKostenartAnteile.filter((b) => b < 0).reduce((s, b) => s + b, 0);
-  const euroText = (b: number) => b.toFixed(2).replace(".", ",");
-
-  const gesamtkostenUmlagefaehig = useMemo(
-    () => Array.from(kostenProKategorie.values()).reduce((s, k) => s + k.total, 0),
-    [kostenProKategorie]
-  );
-
-  // Cent-genaue Anteile je Kostenart und Nutzungsperiode: Die Anteile ergeben zusammen genau die
-  // Gesamtkosten (aufCentVerteilen), statt einzeln gerundet um Cent abzuweichen
-  const anteilCent = useMemo(() => {
-    const ergebnis = new Map<string, number[]>();
-    kostenProKategorie.forEach((kategorie) => {
-      ergebnis.set(
-        kategorie.kategorieId,
-        aufCentVerteilen(
-          perioden.map(
-            ({ periode }, i) =>
-              kategorie.total *
-              berechneAnteil(periode, kategorie.schluessel, bezugsgroessen, verbrauchFuer(verbrauchJeKategorie.get(kategorie.kategorieId), i)) *
-              100
-          )
-        )
-      );
-    });
-    return ergebnis;
-  }, [kostenProKategorie, perioden, bezugsgroessen, verbrauchJeKategorie]);
 
   // ── Abrechnung je Nutzungsperiode ──────────────────────────────────────────
-  const abrechnungen: MieterAbrechnung[] = useMemo(() => {
-    if (!einheiten || !mietvertraege) return [];
-
-    return perioden.map(({ periode, mietvertragId, einheitId }, periodenIndex) => {
-      const einheit = einheiten.find((e) => e.id === einheitId);
-      const vertrag = mietvertragId
-        ? mietvertraege.find((mv) => mv.id === mietvertragId)
-        : undefined;
-
-      const kostenDetails: NebenkostenKostenDetail[] = [];
-      let kostenAnteilGesamt = 0;
-      let nichtUmgelegt = 0;
-      const ohneAbrechnung = vertrag ? ohneBetriebskostenabrechnung(vertrag.betriebskosten_modus) : null;
-      const nichtVereinbart = nichtUmgelegteKategorien(vertrag?.betriebskosten_positionen);
-
-      kostenProKategorie.forEach((kategorie) => {
-        const verbrauch = verbrauchFuer(verbrauchJeKategorie.get(kategorie.kategorieId), periodenIndex);
-        const anteil = berechneAnteil(periode, kategorie.schluessel, bezugsgroessen, verbrauch);
-        const anteilBetrag = (anteilCent.get(kategorie.kategorieId)?.[periodenIndex] ?? 0) / 100;
-        if (anteilBetrag <= 0) return;
-        // Im Vertrag ausdrücklich nicht umgelegt (30.10.2026): Der Anteil bleibt beim Vermieter. Zugeordnet über die
-        // Kostenart, nicht die Nummer — Vertrag und BetrKV zählen ab 2.17 verschieden (06.11.2026)
-        if (nichtVereinbart.has(kategorie.kategorieId)) {
-          nichtUmgelegt += anteilBetrag;
-          return;
-        }
-
-        kostenAnteilGesamt += anteilBetrag;
-        const bezug = bezugsgroesseFuerSchluessel(kategorie.schluessel, periode, bezugsgroessen, verbrauch);
-
-        kostenDetails.push({
-          betrkvNummer: kategorie.betrkvNummer,
-          kategorieName: kategorie.name,
-          gesamtKosten: kategorie.total,
-          // Nur die Beschriftung wechselt; gespeichert wird weiter 'personen'.
-          verteilerschluessel: istAlleinnutzung(kategorie.schluessel, periode, bezugsgroessen)
-            ? "alleinnutzung"
-            : kategorie.schluessel,
-          anteilProzent: anteil * 100,
-          anteilBetrag,
-          einheitenGesamt: bezug.gesamt,
-          ihreEinheiten: bezug.anteilig,
-          nutzungsdauerProzent:
-            bezugsgroessen.gesamtTage > 0
-              ? (periode.tage / bezugsgroessen.gesamtTage) * 100
-              : 0,
-        });
-      });
-
-      // Je Monat der Betrag, den das Mietkonto verlangt hat: von Hand festgestellt (seit 30.11.2026), sonst aus dem
-      // Verlauf (betriebskosten_verlauf), sonst der heutige; ohne Abrechnung keine
-      const verlauf = mietvertragId ? verlaufJeVertrag.get(mietvertragId) : undefined;
-      const festgestellt = mietvertragId ? festgestelltJeVertrag.get(mietvertragId) : undefined;
-      const monatlicheVorauszahlung = ohneAbrechnung ? 0 : Number(vertrag?.betriebskosten) || 0;
-      const vorauszahlung = ohneAbrechnung
-        ? { betrag: 0, monate: 0, abschnitte: [] as VorauszahlungsAbschnitt[] }
-        : berechneVorauszahlungen(
-            (monat) => vorauszahlungImMonat(vertrag?.betriebskosten, verlauf, festgestellt, monat),
-            periode.von,
-            periode.bis
-          );
-      // Passt die angerechnete Vorauszahlung je vollem Monat zum Mietkonto? (Befund 2.3) Nur für abgerechnete Verträge
-      const vorauszahlungsMonate =
-        vertrag && !ohneAbrechnung
-          ? pruefeVorauszahlungsMonate({
-              von: periode.von,
-              bis: periode.bis,
-              kaltmiete: vertrag.kaltmiete,
-              betriebskosten: vertrag.betriebskosten,
-              verlauf,
-              festgestellt,
-              mietkonto: mietkontoJeVertrag.get(vertrag.id),
-              kaltmieteErhoehtAm: spaetesteKaltmieteErhoehung(
-                vertrag.letzte_mieterhoehung_am,
-                (erhoehungenJeVertrag.get(vertrag.id) ?? []).map((e) => e.wirksam_ab)
-              ),
-              fruehereKaltmieten: (erhoehungenJeVertrag.get(vertrag.id) ?? []).map((e) => Number(e.alte_kaltmiete)),
-            })
-          : [];
-
-      const mieterListe = ((vertrag?.mietvertrag_mieter as
-        | { mieter: { vorname: string | null; nachname: string | null; hauptmail: string | null; weitere_mails?: string | null } | null }[]
-        | undefined) || [])
-        .map((mm) => mm.mieter)
-        .filter((m): m is NonNullable<typeof m> => !!m);
-
-      const mieterNamen = mieterListe
-        .map((m) => `${m.vorname || ""} ${m.nachname || ""}`.trim())
-        .filter(Boolean);
-      const mieterEmails = mailadressenDerMieter(mieterListe);
-
-      // Nach Auszug geht die Abrechnung an die Nachsendeadresse, nicht an das Objekt.
-      const nachsende = nachsendeAdresseZeilen(vertrag?.neue_anschrift);
-      const empfaengerAdresse = nachsende.length > 0 ? nachsende : objektAdressZeilen;
-
-      const einheitName = einheit?.zaehler
-        ? `Einheit ${einheit.zaehler}`
-        : `Einheit ${einheitId.slice(-4)}`;
-
-      const isLeerstand = !mietvertragId;
-
-      return {
-        id: mietvertragId ?? `leerstand_${einheitId}_${periode.von.getTime()}`,
-        mietvertragId,
-        mieterNamen: isLeerstand ? ["Leerstand"] : mieterNamen,
-        mieterEmails: isLeerstand ? [] : mieterEmails,
-        empfaengerAdresse,
-        einheitName,
-        periode,
-        anzahlMonate: vorauszahlung.monate,
-        monatlicheVorauszahlung,
-        vorauszahlungsAbschnitte: vorauszahlung.abschnitte,
-        vorauszahlungenGesamt: vorauszahlung.betrag,
-        kostenDetails,
-        kostenAnteilGesamt,
-        saldo: kostenAnteilGesamt - vorauszahlung.betrag,
-        isLeerstand,
-        ohneAbrechnung,
-        nichtUmgelegt,
-        vorauszahlungsMonate,
-        vorauszahlungUngeklaert: ungeklaerteMonate(vorauszahlungsMonate),
-      };
-    });
-  }, [
+  // Seit 04.12.2026 in _shared/nebenkostenAbrechnung.ts: Claude (MCP-Server) rechnet mit derselben Funktion.
+  const ergebnis = useMemo(
+    () =>
+      berechneNebenkostenabrechnung({
+        jahr: selectedYear,
+        objekt: immobilie ?? null,
+        einheiten: einheiten ?? [],
+        vertraege: (mietvertraege ?? []) as unknown as VertragFuerAbrechnung[],
+        kostenpositionen: alleKostenpositionen ?? [],
+        verbrauch: verbrauchErfassungen ?? [],
+        verlauf: bkVerlauf ?? [],
+        mietkonto: mietkontoForderungen ?? [],
+        festgestellt: festgestellteZeilen ?? [],
+        erhoehungen: erhoehungen ?? [],
+        ladefehler: { verlauf: verlaufFehler, verbrauch: verbrauchFehler, mietkonto: mietkontoFehler, festgestellt: festgestelltFehler },
+      }),
+    [
+      selectedYear,
+      immobilie,
+      einheiten,
+      mietvertraege,
+      alleKostenpositionen,
+      verbrauchErfassungen,
+      bkVerlauf,
+      mietkontoForderungen,
+      festgestellteZeilen,
+      erhoehungen,
+      verlaufFehler,
+      verbrauchFehler,
+      mietkontoFehler,
+      festgestelltFehler,
+    ]
+  );
+  const {
     perioden,
-    einheiten,
-    mietvertraege,
-    kostenProKategorie,
+    ueberschneidungen,
     bezugsgroessen,
-    objektAdressZeilen,
-    anteilCent,
+    kostenProKategorie,
+    negativeKostenarten,
     verbrauchJeKategorie,
-    verlaufJeVertrag,
-    festgestelltJeVertrag,
-    mietkontoJeVertrag,
-    erhoehungenJeVertrag,
-  ]);
+    ohneKostenart,
+    ohneKostenartKosten,
+    ohneKostenartGutschriften,
+    gesamtkostenUmlagefaehig,
+    unklareSchluessel,
+    ohnePersonenzahl,
+    einheitenOhneFlaeche,
+    personenzahlNoetig,
+    sperrgruende,
+  } = ergebnis;
+  // Solange Einheiten oder Verträge laden, gibt es noch keine Zeilen (wie bis zum 04.12.2026)
+  const abrechnungen: MieterAbrechnung[] = einheiten && mietvertraege ? ergebnis.abrechnungen : [];
+  const euroText = (b: number) => b.toFixed(2).replace(".", ",");
 
   // Abgerechnet wird nur mit Vorauszahlung; Pauschal- und Inklusivmieten bleiben wie der Leerstand beim Vermieter
   const mieterAbrechnungen = abrechnungen.filter((a) => !a.isLeerstand && !a.ohneAbrechnung);
@@ -702,86 +389,6 @@ export function NebenkostenStep3Abrechnung({
   const gesamtNachzahlungen = nachzahlungAbrechnungen.reduce((s, a) => s + a.saldo, 0);
   const gesamtGuthaben = guthabenAbrechnungen.reduce((s, a) => s + Math.abs(a.saldo), 0);
 
-  // Altdaten kennen 'individuell'. Dafür gibt es keine Datengrundlage — es wird
-  // wie Wohnfläche gerechnet und muss sichtbar sein. 'verbrauch' rechnet seit
-  // 10.11.2026 mit dem in Schritt 2 erfassten Verbrauch und sperrt, wenn er fehlt.
-  const unklareSchluessel = Array.from(kostenProKategorie.values()).filter(
-    (k) => !istBerechenbarerSchluessel(k.schluessel)
-  );
-
-  // Fehlt eine Bezugsgröße, stimmt der Nenner für die gesamte Immobilie nicht —
-  // dann sind ALLE Abrechnungen dieses Objekts betroffen, nicht nur die der
-  // lückenhaften Einheit oder des lückenhaften Vertrags. Solange ein Schlüssel
-  // auf die fehlende Größe zugreift, wird deshalb nichts erzeugt oder versendet.
-  const personenSchluesselAktiv = Array.from(kostenProKategorie.values()).some(
-    (k) => k.schluessel === "personen"
-  );
-  // Nicht berechenbare Altschlüssel ('individuell') werden ersatzweise nach
-  // Wohnfläche verteilt und brauchen die Flächen deshalb genauso.
-  const qmSchluesselAktiv = Array.from(kostenProKategorie.values()).some(
-    (k) => k.schluessel === "qm" || !istBerechenbarerSchluessel(k.schluessel)
-  );
-
-  const ohnePersonenzahl = abrechnungen.filter(
-    (a) => !a.isLeerstand && !a.periode.personenGepflegt
-  );
-  const einheitenOhneFlaeche = (einheiten || []).filter((e) => !e.qm || e.qm <= 0);
-
-  // Ab zwei belegten Nutzungsperioden bestimmt die Personenzahl das Verhältnis
-  // untereinander; bei einer einzigen trägt sie ohnehin 100 % und die fehlende
-  // Angabe ändert nichts (Kundenmeldung 10.09.2026, Einfamilienhaus).
-  const personenzahlNoetig =
-    personenSchluesselAktiv && personenzahlErforderlich(bezugsgroessen);
-
-  const sperrgruende: string[] = [];
-  if (verlaufFehler) {
-    sperrgruende.push(
-      "Der Verlauf der Betriebskosten-Vorauszahlungen konnte nicht geladen werden. Bitte die Seite neu laden."
-    );
-  }
-  if (verbrauchFehler) {
-    sperrgruende.push("Der erfasste Verbrauch konnte nicht geladen werden. Bitte die Seite neu laden.");
-  }
-  // Ohne Mietkonto und Feststellungen lässt sich die Vorauszahlung nicht prüfen (30.11.2026, Befund 2.3)
-  if (mietkontoFehler) {
-    sperrgruende.push("Die Monatsmieten im Mietkonto konnten nicht geladen werden. Bitte die Seite neu laden.");
-  }
-  if (festgestelltFehler) {
-    sperrgruende.push("Die festgestellten Vorauszahlungen konnten nicht geladen werden. Bitte die Seite neu laden.");
-  }
-  // Nach Verbrauch nur mit vollständigen Werten — sonst stimmt die Summe und damit kein Anteil im Haus (10.11.2026)
-  verbrauchJeKategorie.forEach((bezug, kategorieId) => {
-    const kategorie = kostenProKategorie.get(kategorieId);
-    const name = kategorie ? `${kategorie.betrkvNummer ? `${kategorie.betrkvNummer} ` : ""}${kategorie.name}` : kategorieId;
-    const grund = verbrauchSperrgrund(name, bezug);
-    if (grund) sperrgruende.push(grund);
-  });
-  if (!istAbrechnungsjahrAbgelaufen(selectedYear)) {
-    sperrgruende.push(
-      `Das Jahr ${selectedYear} läuft noch. Abgerechnet wird nach dem 31.12.; bis dahin sind Kosten und Vorauszahlungen nicht vollständig.`
-    );
-  }
-  if (personenzahlNoetig && ohnePersonenzahl.length > 0) {
-    sperrgruende.push(
-      `Personenzahl fehlt bei ${ohnePersonenzahl.length} Vertrag/Verträgen: ` +
-        ohnePersonenzahl.map((a) => mieterNamenText(a.mieterNamen)).join(", ")
-    );
-  }
-  // Überschneidende Verträge auf einer Einheit verteilen Kosten zu mehr als 100 % und rechnen die
-  // Vorauszahlung doppelt an (live Seelze: 101,09 % der Flächenkosten). Bis zum 27.10.2026 nur Warnung.
-  if (ueberschneidungen.length > 0) {
-    sperrgruende.push(
-      `${ueberschneidungen.length} Überschneidung(en) von Mietverträgen auf derselben Einheit — bitte Vertragsbeginn oder -ende korrigieren.`
-    );
-  }
-  if (qmSchluesselAktiv && einheitenOhneFlaeche.length > 0) {
-    sperrgruende.push(
-      `Wohnfläche fehlt bei ${einheitenOhneFlaeche.length} Einheit(en): ` +
-        einheitenOhneFlaeche
-          .map((e) => (e.zaehler ? `Einheit ${e.zaehler}` : `Einheit ${e.id.slice(-4)}`))
-          .join(", ")
-    );
-  }
   const abrechnungGesperrt = sperrgruende.length > 0;
 
   const fristAbgelaufen = istAbrechnungsfristAbgelaufen(selectedYear);
@@ -905,7 +512,7 @@ export function NebenkostenStep3Abrechnung({
       // (28.10.2026). Positionen ohne Kostenart oder in einer Art mit negativer Summe
       // werden nicht umgelegt und bekommen keine Anteile.
       if (!art) continue;
-      const { kategorieId } = kategorieDerPosition(art);
+      const { kategorieId } = kategorieDerKostenart(art);
       const kategorie = kostenProKategorie.get(kategorieId);
       if (!kategorie) continue;
       // Der Schlüssel der Kostenart, nach dem oben abgerechnet wird — nicht der der einzelnen Art: Hängen zwei Arten

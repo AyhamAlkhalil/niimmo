@@ -11,6 +11,7 @@
  * wird deshalb im Dialog je Mieter gewählt.
  */
 import { formatDatum } from './pdf/briefLayout';
+import { mailadressenDerMieter } from '../../supabase/functions/_shared/namen.ts';
 
 export type Anrede = 'Herr' | 'Frau' | 'ohne';
 
@@ -208,26 +209,8 @@ export function bestaetigungsAbsaetze(d: BestaetigungsDaten): string[] {
   return absaetze;
 }
 
-/**
- * Alle Mailadressen der Vertragsmieter, klein geschrieben und ohne Dubletten.
- * `send-kuendigungsbestaetigung` lässt nur diese Adressen zu — dieselbe
- * Zerlegung von `weitere_mails` wie in `send-mahnung`.
- */
-export function mailadressenDerMieter(
-  mieter: { hauptmail?: string | null; weitere_mails?: string | null }[]
-): string[] {
-  // Auch die Hauptadresse wird zerlegt und auf Form geprüft: „a@x.de, b@y.de“ in einem Feld ließ
-  // bis zum 27.10.2026 den Versand der Betriebskostenabrechnung scheitern (live zwei Verträge)
-  const adressen = new Set<string>();
-  for (const m of mieter) {
-    // Spitze Klammern trennen mit („Max <a@b.de>“ ergibt a@b.de) — dieselbe Zerlegung in
-    // send-mahnung und send-kuendigungsbestaetigung, sonst lehnt die Function die Adresse ab
-    for (const adresse of `${m.hauptmail ?? ''} ${m.weitere_mails ?? ''}`.split(/[,;\s<>]+/)) {
-      if (/^[^\s@<>"()]+@[^\s@<>"()]+\.[^\s@<>"()]+$/.test(adresse) && !adresse.endsWith('.')) adressen.add(adresse.toLowerCase());
-    }
-  }
-  return [...adressen];
-}
+// Seit 04.12.2026 in _shared/namen.ts (die Betriebskostenabrechnung im MCP-Server nutzt sie mit)
+export { mailadressenDerMieter };
 
 /**
  * Vorauswahl im Versand der Kündigungsbestätigung: die Hauptadressen, zerlegt wie die

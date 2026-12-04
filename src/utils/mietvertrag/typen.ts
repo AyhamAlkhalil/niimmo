@@ -5,6 +5,7 @@
  * abgeleitet wurden. Alles, was der Vertrag aussagt, muss hier herkommen —
  * der Generator rät nichts und setzt keine Ersatzwerte ein.
  */
+import { SONSTIGE_NUMMER, istSonstigePosition } from '../../../supabase/functions/_shared/betriebskostenPositionen.ts';
 
 export type Vertragsart = 'wohnraum' | 'gewerbe' | 'stellplatz' | 'sonstiges';
 export type BetriebskostenModus = 'vorauszahlung' | 'pauschale' | 'inklusiv';
@@ -130,14 +131,8 @@ export interface BetriebskostenPosition {
   benennung?: string | null;
 }
 
-/** Letzte feste Position der Hausvorlage; alle sonstigen Betriebskosten stehen unter dieser Nummer. */
-export const SONSTIGE_NUMMER = '2.19';
-
-/** Sonstige Betriebskosten: 2.19 und die von Hand angefügten (intern ab 2.20). */
-export function istSonstigePosition(nummer: string): boolean {
-  const m = /^2\.(\d+)$/.exec(nummer.trim());
-  return !!m && Number(m[1]) >= 19;
-}
+// Seit 04.12.2026 in _shared/betriebskostenPositionen.ts (die Abrechnung im MCP-Server braucht sie mit)
+export { SONSTIGE_NUMMER, istSonstigePosition };
 
 /**
  * Nummer, unter der die Position im Vertrag und im Formular steht. Jede weitere sonstige Position steht wie die

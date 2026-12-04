@@ -28,3 +28,24 @@ export function mietsacheText(e: MietsacheAngaben): string {
   const flaeche = e.qm && e.qm > 0 ? `${e.qm.toLocaleString('de-DE', { maximumFractionDigits: 2 })} m²` : null;
   return [e.bezeichnung?.trim(), e.einheitentyp?.trim(), e.etage?.trim(), zimmer, flaeche].filter(Boolean).join(', ');
 }
+
+/**
+ * Alle Mailadressen der Vertragsmieter, klein geschrieben und ohne Dubletten.
+ * `send-kuendigungsbestaetigung` lässt nur diese Adressen zu — dieselbe
+ * Zerlegung von `weitere_mails` wie in `send-mahnung`.
+ */
+export function mailadressenDerMieter(
+  mieter: { hauptmail?: string | null; weitere_mails?: string | null }[]
+): string[] {
+  // Auch die Hauptadresse wird zerlegt und auf Form geprüft: „a@x.de, b@y.de“ in einem Feld ließ
+  // bis zum 27.10.2026 den Versand der Betriebskostenabrechnung scheitern (live zwei Verträge)
+  const adressen = new Set<string>();
+  for (const m of mieter) {
+    // Spitze Klammern trennen mit („Max <a@b.de>“ ergibt a@b.de) — dieselbe Zerlegung in
+    // send-mahnung und send-kuendigungsbestaetigung, sonst lehnt die Function die Adresse ab
+    for (const adresse of `${m.hauptmail ?? ''} ${m.weitere_mails ?? ''}`.split(/[,;\s<>]+/)) {
+      if (/^[^\s@<>"()]+@[^\s@<>"()]+\.[^\s@<>"()]+$/.test(adresse) && !adresse.endsWith('.')) adressen.add(adresse.toLowerCase());
+    }
+  }
+  return [...adressen];
+}
