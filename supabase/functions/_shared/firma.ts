@@ -15,6 +15,8 @@ export const FIRMA = {
   ort: 'Sehnde',
   email: 'info@niimmo.de',
   telefon: '05138 - 600 72 72',
+  /** Steht im Rückfragenblock jedes Schreibens (briefbogen.ts) */
+  fax: '05138 - 600 72 79',
   /** Geschäftsführer in der im Handelsregister eingetragenen Reihenfolge. */
   geschaeftsfuehrer: 'Ayhan Yeyrek, Denis Mikyas',
   register: {
@@ -25,6 +27,11 @@ export const FIRMA = {
   },
   /** Wohnungsbaugesellschaft laut Geschäftsführung vom 17.11.2026 (nicht die Holding …50817). */
   steuernummer: '16/204/50884',
+  /** Fußzeile des Briefbogens */
+  gewerbeerlaubnis: {
+    grundlage: 'Gewerbeerlaubnis nach § 34c GewO',
+    aufsicht: 'IHK Hannover',
+  },
 } as const;
 
 function html(text: string): string {

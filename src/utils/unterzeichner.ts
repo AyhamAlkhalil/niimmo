@@ -1,14 +1,7 @@
-/** Wer ein Schreiben unterzeichnet: Rückfragenblock oben rechts, Name und Funktion unter dem Gruß. */
-export interface Unterzeichner {
-  /** Anmelde-E-Mail; sie steht zugleich im Rückfragenblock. */
-  email: string;
-  /** Rückfragenblock, in der Form der Briefvorlage („Herr …, M. Sc.“) */
-  kontaktname: string;
-  /** Unter dem Gruß */
-  unterschrift: string;
-  funktion: string;
-  telefon: string;
-}
+import type { Unterzeichner } from '../../supabase/functions/_shared/briefbogen.ts';
+
+/** Wer ein Schreiben unterzeichnet — seit 06.12.2026 in _shared/briefbogen.ts (der MCP-Server setzt dieselben Briefe) */
+export type { Unterzeichner };
 
 /** Zeile aus `briefunterzeichner` (seit 02.11.2026; bis dahin fest in company.ts) */
 export interface UnterzeichnerEintrag extends Unterzeichner {

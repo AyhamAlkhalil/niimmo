@@ -43,7 +43,7 @@ export const COMPANY = {
     unterschrift: "Denis Mikyas",
     funktion: "Geschäftsführer",
     telefon: "05138 - 600 72 72",
-    fax: "05138 - 600 72 79",
+    fax: FIRMA.fax,
     email: "mikyas@niimmo.de",
   },
 
@@ -62,10 +62,7 @@ export const COMPANY = {
    */
   steuernummer: FIRMA.steuernummer,
 
-  gewerbeerlaubnis: {
-    grundlage: "Gewerbeerlaubnis nach § 34c GewO",
-    aufsicht: "IHK Hannover",
-  },
+  gewerbeerlaubnis: FIRMA.gewerbeerlaubnis,
 
   /** Zeilen der Brieffußzeile, linke Spalte. */
   get rechtliches(): string[] {

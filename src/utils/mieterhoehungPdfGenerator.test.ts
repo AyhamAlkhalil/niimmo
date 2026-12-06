@@ -93,12 +93,12 @@ describe('Erhöhungsverlangen im Briefbogen der Vorlage', () => {
       expect(texte).not.toContain(anderer.kontaktname);
       expect(texte).not.toContain(anderer.telefon);
     }
-    expect(readFileSync('src/utils/mieterhoehungPdfGenerator.ts', 'utf-8')).not.toContain('Mikyas');
+    expect(readFileSync('supabase/functions/_shared/mieterhoehungSchreiben.ts', 'utf-8')).not.toContain('Mikyas');
   });
 });
 
 describe('Der Brieftext bildet die Rechtslage ab', () => {
-  const quelle = readFileSync('src/utils/mieterhoehungPdfGenerator.ts', 'utf-8');
+  const quelle = readFileSync('supabase/functions/_shared/mieterhoehungSchreiben.ts', 'utf-8');
 
   it('behauptet keine einseitige Erhöhung', () => {
     // § 558 BGB gibt nur einen Anspruch auf Zustimmung, kein Gestaltungsrecht.

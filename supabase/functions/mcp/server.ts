@@ -9,6 +9,7 @@ import { MIETKONTO_WERKZEUGE } from './werkzeuge/mietkonto.ts';
 import { NEBENKOSTEN_WERKZEUGE } from './werkzeuge/nebenkosten.ts';
 import { NEBENKOSTEN_SCHREIBEN } from './werkzeuge/nebenkostenSchreiben.ts';
 import { PFLEGE_WERKZEUGE } from './werkzeuge/pflege.ts';
+import { SCHREIBEN_WERKZEUGE } from './werkzeuge/schreiben.ts';
 import { STAMMDATEN_WERKZEUGE } from './werkzeuge/stammdaten.ts';
 import { VERTRAGS_WERKZEUGE } from './werkzeuge/vertraege.ts';
 import { VERTRAGSDOKUMENT_WERKZEUGE } from './werkzeuge/vertragsdokumente.ts';
@@ -29,6 +30,7 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...NEBENKOSTEN_SCHREIBEN,
   ...STAMMDATEN_WERKZEUGE,
   ...VERTRAGSGERUEST_WERKZEUGE,
+  ...SCHREIBEN_WERKZEUGE,
 ];
 
 export const SERVER: ServerBeschreibung = {
@@ -41,7 +43,8 @@ export const SERVER: ServerBeschreibung = {
   // 1.4.0 am 04.12.2026: Stammdaten (Hausangaben, Einheit, Darlehen anlegen/löschen, Marktdaten, Indexmiete,
   // Zugang der Betriebskostenabrechnung)
   // 1.5.0 am 06.12.2026: Vertragsgerüst (Text des Mietvertrags) lesen, als Entwurf bearbeiten, Vorschau, aktivieren
-  version: '1.5.0',
+  // 1.6.0 am 06.12.2026: Schreiben erzeugen und ablegen (ohne Versand), zuerst das Mieterhöhungsverlangen
+  version: '1.6.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -79,8 +82,10 @@ export const SERVER: ServerBeschreibung = {
     '  ist (zugang_am = Tag des Zugangs). Basiszins und VPI kommen automatisch; marktdaten_korrigieren nur bei fehlendem',
     '  oder falschem Wert und nach Rückfrage.',
     '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',
-    '- Schriftstücke erzeugen (Mietvertrag als PDF, Mahnung, Kündigungsschreiben, Mieterhöhungsverlangen,',
-    '  Betriebskostenabrechnung, Übergabeprotokoll), die Vermietung einer Einheit und der Import von Kontoauszügen',
-    '  gehen nur in der App: https://dashboard.niimmo.de',
+    '- Schreiben (Mieterhöhungsverlangen) erstellt Claude im Briefbogen der App und legt sie ab, verschickt sie aber nie:',
+    '  erst …_vorschau zeigen (Eckdaten, Hinweise, gedruckter Text), dann nach Zustimmung …_ablegen. Der Nutzer gibt den',
+    '  Brief per Post oder Bote heraus; den Link zum PDF aus der Antwort weitergeben.',
+    '- Mahnung, Kündigungsschreiben, Betriebskostenabrechnung, Mietvertrag als PDF, Übergabeprotokoll, die Vermietung',
+    '  einer Einheit und der Import von Kontoauszügen gehen nur in der App: https://dashboard.niimmo.de',
   ].join('\n'),
 };

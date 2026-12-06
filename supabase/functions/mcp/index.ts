@@ -12,6 +12,7 @@ import { FEHLER, fehlerAntwort, verarbeite } from './protokoll.ts';
 import { SERVER, WERKZEUGE } from './server.ts';
 import { heuteInBerlin, type Kontext, type Rolle, stichtagAus } from './werkzeug.ts';
 import { oeffentlicherSchluessel } from '../_shared/schluessel.ts';
+import { ladeBriefMittel } from './briefmittel.ts';
 
 // Als string typisiert: In der Funktion bearbeite (gehoben) gälte die Prüfung darunter nicht als Einengung
 const SUPABASE_URL: string = Deno.env.get('SUPABASE_URL') ?? '';
@@ -170,6 +171,8 @@ async function bearbeite(req: Request): Promise<Response> {
     rollen,
     heute,
     stichtag: stichtagAus(heute),
+    email: benutzer.email ?? null,
+    briefMittel: ladeBriefMittel,
     // Wie useActivityLog der App; die Eingabe nur als Feldnamen, damit keine Kontaktdaten ins Protokoll gehen
     protokolliere: async (werkzeug, eingabe, ausgang) => {
       const { error } = await db.from('activity_logs').insert({

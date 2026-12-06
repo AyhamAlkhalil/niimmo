@@ -20,7 +20,7 @@ const UNTERZEICHNER_B: Unterzeichner = { email: 'vogel@niimmo.de', kontaktname: 
  */
 describe('Kündigungsmahnung setzt den Vertragsstatus', () => {
   const modal = readFileSync('src/components/dashboard/MahnungErstellungModal.tsx', 'utf-8');
-  const generator = readFileSync('src/utils/mahnungPdfGenerator.ts', 'utf-8');
+  const generator = readFileSync('supabase/functions/_shared/mahnungSchreiben.ts', 'utf-8');
 
   it('das Schreiben kündigt ab Stufe 3 tatsächlich', () => {
     expect(generator).toContain('data.mahnstufe >= 3');
@@ -143,7 +143,7 @@ describe('Mahnung im Layout der Briefvorlage', () => {
     expect(druckBreite(doc, 'm²')).toBeCloseTo(doc.getTextWidth('m') + 0.333 * em, 1);
     doc.setFont('helvetica', 'bold');
     expect(druckBreite(doc, '1\u00A0€')).toBeCloseTo(doc.getTextWidth('1 €'), 1);
-    const quelle = readFileSync('src/utils/pdf/briefbogen.ts', 'utf-8');
+    const quelle = readFileSync('supabase/functions/_shared/briefbogen.ts', 'utf-8');
     expect(quelle).not.toMatch(/getTextWidth\(w(ort)?\)/);
   });
 

@@ -50,10 +50,11 @@ describe('Firmenstammdaten', () => {
  */
 describe('Generatoren enthalten keine Firmendaten als Literal', () => {
   const GENERATOREN = [
-    'src/utils/mahnungPdfGenerator.ts',
-    'src/utils/pdf/briefbogen.ts',
-    'src/utils/kuendigungPdfGenerator.ts',
-    'src/utils/mieterhoehungPdfGenerator.ts',
+    // Seit 06.12.2026 in _shared (der MCP-Server setzt dieselben Schreiben); src reicht nur weiter
+    'supabase/functions/_shared/mahnungSchreiben.ts',
+    'supabase/functions/_shared/briefbogen.ts',
+    'supabase/functions/_shared/kuendigungSchreiben.ts',
+    'supabase/functions/_shared/mieterhoehungSchreiben.ts',
     'src/utils/uebergabePdfGenerator.ts',
     'src/utils/nebenkostenAbrechnungPdfGenerator.ts',
     'src/components/dashboard/handover/VersorgerBenachrichtigungDialog.tsx',
@@ -74,8 +75,8 @@ describe('Generatoren enthalten keine Firmendaten als Literal', () => {
   for (const datei of GENERATOREN) {
     it(`${datei.split('/').pop()} liest die Firmendaten aus COMPANY`, () => {
       const quelle = readFileSync(datei, 'utf-8');
-      // Die Mahnung bekommt Kopf, Fußzeile und Unterzeichner vom Briefbogen (30.10.2026)
-      expect(quelle).toMatch(/COMPANY|\.\/pdf\/briefbogen/);
+      // Die Mahnung bekommt Kopf, Fußzeile und Unterzeichner vom Briefbogen (30.10.2026), der Briefbogen liest FIRMA
+      expect(quelle).toMatch(/COMPANY|\.\/pdf\/briefbogen|\.\/briefbogen\.ts|\.\/firma\.ts/);
       for (const wert of VERBOTEN) {
         expect(quelle, `${datei} schreibt "${wert}" selbst statt COMPANY zu nutzen`).not.toContain(wert);
       }

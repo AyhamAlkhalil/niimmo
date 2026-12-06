@@ -4,6 +4,7 @@
 import type { Schema } from './eingabe.ts';
 import { type KiRecht, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
 import { mieterName } from '../_shared/namen.ts';
+import type { BriefMittel } from '../_shared/briefbogen.ts';
 
 export type Rolle = 'admin' | 'hausmeister';
 
@@ -25,6 +26,13 @@ export interface Kontext {
    * sind die Werte vor der Änderung, soweit das Werkzeug sie zurückgibt (keine Kontaktdaten)
    */
   protokolliere?: (werkzeug: string, eingabe: Record<string, unknown>, ausgang: { ok: boolean; vorher?: unknown }) => Promise<void>;
+  /** E-Mail der Anmeldung — so schlägt die App den Unterzeichner eines Schreibens vor (useUnterzeichnerWahl) */
+  email?: string | null;
+  /**
+   * jsPDF und die Bilder des Briefbogens für Schreiben (06.12.2026). index.ts lädt sie erst beim ersten Schreiben
+   * (npm:jspdf, Bilder von der App-Adresse); Tests reichen jsPDF aus dem Paket herein.
+   */
+  briefMittel?: () => Promise<BriefMittel>;
 }
 
 export interface Werkzeug {

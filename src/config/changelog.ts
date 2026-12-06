@@ -37,6 +37,13 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.27.0",
+    datum: "2026-12-06",
+    aenderungen: [
+      { art: "neu", titel: "Claude erstellt Mieterhöhungsverlangen im Briefbogen und legt sie ab (ohne Versand)" },
+    ],
+  },
+  {
     version: "1.26.0",
     datum: "2026-12-06",
     aenderungen: [
