@@ -63,6 +63,7 @@ import {
   type MietvertragDaten,
 } from './typen';
 import { BETRKV_KATEGORIEN } from '@/components/dashboard/nebenkosten/nebenkostenKategorien';
+import { STARTGERUEST } from '../../../supabase/functions/_shared/mietvertragStartgeruest.ts';
 
 const IMMOBILIE = {
   id: 'imm-5',
@@ -940,7 +941,7 @@ describe('Verteilerschlüssel aus der Betriebskostenabrechnung des Objekts', () 
     daten.betriebskostenPositionen = daten.betriebskostenPositionen.map(p =>
       ['2.1', '2.2', '2.3', '2.15'].includes(p.nummer) ? { ...p, umgelegt: true } : p
     );
-    const p4 = wohnraumParagraphen(daten).find(p => p.absaetze.some(a => a.kosten))!;
+    const p4 = wohnraumParagraphen(daten, STARTGERUEST).find(p => p.absaetze.some(a => a.kosten))!;
     // Seit 04.11.2026 je Zeile in der Tabelle statt als Sammelzeilen darunter (Kundenentscheidung)
     const zeilen = p4.absaetze.find(a => a.kosten)!.kosten!.zeilen;
     const verteilung = (nummer: string) => zeilen.find(z => z.nummer === nummer)?.verteilung;
@@ -1012,7 +1013,7 @@ describe('Sonstige Betriebskosten benennen (03.11.2026)', () => {
     expect(zeilen).toContain('Sonstige Betriebskosten: Dachrinnenreinigung');
     // Nur bei sonstigen: eine verirrte Benennung an 2.4 erscheint nicht
     expect(positionsText({ nummer: '2.4', bezeichnung: 'Heizung', benennung: 'x' })).toBe('Heizung');
-    const tabelle = wohnraumParagraphen(daten).flatMap(p => p.absaetze).find(a => a.kosten)!.kosten!;
+    const tabelle = wohnraumParagraphen(daten, STARTGERUEST).flatMap(p => p.absaetze).find(a => a.kosten)!.kosten!;
     expect(tabelle.zeilen).toContainEqual(expect.objectContaining({ nummer: '2.19', bezeichnung: 'Sonstige Betriebskosten: Lüftungsanlage' }));
     // Jede weitere sonstige Position steht ebenfalls unter 2.19, nie unter 2.20 (12.11.2026)
     expect(tabelle.zeilen).toContainEqual(expect.objectContaining({ nummer: '2.19', bezeichnung: 'Sonstige Betriebskosten: Dachrinnenreinigung' }));

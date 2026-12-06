@@ -349,7 +349,7 @@ describe('dokument_upload_abschliessen mit Dokumentart', () => {
     );
     const r = await abschliessen.ausfuehren({ upload_id: U1 }, ctx(db)) as Record<string, unknown>;
     expect(r).toMatchObject({ ok: true, ziel: 'vorlage', vorlage_id: T1, version: 3, aktiv: true, bereits_vorhanden: false });
-    expect(r.hinweis).toMatch(/Generator im Dashboard .* füllt diese Datei nicht aus/);
+    expect(r.hinweis).toMatch(/Generator im Dashboard füllt diese Datei nicht aus; er druckt das Vertragsgerüst/);
   });
 });
 

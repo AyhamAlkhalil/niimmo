@@ -59,7 +59,7 @@ const GRUPPEN: { bereich: Exclude<Bereich, "portfolio">; label: string; eintraeg
       { ziel: "stammdaten", label: "Stammdaten", beschreibung: "Einheiten, Mieter und Verträge bearbeiten", icon: TableProperties },
       { ziel: "zaehler", label: "Zählerverwaltung", beschreibung: "Zähler, Stände und Historie", icon: Gauge },
       // 30.11.2026: die extern erstellte Vorlage (DOCX/PDF), versioniert; Claude ruft sie über den Konnektor ab
-      { ziel: "vorlagen", label: "Mietvertragsvorlage", beschreibung: "Vorlage in Versionen hinterlegen und abrufen", icon: FilePenLine, nurAdmin: true },
+      { ziel: "vorlagen", label: "Mietvertragsvorlage", beschreibung: "Vertragstext (Gerüst) und Vorlagendatei in Versionen", icon: FilePenLine, nurAdmin: true },
     ],
   },
   {

@@ -21,6 +21,7 @@ import {
 import type { GewerbeDaten } from './gewerbeKlauseln';
 import type { NebenvertragDaten } from './nebenvertraege';
 import type { MietvertragDaten } from './typen';
+import { STARTGERUEST } from '../../../supabase/functions/_shared/mietvertragStartgeruest.ts';
 
 const AUSGABE = process.env.PDF_OUT;
 
@@ -228,7 +229,7 @@ const WOHNRAUM: MietvertragDaten = {
 
 describe('PDF-Erzeugung', () => {
   it('erzeugt einen vollständigen Wohnraumvertrag', async () => {
-    const bytes = await bytesVon(await generateMietvertragPdf(WOHNRAUM));
+    const bytes = await bytesVon(await generateMietvertragPdf(WOHNRAUM, STARTGERUEST));
     ablegen('mietvertrag-wohnraum.pdf', bytes);
 
     expect(bytes.length).toBeGreaterThan(10_000);
@@ -255,7 +256,7 @@ describe('PDF-Erzeugung', () => {
   });
 
   it('folgt dem Aufbau der Word-Hausvorlage', async () => {
-    const t = textAusPdf(await bytesVon(await generateMietvertragPdf(WOHNRAUM)));
+    const t = textAusPdf(await bytesVon(await generateMietvertragPdf(WOHNRAUM, STARTGERUEST)));
 
     // Schlichter Titel, kein Briefkopf
     expect(t).toMatch(/^\s*Mietvertrag\b/);
@@ -282,7 +283,7 @@ describe('PDF-Erzeugung', () => {
       unterzeichnerVermieter: 'Ayhan Yeyrek',
     };
     expect(pruefeVertragsdaten(daten).filter(b => b.feld === 'unterzeichnerVermieter')).toEqual([]);
-    const t = textAusPdf(await bytesVon(await generateMietvertragPdf(daten)));
+    const t = textAusPdf(await bytesVon(await generateMietvertragPdf(daten, STARTGERUEST)));
     expect(t).toContain('vertreten durch Ayhan Yeyrek');
     expect(t).not.toContain('gemeinsam vertreten durch');
     expect(t).not.toContain('Dennis Mikyas');
@@ -301,20 +302,20 @@ describe('PDF-Erzeugung', () => {
       betriebskostenPositionen: [...nurEine.betriebskostenPositionen, { ...sonstige, nummer: '2.20', benennung: 'Dachrinnenreinigung' }],
     };
     const nummer = (t: string, n: string) => (t.match(new RegExp(`(?<![\\d.])${n.replace('.', '\\.')}(?![\\d])`, 'g')) ?? []).length;
-    const eins = textAusPdf(await bytesVon(await generateMietvertragPdf(nurEine)));
-    const zwei = textAusPdf(await bytesVon(await generateMietvertragPdf(mitZweien)));
+    const eins = textAusPdf(await bytesVon(await generateMietvertragPdf(nurEine, STARTGERUEST)));
+    const zwei = textAusPdf(await bytesVon(await generateMietvertragPdf(mitZweien, STARTGERUEST)));
     expect(zwei).toContain('Sonstige Betriebskosten: Dachrinnenreinigung');
     expect(nummer(zwei, '2.19')).toBe(nummer(eins, '2.19') + 1);
     expect(nummer(zwei, '2.20')).toBe(0);
   });
 
   it('lässt bei Gesamtvertretung beide Geschäftsführer zeichnen', async () => {
-    const t = textAusPdf(await bytesVon(await generateMietvertragPdf({ ...WOHNRAUM, unterzeichnerVermieter: 'Ayhan Yeyrek' })));
+    const t = textAusPdf(await bytesVon(await generateMietvertragPdf({ ...WOHNRAUM, unterzeichnerVermieter: 'Ayhan Yeyrek' }, STARTGERUEST)));
     expect(t).toContain('gemeinsam vertreten durch Ayhan Yeyrek und Dennis Mikyas');
   });
 
   it('paginiert und nummeriert die Seiten', async () => {
-    const bytes = await bytesVon(await generateMietvertragPdf(WOHNRAUM));
+    const bytes = await bytesVon(await generateMietvertragPdf(WOHNRAUM, STARTGERUEST));
     const t = textAusPdf(bytes);
     const gesamt = seitenzahl(bytes);
     expect(t).toContain(`Seite 1 von ${gesamt}`);
@@ -327,7 +328,7 @@ describe('PDF-Erzeugung', () => {
       uebergabezustand: 'unrenoviert',
       schoenheitsreparaturen: false,
     };
-    const t = textAusPdf(await bytesVon(await generateMietvertragPdf(daten)));
+    const t = textAusPdf(await bytesVon(await generateMietvertragPdf(daten, STARTGERUEST)));
     expect(t).toContain('verbleiben deshalb beim Vermieter');
     expect(t).not.toContain('Der Mieter fuehrt die Schoenheitsreparaturen');
   });

@@ -43,6 +43,7 @@ import { pruefeVertragsdaten } from './pflichtpruefung';
 import { leseSchluessel } from './datenAusDb';
 import { ausgehaendigteSchluessel } from './typen';
 import { wohnraumParagraphen } from './wohnraumKlauseln';
+import { STARTGERUEST } from '../../../supabase/functions/_shared/mietvertragStartgeruest.ts';
 
 const IMMOBILIE = {
   id: 'imm', name: 'Haus', strasse: 'Musterstraße', hausnummer: '12', plz: '30851', ort: 'Langenhagen', ortsteil: null,
@@ -398,7 +399,7 @@ describe('Befunde der QA vom 20.10.2026', () => {
       { art: 'Haustürschlüssel', anzahl: 2 },
       { art: 'Müllplatzschlüssel', anzahl: 1 },
     ]);
-    const text = wohnraumParagraphen(daten)
+    const text = wohnraumParagraphen(daten, STARTGERUEST)
       .flatMap(p => p.absaetze.map(a => a.text))
       .find(t => t.includes('folgende Schlüssel'));
     expect(text).toContain('folgende Schlüssel ausgehändigt: 2 Haustürschlüssel, 1 Müllplatzschlüssel.');
@@ -421,7 +422,7 @@ describe('Befunde der QA vom 20.10.2026', () => {
   it('verweist ohne benannten Schlüssel auf das Übergabeprotokoll', () => {
     const { daten } = entwurf();
     daten.schluessel = [{ art: '', anzahl: 2, frei: true }];
-    const text = wohnraumParagraphen(daten)
+    const text = wohnraumParagraphen(daten, STARTGERUEST)
       .flatMap(p => p.absaetze.map(a => a.text))
       .find(t => t.includes('folgende Schlüssel'));
     expect(text).toContain('die im Übergabeprotokoll aufgeführten Schlüssel');

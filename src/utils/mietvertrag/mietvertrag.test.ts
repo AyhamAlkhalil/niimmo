@@ -5,6 +5,7 @@ import { pruefeVertragsdaten, hatBlocker } from './pflichtpruefung';
 import { wohnraumParagraphen } from './wohnraumKlauseln';
 import { widerrufsrechtBesteht } from './anlagen';
 import type { MietvertragDaten } from './typen';
+import { STARTGERUEST } from '../../../supabase/functions/_shared/mietvertragStartgeruest.ts';
 
 function basisVertrag(ueberschreibungen: Partial<MietvertragDaten> = {}): MietvertragDaten {
   return {
@@ -290,7 +291,7 @@ describe('Klauseltexte', () => {
 
   it('lässt § 14 bei unrenovierter Übergabe zum Vermieter zurückfallen', () => {
     const d = basisVertrag({ uebergabezustand: 'unrenoviert', schoenheitsreparaturen: false });
-    const p14 = wohnraumParagraphen(d).find(p => p.nummer === '§ 14');
+    const p14 = wohnraumParagraphen(d, STARTGERUEST).find(p => p.nummer === '§ 14');
     const text = p14!.absaetze.map(a => a.text).join(' ');
     expect(text).toMatch(/verbleiben deshalb beim Vermieter/);
     expect(text).not.toMatch(/Der Mieter führt die Schönheitsreparaturen/);
@@ -307,12 +308,12 @@ describe('Klauseltexte', () => {
     const d = basisVertrag();
     d.objekt.istAngespannt = true;
     d.objekt.ort = 'Seelze';
-    const p5 = wohnraumParagraphen(d).find(p => p.nummer === '§ 5');
+    const p5 = wohnraumParagraphen(d, STARTGERUEST).find(p => p.nummer === '§ 5');
     expect(p5!.absaetze.map(a => a.text).join(' ')).toMatch(/höchstens 15 %/);
   });
 
   it('nennt sonst 20 Prozent', () => {
-    const p5 = wohnraumParagraphen(basisVertrag()).find(p => p.nummer === '§ 5');
+    const p5 = wohnraumParagraphen(basisVertrag(), STARTGERUEST).find(p => p.nummer === '§ 5');
     expect(p5!.absaetze.map(a => a.text).join(' ')).toMatch(/höchstens 20 %/);
   });
 
@@ -324,7 +325,7 @@ describe('Klauseltexte', () => {
     // § 23 darf nicht entfallen — sonst spränge die Zählung von § 22 auf § 24
     // und der Vertrag sähe aus, als fehle eine Seite. Bei einem einzelnen
     // Mieter bleibt der Eintritt nach §§ 563, 563a BGB stehen.
-    const einer = wohnraumParagraphen(basisVertrag()).find(p => p.nummer === '§ 23');
+    const einer = wohnraumParagraphen(basisVertrag(), STARTGERUEST).find(p => p.nummer === '§ 23');
     expect(einer).toBeDefined();
     const textEiner = einer!.absaetze.map(a => a.text).join(' ');
     expect(textEiner).not.toContain('Gesamtschuldner');
@@ -332,7 +333,7 @@ describe('Klauseltexte', () => {
 
     const d = basisVertrag();
     d.mieter = [d.mieter[0], { ...d.mieter[0], vorname: 'Erika' }];
-    const mehrere = wohnraumParagraphen(d).find(p => p.nummer === '§ 23');
+    const mehrere = wohnraumParagraphen(d, STARTGERUEST).find(p => p.nummer === '§ 23');
     expect(mehrere!.absaetze.map(a => a.text).join(' ')).toContain('Gesamtschuldner');
   });
 
@@ -342,7 +343,7 @@ describe('Klauseltexte', () => {
       indexBasisWert: 119.4,
       indexBasisMonat: '2026-08-01',
     });
-    const p5 = wohnraumParagraphen(d).find(p => p.nummer === '§ 5');
+    const p5 = wohnraumParagraphen(d, STARTGERUEST).find(p => p.nummer === '§ 5');
     const text = p5!.absaetze.map(a => a.text).join(' ');
     expect(text).toMatch(/Basis 2020=100/);
     expect(text).not.toMatch(/2000\s*=\s*100/);
@@ -356,7 +357,7 @@ describe('Klauseltexte', () => {
     d.objekt.heizungsart = 'etage';
 
     // § 4 schließt die Umlage aus …
-    const p4 = wohnraumParagraphen(d).find(p => p.nummer === '§ 4');
+    const p4 = wohnraumParagraphen(d, STARTGERUEST).find(p => p.nummer === '§ 4');
     expect(p4!.absaetze.map(a => a.text).join(' ')).toMatch(
       /Eine Umlage von Heiz- und Warmwasserkosten findet nicht statt/
     );
@@ -369,13 +370,13 @@ describe('Klauseltexte', () => {
     const d = basisVertrag({ heizkostenVorauszahlung: 50 });
     d.objekt.warmwasser = 'dezentral';
 
-    const text4 = wohnraumParagraphen(d).find(p => p.nummer === '§ 4')!.absaetze.map(a => a.text).join(' ');
+    const text4 = wohnraumParagraphen(d, STARTGERUEST).find(p => p.nummer === '§ 4')!.absaetze.map(a => a.text).join(' ');
     expect(text4).toMatch(/Versorgung mit Wärme leistet der Mieter/);
     expect(text4).not.toMatch(/Wärme und Warmwasser/);
   });
 
   it('druckt keine besonderen Einrichtungen mehr und nummeriert lückenlos (04.11.2026)', () => {
-    const p = wohnraumParagraphen(basisVertrag());
+    const p = wohnraumParagraphen(basisVertrag(), STARTGERUEST);
     expect(p.map(x => x.titel)).not.toContain('Vereinbarungen über besondere Einrichtungen');
     expect(p.map(x => x.nummer)).toEqual(p.map((_, i) => `§ ${i + 1}`));
     expect(p.find(x => x.nummer === '§ 24')?.titel).toBe('Zustand der Mieträume bei Übergabe');
@@ -384,7 +385,7 @@ describe('Klauseltexte', () => {
   it('nennt keine Wohnfläche mehr, auch keine Gesamtwohnfläche (Besprechung 12.11.2026)', () => {
     const d = basisVertrag();
     d.objekt.gesamtwohnflaecheQm = 612.5;
-    const p1 = wohnraumParagraphen(d).find(p => p.nummer === '§ 1')!;
+    const p1 = wohnraumParagraphen(d, STARTGERUEST).find(p => p.nummer === '§ 1')!;
     const text = p1.absaetze.map(a => a.text).join(' ');
     expect(text).not.toMatch(/Wohnfläche|m²/);
     expect(alleAbsaetze(d)).not.toMatch(/612,5|Die Wohnfläche beträgt/);
@@ -447,14 +448,14 @@ describe('Widerrufsrecht', () => {
 });
 
 function alleAbsaetze(d: MietvertragDaten): string {
-  return wohnraumParagraphen(d)
+  return wohnraumParagraphen(d, STARTGERUEST)
     .flatMap(p => p.absaetze.map(a => a.text))
     .join('\n');
 }
 
 describe('Kundenvorgaben zum Vertragstext (04.11.2026)', () => {
   const kostenText = (d: MietvertragDaten) =>
-    JSON.stringify(wohnraumParagraphen(d).flatMap(p => p.absaetze).find(a => a.kosten)?.kosten);
+    JSON.stringify(wohnraumParagraphen(d, STARTGERUEST).flatMap(p => p.absaetze).find(a => a.kosten)?.kosten);
 
   it('nennt die längeren Kündigungsfristen des Vermieters nicht mehr', () => {
     expect(alleAbsaetze(basisVertrag())).not.toMatch(/nach fünf Jahren seit Überlassung/);
@@ -482,7 +483,7 @@ describe('Kundenvorgaben zum Vertragstext (04.11.2026)', () => {
   });
 
   it('druckt in § 5 nur die gewählte Klausel, ohne Betriebskostensatz', () => {
-    const index = wohnraumParagraphen(basisVertrag({ mietanpassungArt: 'index', indexBasisWert: 121.7, indexBasisMonat: '2026-09-01' }))
+    const index = wohnraumParagraphen(basisVertrag({ mietanpassungArt: 'index', indexBasisWert: 121.7, indexBasisMonat: '2026-09-01' }), STARTGERUEST)
       .find(p => p.titel === 'Änderung der Miete')!;
     const text = index.absaetze.map(a => a.text).join(' ');
     expect(text).toMatch(/Wertsicherungsklausel gemäß § 557 b BGB/);
@@ -491,7 +492,7 @@ describe('Kundenvorgaben zum Vertragstext (04.11.2026)', () => {
     expect(text).not.toMatch(/§ 560/);
     expect(text).not.toMatch(/ortsüblichen Vergleichsmiete nach §§ 558/);
 
-    const ortsueblich = wohnraumParagraphen(basisVertrag({ mietanpassungArt: 'keine' })).find(p => p.titel === 'Änderung der Miete')!;
+    const ortsueblich = wohnraumParagraphen(basisVertrag({ mietanpassungArt: 'keine' }), STARTGERUEST).find(p => p.titel === 'Änderung der Miete')!;
     const text2 = ortsueblich.absaetze.map(a => a.text).join(' ');
     expect(text2).toMatch(/ortsüblichen Vergleichsmiete/);
     expect(text2).not.toMatch(/§ 560/);
@@ -500,7 +501,7 @@ describe('Kundenvorgaben zum Vertragstext (04.11.2026)', () => {
   it('nennt bei der Kaution das Konto mit Kreditinstitut statt Teilzahlung und Anlage', () => {
     const d = basisVertrag({ kautionArt: 'barkaution', kautionBetrag: 1500 });
     d.vermieter = { ...d.vermieter, kautionIban: 'DE08255914133155410504', kautionBic: 'GENODEF1BCK' };
-    const p7 = wohnraumParagraphen(d).find(p => p.titel === 'Mietkaution')!;
+    const p7 = wohnraumParagraphen(d, STARTGERUEST).find(p => p.titel === 'Mietkaution')!;
     const roh = p7.absaetze.map(a => a.text).join('\n');
     const text = ohneAuszeichnung(roh);
     expect(text).toContain(
@@ -520,7 +521,7 @@ describe('Kundenvorgaben zum Vertragstext (04.11.2026)', () => {
   });
 
   it('rechnet in § 15 keinen Betrag mehr aus', () => {
-    const p15 = wohnraumParagraphen(basisVertrag()).find(p => p.titel === 'Kleinreparaturen')!;
+    const p15 = wohnraumParagraphen(basisVertrag(), STARTGERUEST).find(p => p.titel === 'Kleinreparaturen')!;
     const text = p15.absaetze.map(a => a.text).join(' ');
     expect(text).toMatch(/% der Jahresnettokaltmiete nach § 4 Ziff\. 1 begrenzt\./);
     expect(text).not.toMatch(/derzeit|€ begrenzt/);

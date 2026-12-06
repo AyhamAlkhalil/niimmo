@@ -97,8 +97,9 @@ const NBSP = '\u00a0';
  * Klauseln markieren die Stelle mit `fett()`; nur solche Absätze setzt das Layout wortweise mit eigener Messung,
  * alle anderen laufen unverändert über splitTextToSize — das abgenommene Seitenbild bleibt gleich.
  */
-export const FETT_AN = '\ue000';
-export const FETT_AUS = '\ue001';
+// Seit 06.12.2026 aus dem Vertragsgerüst: Es setzt **…** in dieselben Zeichen um
+import { FETT_AN, FETT_AUS } from '../../../supabase/functions/_shared/mietvertragGeruest.ts';
+export { FETT_AN, FETT_AUS };
 const AUSZEICHNUNG = /[\ue000\ue001]/g;
 
 export function fett(text: string): string {

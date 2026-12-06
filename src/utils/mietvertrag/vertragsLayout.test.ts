@@ -16,6 +16,7 @@ import { ausgezeichneteWoerter, fett, ohneAuszeichnung, OBEN, UNTEN, schuetzeUmb
 import type { Absatz } from './wohnraumKlauseln';
 import { geaenderteSchluessel, schluesselJeKategorie } from './verteilerschluesselObjekt';
 import { vertreterMitTitel, vertreterTeile } from './vertretung';
+import { STARTGERUEST } from '../../../supabase/functions/_shared/mietvertragStartgeruest.ts';
 
 const NBSP = '\u00a0';
 
@@ -174,7 +175,7 @@ describe('PDF mit Carlito und Logo', () => {
       mieter: [{ ...referenz.mieter[0], vorname: 'Erika', nachname: 'Musterfrau', ausweisnummer: 'L01X00T47' }],
     };
     const b64 = (pfad: string) => readFileSync(pfad).toString('base64');
-    const blob = await generateMietvertragPdf(d, {
+    const blob = await generateMietvertragPdf(d, STARTGERUEST, {
       schrift: { regular: b64('public/fonts/Carlito-Regular.ttf'), bold: b64('public/fonts/Carlito-Bold.ttf') },
       logo: `data:image/png;base64,${b64('public/brief/niimmo-logo.png')}`,
     });
@@ -216,7 +217,7 @@ describe('PDF mit Carlito und Logo', () => {
         besichtigtAm: null,
         anlagen: { ...referenz.anlagen, widerrufsbelehrung: true },
       };
-      const blob = await generateMietvertragPdf(d, { schrift, logo: null });
+      const blob = await generateMietvertragPdf(d, STARTGERUEST, { schrift, logo: null });
       const doc = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
       const seiten: string[] = [];
       for (let i = 1; i <= doc.numPages; i++) {
@@ -245,7 +246,7 @@ describe('PDF mit Carlito und Logo', () => {
     // Je Schritt rund vier Zeilen mehr: Das Vertragsende wandert so einmal über eine ganze Seite.
     for (let schritt = 0; schritt < 15; schritt++) {
       const d: MietvertragDaten = { ...referenz, zusatzvereinbarungen: 'Zusatz '.repeat(1 + 55 * schritt) };
-      const blob = await generateMietvertragPdf(d);
+      const blob = await generateMietvertragPdf(d, STARTGERUEST);
       const doc = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) }).promise;
       const seiten: string[] = [];
       for (let i = 1; i <= doc.numPages; i++) {
@@ -273,7 +274,7 @@ describe('PDF mit Carlito und Logo', () => {
     const d: MietvertragDaten = { ...referenz, betriebskostenPositionen: [...referenz.betriebskostenPositionen, ...weitere] };
     const b64 = (pfad: string) => readFileSync(pfad).toString('base64');
     const text = await textMitPdfJs(
-      await generateMietvertragPdf(d, {
+      await generateMietvertragPdf(d, STARTGERUEST, {
         schrift: { regular: b64('public/fonts/Carlito-Regular.ttf'), bold: b64('public/fonts/Carlito-Bold.ttf') },
         logo: null,
       })

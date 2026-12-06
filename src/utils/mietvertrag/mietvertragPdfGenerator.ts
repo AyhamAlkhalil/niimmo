@@ -14,6 +14,7 @@ import { formatDatum } from '../pdf/briefLayout';
 import { ladeBild } from '../pdf/briefbogen';
 import { anlagenFuerVertrag, type Anlage } from './anlagen';
 import { wohnraumParagraphen, type Absatz, type Paragraph } from './wohnraumKlauseln';
+import type { Vertragsgeruest } from '../../../supabase/functions/_shared/mietvertragGeruest.ts';
 import type { MieterDaten, MietvertragDaten } from './typen';
 import { vermieterVertretung, vertreterMitTitel, vertreterTeile } from './vertretung';
 import {
@@ -47,7 +48,17 @@ export interface PdfMittel {
   logo?: string | null;
 }
 
-export async function generateMietvertragPdf(d: MietvertragDaten, mittel: PdfMittel = {}): Promise<Blob> {
+/**
+ * Text und Aufbau kommen seit 06.12.2026 aus dem Vertragsgerüst (aktiv in mietvertrag_gerueste); der Aufrufer lädt
+ * es und gibt es mit. Ohne Gerüst kein Vertrag — kein stiller Rückfall auf einen eingebauten Text.
+ */
+export async function generateMietvertragPdf(
+  d: MietvertragDaten,
+  geruest: Vertragsgeruest,
+  mittel: PdfMittel = {},
+): Promise<Blob> {
+  // Vor dem Laden von Schrift und Logo: Ein Platzhalter ohne Wert soll sofort und verständlich scheitern
+  const paragraphen = wohnraumParagraphen(d, geruest);
   const [schrift, logo] = await Promise.all([
     mittel.schrift !== undefined ? mittel.schrift : ladeSchriftMitWiederholung(),
     mittel.logo !== undefined ? mittel.logo : ladeBild('/brief/niimmo-logo.png'),
@@ -62,9 +73,8 @@ export async function generateMietvertragPdf(d: MietvertragDaten, mittel: PdfMit
   const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4', compress: !!schrift });
   const layout = vertragsLayout(doc, { schrift, logo });
 
-  let y = titelseite(doc, layout, d);
+  let y = titelseite(doc, layout, d, geruest);
 
-  const paragraphen = wohnraumParagraphen(d);
   const blockHoehe = unterschriftsblockHoehe(d);
   paragraphen.forEach((p, i) => {
     y = paragraphRendern(layout, p, y, i === paragraphen.length - 1 ? blockHoehe : 0);
@@ -86,11 +96,13 @@ async function ladeSchriftMitWiederholung(): Promise<Vertragsschrift | null> {
 
 // ─── Titelseite ──────────────────────────────────────────────────────────────
 
-function titelseite(doc: jsPDF, layout: VertragsLayout, d: MietvertragDaten): number {
+function titelseite(doc: jsPDF, layout: VertragsLayout, d: MietvertragDaten, geruest: Vertragsgeruest): number {
   let y = 44;
   layout.schrift(18, true);
-  doc.text('Mietvertrag', SEITE_BREITE / 2, y, { align: 'center' });
-  y += 14;
+  // Ein langer Titel aus dem Gerüst bricht um, statt über den Rand zu laufen
+  const titel = doc.splitTextToSize(geruest.titel, RECHTS - RAND) as string[];
+  titel.forEach((z, i) => doc.text(z, SEITE_BREITE / 2, y + i * 8, { align: 'center' }));
+  y += (titel.length - 1) * 8 + 14;
 
   // ── Vermieterseite, wie in der Vorlage „Firma“ und Firmenname fett
   layout.schrift();
@@ -133,8 +145,10 @@ function titelseite(doc: jsPDF, layout: VertragsLayout, d: MietvertragDaten): nu
   doc.text('als Mieter', RECHTS, y, { align: 'right' });
   y += ZEILE + 6;
 
-  doc.text('wird folgender Mietvertrag vereinbart:', RAND, y);
-  return y + ZEILE + 2;
+  // Einzeilig wie bisher; eine längere Einleitung aus dem Gerüst bricht um
+  const einleitung = doc.splitTextToSize(geruest.einleitung, RECHTS - RAND) as string[];
+  einleitung.forEach((z, i) => doc.text(z, RAND, y + i * ZEILE));
+  return y + (einleitung.length - 1) * ZEILE + ZEILE + 2;
 }
 
 /** Rubrumszeile, die bei langen Namen auf der Tabstoppspalte weiterläuft. */

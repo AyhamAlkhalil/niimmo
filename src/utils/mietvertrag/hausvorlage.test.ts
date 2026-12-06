@@ -17,6 +17,7 @@ import { generateMietvertragPdf } from './mietvertragPdfGenerator';
 import { pruefeVertragsdaten, hatBlocker } from './pflichtpruefung';
 import { wohnraumParagraphen } from './wohnraumKlauseln';
 import type { MietvertragDaten } from './typen';
+import { STARTGERUEST } from '../../../supabase/functions/_shared/mietvertragStartgeruest.ts';
 
 const WINANSI_HOCH: Record<number, string> = {
   0x80: '\u20ac', 0x84: '\u201e', 0x93: '\u201c', 0x94: '\u201d',
@@ -123,7 +124,7 @@ const REFERENZ: MietvertragDaten = {
 
 
 async function textDesVertrags(d: MietvertragDaten): Promise<string> {
-  const blob = await generateMietvertragPdf(d);
+  const blob = await generateMietvertragPdf(d, STARTGERUEST);
   return textAusPdf(new Uint8Array(await blob.arrayBuffer()));
 }
 
@@ -212,7 +213,7 @@ describe('Hausvorlage 01.06.2025', () => {
     ];
 
     for (const v of varianten) {
-      const nummern = wohnraumParagraphen(v).map(p => Number(p.nummer.replace('\u00a7 ', '')));
+      const nummern = wohnraumParagraphen(v, STARTGERUEST).map(p => Number(p.nummer.replace('\u00a7 ', '')));
       expect(nummern).toEqual(nummern.map((_, i) => i + 1));
     }
   });
@@ -235,7 +236,7 @@ describe('Referenz-PDF ablegen', () => {
     if (!ziel) return;
     const { mkdirSync, writeFileSync, existsSync } = await import('node:fs');
     if (!existsSync(ziel)) mkdirSync(ziel, { recursive: true });
-    const blob = await generateMietvertragPdf(REFERENZ);
+    const blob = await generateMietvertragPdf(REFERENZ, STARTGERUEST);
     writeFileSync(`${ziel}/mietvertrag-referenz-20250601.pdf`, new Uint8Array(await blob.arrayBuffer()));
     expect(true).toBe(true);
   });

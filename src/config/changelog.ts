@@ -37,6 +37,13 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.26.0",
+    datum: "2026-12-06",
+    aenderungen: [
+      { art: "neu", titel: "Der Text des Mietvertrags ist frei gestaltbar: über Claude bearbeiten, in der Verwaltung prüfen und aktivieren" },
+    ],
+  },
+  {
     version: "1.25.0",
     datum: "2026-12-04",
     aenderungen: [

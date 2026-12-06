@@ -2294,6 +2294,52 @@ export type Database = {
           },
         ]
       }
+      mietvertrag_gerueste: {
+        Row: {
+          aktiviert_am: string | null
+          aktiviert_von: string | null
+          basis_version: number | null
+          created_at: string
+          erstellt_von: string | null
+          id: string
+          inhalt: NonNullable<Json>
+          kanal: string
+          notiz: string | null
+          status: string
+          updated_at: string
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          aktiviert_am?: string | null
+          aktiviert_von?: string | null
+          basis_version?: number | null
+          created_at?: string
+          erstellt_von?: string | null
+          id?: string
+          inhalt: NonNullable<Json>
+          kanal?: string
+          notiz?: string | null
+          status?: string
+          updated_at?: string
+          version: number
+        }
+        Update: {
+          aktiviert_am?: string | null
+          aktiviert_von?: string | null
+          basis_version?: number | null
+          created_at?: string
+          erstellt_von?: string | null
+          id?: string
+          inhalt?: NonNullable<Json>
+          kanal?: string
+          notiz?: string | null
+          status?: string
+          updated_at?: string
+          version?: number
+        }
+        Relationships: []
+      }
       mietvertrag_mieter: {
         Row: {
           mieter_id: string
@@ -3562,6 +3608,10 @@ export type Database = {
       mietforderungen_nachholen: {
         Args: { p_mietvertrag_id: string }
         Returns: number
+      }
+      mietvertrag_geruest_aktivieren: {
+        Args: { p_stand: string; p_version: number }
+        Returns: Json
       }
       mietvertrag_speichern: {
         Args: {

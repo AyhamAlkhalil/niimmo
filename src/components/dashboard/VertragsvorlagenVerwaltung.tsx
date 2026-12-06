@@ -1,14 +1,15 @@
 /**
  * Mietvertragsvorlage (30.11.2026): Versionen auflisten, neue Version hochladen, herunterladen, aktive Version wählen.
  * Die Vorlage wird extern (mit Claude) als DOCX oder PDF erstellt und hier zentral hinterlegt; Claude ruft sie über den
- * Konnektor ab (vorlagen_auflisten, vorlage_link) und kann neue Versionen ablegen. Der Mietvertrags-Generator im
- * Dashboard setzt den Vertrag weiter aus seinen Klauseln zusammen und füllt diese Datei nicht aus.
+ * Konnektor ab (vorlagen_auflisten, vorlage_link) und kann neue Versionen ablegen. Der Mietvertrags-Generator füllt
+ * diese Datei nicht aus; er druckt seit 06.12.2026 das Vertragsgerüst (Bereich darunter, VertragsgeruestBereich).
  */
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, CheckCircle2, Download, FileText, FileUp, Loader2 } from 'lucide-react';
 
 import { Seitenkopf } from '@/components/dashboard/Seitenkopf';
+import { VertragsgeruestBereich } from '@/components/dashboard/VertragsgeruestBereich';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -99,21 +100,26 @@ export function VertragsvorlagenVerwaltung({ onBack }: Props) {
       <Seitenkopf
         bereich="Verwaltung"
         titel="Mietvertragsvorlage"
-        beschreibung="Die zentral hinterlegte Vorlage (DOCX oder PDF) in allen Versionen. Claude kann sie über den Konnektor abrufen und neue Versionen ablegen."
+        beschreibung="Das Vertragsgerüst, nach dem Mietverträge erzeugt werden, und die hinterlegte Vorlage als Datei (DOCX oder PDF). Claude kann beides über den Konnektor pflegen."
         onZurueck={onBack}
         aktionen={
           <Button onClick={oeffneDialog} disabled={beschaeftigt !== null}>
             <FileUp className="h-4 w-4" />
-            Neue Version hochladen
+            Vorlagendatei hochladen
           </Button>
         }
       />
 
-      <section className="mt-8 space-y-4">
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          Der Mietvertrag im Dashboard („Mietvertrag erstellen“) wird weiter aus den hinterlegten Klauseln erzeugt; diese
-          Vorlage füllt er nicht aus.
-        </p>
+      <VertragsgeruestBereich />
+
+      <section className="mt-12 space-y-4">
+        <div className="space-y-1">
+          <h2 className="text-lg font-medium">Vorlage als Datei</h2>
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            Eine Vorlage zum Herunterladen und Weitergeben. „Mietvertrag erstellen“ füllt diese Datei nicht aus, sondern
+            druckt das Vertragsgerüst oben.
+          </p>
+        </div>
         {vorlagen.isLoading ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden />

@@ -186,8 +186,8 @@ interface VorlageZeile {
 const VORLAGE_SPALTEN = 'id, titel, version, pfad, dateityp, groesse_bytes, sha256, aktiv, beschreibung, created_at';
 
 export const VORLAGE_HINWEIS =
-  'Die Vorlage ist zentral hinterlegt und abrufbar. Der Mietvertrags-Generator im Dashboard setzt den Vertrag weiter aus ' +
-  'seinen eigenen Klauseln zusammen und füllt diese Datei nicht aus.';
+  'Die Vorlage ist zentral hinterlegt und abrufbar. Der Mietvertrags-Generator im Dashboard füllt diese Datei nicht aus; ' +
+  'er druckt das Vertragsgerüst (vertragsgeruest_anzeigen, vertragsgeruest_bearbeiten).';
 
 const vorlagenAuflisten: Werkzeug = {
   name: 'vorlagen_auflisten',

@@ -11,6 +11,7 @@ import type { MietvertragDaten } from './typen';
 
 import { anlagenName, verschiebe } from './anlagenListe';
 import { anlagenAnhaengen } from './pdfAnlagen';
+import { STARTGERUEST } from '../../../supabase/functions/_shared/mietvertragStartgeruest.ts';
 
 /** PDF mit Seiten der angegebenen Breiten — die Breite erkennt die Seite wieder. */
 async function pdfMit(breiten: number[]): Promise<Uint8Array> {
@@ -48,7 +49,7 @@ describe('anlagenAnhaengen', () => {
     const literal = quelle.slice(quelle.indexOf('{', anfang), quelle.indexOf('\n};', anfang) + 2);
     const referenz = new Function(`return (${literal});`)() as MietvertragDaten;
     const b64 = (pfad: string) => readFileSync(pfad).toString('base64');
-    const blob = await generateMietvertragPdf(referenz, {
+    const blob = await generateMietvertragPdf(referenz, STARTGERUEST, {
       schrift: { regular: b64('public/fonts/Carlito-Regular.ttf'), bold: b64('public/fonts/Carlito-Bold.ttf') },
       logo: null,
     });

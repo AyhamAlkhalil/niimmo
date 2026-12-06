@@ -12,6 +12,7 @@ import { PFLEGE_WERKZEUGE } from './werkzeuge/pflege.ts';
 import { STAMMDATEN_WERKZEUGE } from './werkzeuge/stammdaten.ts';
 import { VERTRAGS_WERKZEUGE } from './werkzeuge/vertraege.ts';
 import { VERTRAGSDOKUMENT_WERKZEUGE } from './werkzeuge/vertragsdokumente.ts';
+import { VERTRAGSGERUEST_WERKZEUGE } from './werkzeuge/vertragsgeruest.ts';
 import { VERWALTUNGS_WERKZEUGE } from './werkzeuge/verwaltung.ts';
 import { ZAHLUNGS_WERKZEUGE } from './werkzeuge/zahlungen.ts';
 
@@ -27,6 +28,7 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...NEBENKOSTEN_WERKZEUGE,
   ...NEBENKOSTEN_SCHREIBEN,
   ...STAMMDATEN_WERKZEUGE,
+  ...VERTRAGSGERUEST_WERKZEUGE,
 ];
 
 export const SERVER: ServerBeschreibung = {
@@ -38,7 +40,8 @@ export const SERVER: ServerBeschreibung = {
   // und pflegen (Kostenpositionen, Aufteilen, Schlüssel, Verbrauch, Vorauszahlung, BKA-Forderungen)
   // 1.4.0 am 04.12.2026: Stammdaten (Hausangaben, Einheit, Darlehen anlegen/löschen, Marktdaten, Indexmiete,
   // Zugang der Betriebskostenabrechnung)
-  version: '1.4.0',
+  // 1.5.0 am 06.12.2026: Vertragsgerüst (Text des Mietvertrags) lesen, als Entwurf bearbeiten, Vorschau, aktivieren
+  version: '1.5.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -60,8 +63,12 @@ export const SERVER: ServerBeschreibung = {
     '- Liegt ein Dokument, das zum Mietvertrag gehört, falsch (z. B. unter Mieterunterlagen), es mit',
     '  dokument_als_vertragsdokument_einordnen einordnen — nicht umsortieren und nicht neu hochladen. Eigene falsch',
     '  abgelegte Entwürfe, Anlagen und Ergänzungen blendet dokument_loeschen aus.',
-    '- Die Mietvertragsvorlage (DOCX/PDF) liegt zentral: vorlagen_auflisten, vorlage_link; neue Version per Upload mit',
-    '  ziel „vorlage“. Der Generator im Dashboard füllt diese Datei nicht aus.',
+    '- Den Text des Mietvertrags, den die App druckt, bestimmt das Vertragsgerüst: vertragsgeruest_bausteine erklärt',
+    '  Aufbau, Platzhalter und Bedingungen. Ablauf: vertragsgeruest_entwurf_anlegen, vertragsgeruest_bearbeiten,',
+    '  vertragsgeruest_vorschau und vertragsgeruest_unterschiede zeigen, aktivieren erst nach ausdrücklicher Zustimmung.',
+    '  Rechtlich heikle Klauseln (Schönheitsreparaturen, Kleinreparaturen, Kaution, Kündigung) auf Wirksamkeit hinweisen.',
+    '- Die Mietvertragsvorlage als Datei (DOCX/PDF) liegt zentral: vorlagen_auflisten, vorlage_link; neue Version per',
+    '  Upload mit ziel „vorlage“. Der Generator füllt diese Datei nicht aus, er druckt das Vertragsgerüst.',
     '- Betriebskosten: nebenkostenabrechnung_berechnen rechnet die Abrechnung eines Objekts und Jahres genau wie die App',
     '  (Anteile je Mieter und Leerstand, Vorauszahlungen, Saldo, Sperrgründe); nebenkosten_auswertung vergleicht Jahre und',
     '  Objekte (€/m², Vorjahr, Leerstand, Deckung). Salden nie selbst aus Kostenpositionen nachrechnen. Leerstandskosten',

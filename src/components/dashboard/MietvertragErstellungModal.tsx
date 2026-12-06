@@ -41,9 +41,11 @@ import { AENDERUNGEN } from '@/utils/mietvertrag/wohnraumKlauseln';
 import { schluesselFuerDb } from '@/utils/mietvertrag/entwurf';
 import { vertragsTitel } from '@/utils/mietvertrag/fassungen';
 import { brauchtUnterzeichnerWahl, gewaehlterUnterzeichner } from '@/utils/mietvertrag/vertretung';
-import { positionFuerDb, VORLAGE_VERSION, type MieterDaten, type MietvertragDaten } from '@/utils/mietvertrag/typen';
+import { positionFuerDb, type MieterDaten, type MietvertragDaten } from '@/utils/mietvertrag/typen';
 import { schriftstueckPfad } from '@/utils/storagePfad';
 import { useVertragsvorschau } from '@/hooks/useVertragsvorschau';
+import { useAktivesVertragsgeruest } from '@/hooks/useAktivesVertragsgeruest';
+import { geruestVorlageVersion } from '@/services/vertragsgeruest';
 import { PruefungsHinweise, UngueltigeZahlFelder, VertragsVorschau } from './mietvertrag-formular/Bausteine';
 import { PdfAnlagenFelder, type GewaehlteAnlage } from './mietvertrag-formular/PdfAnlagen';
 import {
@@ -175,7 +177,14 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
     });
   }, []);
   const zahlFehler = ungueltigeZahlen.size > 0;
-  const { pdfBlob, pdfUrl, erzeugt, aktuell, fehlgeschlagen } = useVertragsvorschau(entwurf, isOpen, blockiert);
+  // Text und Aufbau aus dem aktiven Vertragsgerüst (06.12.2026); ohne Gerüst kein PDF und kein Speichern
+  const geruest = useAktivesVertragsgeruest(isOpen);
+  // Scheitert ein Nachladen, bleibt data stehen — dann trotzdem sperren, die Fassung ist womöglich nicht mehr aktiv
+  const geladenesGeruest = geruest.isError ? null : (geruest.data ?? null);
+  const { pdfBlob, pdfUrl, erzeugt, aktuell, fehlgeschlagen } = useVertragsvorschau(entwurf, geladenesGeruest, isOpen, blockiert);
+  const geruestText = geruest.isError
+    ? `Das Vertragsgerüst konnte nicht geladen werden: ${geruest.error instanceof Error ? geruest.error.message : 'Unbekannter Fehler'}`
+    : 'Das Vertragsgerüst (der Text des Vertrags) wird geladen …';
   // Die Vorschau-Spalte gibt es erst ab lg. Darunter kein verstecktes iframe — es lüde das PDF trotzdem (Handy)
   const mitVorschauSpalte = useMediaQuery('(min-width: 1024px)');
 
@@ -190,7 +199,9 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
     }
     toast({
       title: 'Noch keine Vorschau',
-      description: blockiert
+      description: !geladenesGeruest
+        ? geruestText
+        : blockiert
         ? 'Für das PDF fehlen Pflichtangaben — sie stehen oben im Formular.'
         : fehlgeschlagen
           ? 'Die Vorschau ließ sich nicht erzeugen. Bitte eine Angabe ändern oder neu öffnen.'
@@ -200,7 +211,9 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
 
   // ─── Speichern ────────────────────────────────────────────────────────────
   async function speichern() {
-    if (!entwurf || !pdfBlob || zahlFehler || speichertGerade.current) return;
+    // Das Gerüst, mit dem das PDF erzeugt wurde: „aktuell“ gilt nur für die eben geladene Fassung
+    const geruestBeimSpeichern = geladenesGeruest;
+    if (!entwurf || !pdfBlob || !aktuell || !geruestBeimSpeichern || zahlFehler || speichertGerade.current) return;
     speichertGerade.current = true;
     setSpeichert(true);
     // Für die Fehlermeldung: Neue Anlagen liegen dann schon in den Dokumenten des Vertrags
@@ -325,7 +338,7 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
           ...(anlagenBereit.current ? { pdf_anlagen: anlagenIds } : {}),
           vertrag_datum: entwurf.vertragsdatum,
           unterschrift_ort: entwurf.unterschriftOrt,
-          vorlage_version: VORLAGE_VERSION,
+          vorlage_version: geruestVorlageVersion(geruestBeimSpeichern.version),
           anzahl_personen: entwurf.anzahlPersonen || null,
           raumaufstellung: entwurf.einheit.raumaufstellung || null,
           schliessanlage_art: entwurf.schliessanlageArt,
@@ -400,7 +413,7 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
 
       logActivity('mietvertrag_pdf_erzeugt', 'mietvertrag', vertragId, {
         datei: pfad.split("/").pop(),
-        vorlage: VORLAGE_VERSION,
+        vorlage: geruestVorlageVersion(geruestBeimSpeichern.version),
       });
 
       // Präfix: auch der Stand des Mietvertrags an Einheit und Vertragsansicht (useMietvertragFassungen)
@@ -445,8 +458,9 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
           <DialogDescription>
             Optional — das Mietverhältnis läuft auch ohne.{' '}
             <span className="hidden sm:inline">
-              Vorlage {VORLAGE_VERSION} · {AENDERUNGEN.length} Klauseln wurden gegenüber der Word-Vorlage rechtlich
-              überarbeitet. Vor dem Produktiveinsatz anwaltlich freigeben lassen.
+              {geladenesGeruest ? `Vertragsgerüst Version ${geladenesGeruest.version}` : 'Vertragsgerüst'} ·{' '}
+              {AENDERUNGEN.length} Klauseln wurden gegenüber der Word-Vorlage rechtlich überarbeitet. Vor dem
+              Produktiveinsatz anwaltlich freigeben lassen.
             </span>
           </DialogDescription>
         </DialogHeader>
@@ -475,6 +489,17 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
               {/* ── Formular ── */}
               <UngueltigeZahlFelder.Provider value={meldeUngueltigeZahl}>
                 <div className="space-y-5 overflow-y-auto p-4 sm:p-5 lg:border-r">
+                  {geruest.isError && (
+                    <Alert variant="destructive">
+                      <AlertTriangle className="h-4 w-4" />
+                      <AlertDescription className="space-y-2">
+                        <p>{geruestText} Ohne Gerüst wird kein Vertrag erzeugt.</p>
+                        <Button variant="outline" size="sm" onClick={() => void geruest.refetch()}>
+                          Erneut laden
+                        </Button>
+                      </AlertDescription>
+                    </Alert>
+                  )}
                   <PruefungsHinweise befunde={befunde} onVermieterOeffnen={() => setZeigeVermieter(true)} />
 
                   <Separator />
@@ -509,7 +534,14 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
 
               {/* ── Vorschau (ab lg) ── */}
               <div className="hidden flex-col overflow-hidden bg-muted/30 lg:flex">
-                {mitVorschauSpalte && <VertragsVorschau gesperrt={blockiert} pdfUrl={pdfUrl} erzeugt={erzeugt} />}
+                {mitVorschauSpalte && (
+                  <VertragsVorschau
+                    gesperrt={blockiert || !geladenesGeruest}
+                    gesperrtText={!geladenesGeruest ? geruestText : undefined}
+                    pdfUrl={pdfUrl}
+                    erzeugt={erzeugt}
+                  />
+                )}
               </div>
             </div>
 
@@ -529,7 +561,7 @@ export default function MietvertragErstellungModal({ isOpen, onClose, vertragId,
                 <Button variant="outline" onClick={versucheSchliessen} disabled={speichert}>
                   Abbrechen
                 </Button>
-                <Button onClick={speichern} disabled={blockiert || zahlFehler || !aktuell || speichert}>
+                <Button onClick={speichern} disabled={blockiert || !geladenesGeruest || zahlFehler || !aktuell || speichert}>
                   {speichert ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                   Vertrag speichern
                 </Button>
