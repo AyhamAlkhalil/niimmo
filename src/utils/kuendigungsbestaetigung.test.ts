@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { anredeDerMail, bestaetigungsMail } from '../../supabase/functions/_shared/kuendigungsbestaetigungMail';
+import { pflichtangabenText } from '../../supabase/functions/_shared/firma';
 import {
   anredeAusDatenbank,
   anredeFuerSchreiben,
@@ -337,18 +339,40 @@ describe('send-kuendigungsbestaetigung hält die Versandregeln ein', () => {
   });
 
   // Abnahmeprüfung 30.11.2026, Befund 1.9: Pflichtangaben nach § 35a GmbHG aus _shared/firma.ts statt eigener Kopie
+  // Betreff, Text und HTML seit 06.12.2026 in _shared/kuendigungsbestaetigungMail.ts (der MCP-Server zeigt dieselbe Mail)
+  const mailQuelle = readFileSync('supabase/functions/_shared/kuendigungsbestaetigungMail.ts', 'utf-8');
+
   it('trägt die Pflichtangaben im HTML- und im Textteil', () => {
-    expect(quelle).toContain('from "../_shared/firma.ts"');
-    expect(quelle).toContain('${pflichtangabenHtml()}');
-    expect(quelle).toContain('${pflichtangabenText()}');
-    expect(quelle).not.toContain('Egestorffstraße 11');
-    expect(quelle).not.toContain('NilImmo');
+    expect(quelle).toContain('from "../_shared/kuendigungsbestaetigungMail.ts"');
+    expect(mailQuelle).toContain("from './firma.ts'");
+    expect(mailQuelle).toContain('${pflichtangabenHtml()}');
+    expect(mailQuelle).toContain('${pflichtangabenText()}');
+    for (const q of [quelle, mailQuelle]) {
+      expect(q).not.toContain('Egestorffstraße 11');
+      expect(q).not.toContain('NilImmo');
+    }
+    const mail = bestaetigungsMail({
+      anrede: 'Sehr geehrte Frau <b>Probe</b>,', vertragsart: 'wohnraum', einheitentyp: 'Garage', lage: 'Weg 1', vertragsende: '2027-01-31',
+    });
+    expect(mail.betreff).toBe('Bestätigung Ihrer Kündigung – Weg 1');
+    expect(mail.text).toContain('Das Mietverhältnis über die Garage Weg 1 endet zum 31.01.2027.');
+    expect(mail.text).toContain(pflichtangabenText());
+    expect(mail.html).toContain('Frau &lt;b&gt;Probe&lt;/b&gt;');
+    expect(mail.anhangName).toBe('Kuendigungsbestaetigung_31-01-2027.pdf');
+  });
+
+  it('nimmt nur eine einzeilige Anrede mit Komma vom Client', () => {
+    expect(anredeDerMail('Sehr geehrter Herr Probe,')).toBe('Sehr geehrter Herr Probe,');
+    expect(anredeDerMail('Hallo\nWelt,')).toBe('Hallo Welt,');
+    expect(anredeDerMail('ohne Komma')).toBe('Sehr geehrte Damen und Herren,');
+    expect(anredeDerMail(undefined)).toBe('Sehr geehrte Damen und Herren,');
+    expect(anredeDerMail(`${'x'.repeat(200)},`)).toBe('Sehr geehrte Damen und Herren,');
   });
 
   it('liest das Vertragsende aus der Datenbank und pinnt supabase-js', () => {
     expect(quelle).toMatch(/ende_datum \|\| .*kuendigungsdatum/);
     expect(quelle).toContain('supabase-js@2.49.1');
-    expect(quelle).toContain('escapeHtml(');
+    expect(mailQuelle).toContain('escapeHtml(');
   });
 });
 

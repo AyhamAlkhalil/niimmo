@@ -37,6 +37,13 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.28.0",
+    datum: "2026-12-06",
+    aenderungen: [
+      { art: "neu", titel: "Claude erstellt Mahnungen und Kündigungsbestätigungen und versendet sie nach Freigabe im Chat (neues Recht „Schreiben versenden“)" },
+    ],
+  },
+  {
     version: "1.27.0",
     datum: "2026-12-06",
     aenderungen: [

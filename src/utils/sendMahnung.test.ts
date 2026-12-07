@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import * as app from './mahnungVersand';
+import { berlinerTag } from '../../supabase/functions/_shared/mahnungMail';
 import { fristloseKuendigungFelder } from './contractUtils';
 
 /**
@@ -54,10 +55,7 @@ describe('send-mahnung CC-Adressen', () => {
 });
 
 describe('send-mahnung Datum und Fehler', () => {
-  const start = quelle.indexOf('function berlinerTag(');
-  const code = quelle.slice(start, quelle.indexOf('\n}\n', start) + 3);
-  const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  const berlinerTag: (versatz: number) => string = new Function(`${js}\nreturn berlinerTag;`)();
+  // berlinerTag liegt seit 06.12.2026 in _shared/mahnungMail.ts (der MCP-Server zeigt dieselbe Mail)
 
   afterEach(() => vi.useRealTimers());
 
@@ -388,7 +386,7 @@ describe('send-mahnung Runde 2: Abbrüche, Klären, ein Versand je Vertrag, mail
     expect(nach).toMatch(/try \{\s*if \(mailId && !\(await mailAbschliessen\(supabase, mailId, 'gesendet'\)\)\)/);
     expect(nach).toMatch(/try \{\s*const buchung = await bucheStufe\(/);
     expect(nach).toMatch(/try \{\s*if \(vormerkung\) \{\s*const fertig = await protokollAbschliessen\(/);
-    const abschliessen = quelle.slice(quelle.indexOf('async function mailAbschliessen('), quelle.indexOf('function htmlZuText('));
+    const abschliessen = quelle.slice(quelle.indexOf('async function mailAbschliessen('), quelle.indexOf('async function mailUnklarVermerken('));
     expect(abschliessen).toContain('): Promise<boolean> {');
     expect(abschliessen).toContain("if (!error && (data ?? []).length === 1) return true;");
   });
@@ -488,7 +486,7 @@ describe('send-mahnung Runde 3: unklarer Mailstatus, Stufe 3 beim Nachbuchen', (
     const fang = handler.slice(handler.indexOf('} catch (versandFehler) {'), handler.indexOf('// Ab hier ist die Mail angenommen'));
     expect(fang).toMatch(/if \(sicherGescheitert\) \{\s*await mailAbschliessen\(supabase, mailId, 'fehler', fehlertext\);\s*\} else \{\s*await mailUnklarVermerken\(supabase, mailId, fehlertext\);/);
     expect(fang.match(/mailAbschliessen\(/g)).toHaveLength(1);
-    const vermerk = quelle.slice(quelle.indexOf('async function mailUnklarVermerken('), quelle.indexOf('function htmlZuText('));
+    const vermerk = quelle.slice(quelle.indexOf('async function mailUnklarVermerken('), quelle.indexOf('serve(async'));
     expect(vermerk).not.toMatch(/status:/);
     expect(vermerk).toContain(".eq('status', 'entwurf')");
   });

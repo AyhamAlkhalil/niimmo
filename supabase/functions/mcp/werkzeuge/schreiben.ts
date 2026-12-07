@@ -1,6 +1,7 @@
 // Schriftstücke über Claude (06.12.2026; Kundenwunsch „alles, was im Portal möglich ist“, Wahl „Erzeugen + ablegen“):
-// Claude erstellt die Schreiben der App im selben Briefbogen und legt sie ab wie der jeweilige Dialog — verschickt wird
-// nichts. Der Satz liegt in _shared (mieterhoehungSchreiben.ts usw.), App und Server setzen byteweise dasselbe PDF.
+// Claude erstellt die Schreiben der App im selben Briefbogen und legt sie ab wie der jeweilige Dialog. Versendet wird
+// hier nichts; Mahnung und Kündigungsbestätigung verschickt versand.ts (seit 06.12.2026) über die Functions der App.
+// Der Satz liegt in _shared (mieterhoehungSchreiben.ts usw.), App und Server setzen byteweise dasselbe PDF.
 //
 // Je Schreiben zwei Werkzeuge: …_vorschau (liest nur, zeigt Eckdaten, Hinweise und den gedruckten Text) und …_ablegen
 // (prüft erneut, speichert Datei, Dokumentzeile und Vorgang). So sieht der Nutzer den Brief, bevor er im System steht.
@@ -53,7 +54,7 @@ export function briefDatum(isoTag: string): string {
 }
 
 /** „6.12.2026“ — wie toLocaleDateString('de-DE') im Dokumenttitel der App */
-function titelDatum(isoTag: string): string {
+export function titelDatum(isoTag: string): string {
   const [j, m, t] = isoTag.slice(0, 10).split('-').map(Number);
   return `${t}.${m}.${j}`;
 }
@@ -98,7 +99,16 @@ export async function ladeUnterzeichner(ctx: Kontext, email?: unknown): Promise<
 }
 
 interface VertragsmieterZeile {
-  mieter: { vorname: string | null; nachname: string | null; firmenname: string | null; anrede: string | null } | null;
+  mieter: {
+    id?: string;
+    vorname: string | null;
+    nachname: string | null;
+    firmenname: string | null;
+    anrede: string | null;
+    /** Für den Versand (06.12.2026): Empfänger wählt der Nutzer aus diesen Adressen */
+    hauptmail?: string | null;
+    weitere_mails?: string | null;
+  } | null;
 }
 
 export interface Briefempfaenger {
@@ -127,6 +137,8 @@ export interface Vertragsakte {
     mietanpassung_art: string | null;
     /** Gesetzt von der fristlosen Kündigung (Mahnstufe 3) — dann ohne ende_datum bis zur Rückgabe */
     raeumungsfrist_bis: string | null;
+    mahnstufe?: number | null;
+    letzte_mahnung_am?: string | null;
   };
   einheit: EinheitZeile | null;
   immobilie: ImmobilieZeile | null;
@@ -136,7 +148,7 @@ export interface Vertragsakte {
 export async function ladeVertragsakte(ctx: Kontext, vertragId: string): Promise<Vertragsakte> {
   const vertrag = genauEine<Vertragsakte['vertrag']>(
     await ctx.db.from('mietvertrag')
-      .select('id, einheit_id, status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, letzte_mieterhoehung_am, mietanpassung_art, raeumungsfrist_bis')
+      .select('id, einheit_id, status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, letzte_mieterhoehung_am, mietanpassung_art, raeumungsfrist_bis, mahnstufe, letzte_mahnung_am')
       .eq('id', vertragId)
       .maybeSingle(),
     'Mietvertrag',
@@ -149,7 +161,7 @@ export async function ladeVertragsakte(ctx: Kontext, vertragId: string): Promise
     : null;
   const zeilen = ergebnis<VertragsmieterZeile[] | null>(
     await ctx.db.from('mietvertrag_mieter')
-      .select('position, mieter:mieter!mietvertrag_mieter_mieter_id_fkey(vorname, nachname, firmenname, anrede)')
+      .select('position, mieter:mieter!mietvertrag_mieter_mieter_id_fkey(id, vorname, nachname, firmenname, anrede, hauptmail, weitere_mails)')
       .eq('mietvertrag_id', vertragId)
       .order('position'),
     'Vertragsmieter lesen',
@@ -245,7 +257,8 @@ async function dateiEntfernen(ctx: Kontext, pfad: string): Promise<boolean> {
  */
 export async function legeSchreibenAb(
   ctx: Kontext,
-  a: { ordner: string; vertragId: string; name: string; titel: string; pdf: Blob },
+  /** kategorie: wie im jeweiligen Dialog (Vorgabe Schriftverkehr; die Kündigungsbestätigung legt unter Kündigung ab) */
+  a: { ordner: string; vertragId: string; name: string; titel: string; pdf: Blob; kategorie?: string },
 ): Promise<Ablage> {
   await pruefeKiRecht(ctx, 'dokumente_ablegen');
   const pfad = `${a.ordner}/${a.vertragId}/${a.name}_${ctx.heute}_${uhrzeitBerlin()}.pdf`;
@@ -259,7 +272,7 @@ export async function legeSchreibenAb(
     .insert({
       titel: a.titel,
       pfad,
-      kategorie: 'Schriftverkehr',
+      kategorie: a.kategorie ?? 'Schriftverkehr',
       dateityp: 'application/pdf',
       mietvertrag_id: a.vertragId,
       groesse_bytes: bytes.length,
@@ -290,7 +303,7 @@ export async function legeSchreibenAb(
 }
 
 /** Link zum abgelegten PDF (10 Minuten), damit der Nutzer es gleich ansehen oder drucken kann */
-async function linkZu(ctx: Kontext, pfad: string): Promise<string | null> {
+export async function linkZu(ctx: Kontext, pfad: string): Promise<string | null> {
   const { data, error } = await ctx.db.storage.from(BUCKET).createSignedUrl(pfad, LINK_SEKUNDEN);
   if (error || !data?.signedUrl) {
     console.error('[mcp] Link nicht erzeugt:', error?.message ?? 'ohne Antwort');
@@ -299,7 +312,7 @@ async function linkZu(ctx: Kontext, pfad: string): Promise<string | null> {
   return data.signedUrl;
 }
 
-const EMPFAENGER_FELDER: Record<string, Schema> = {
+export const EMPFAENGER_FELDER: Record<string, Schema> = {
   anrede: {
     type: 'string',
     enum: ['Herr', 'Frau', ''],

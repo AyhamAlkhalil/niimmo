@@ -3,8 +3,10 @@ import { Buffer } from "node:buffer";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
 import { kuendigungsSperrgrund, pruefeKuendigungsrueckstand, type KuendigungsPruefung } from '../_shared/mietkonto.ts';
-import { FIRMA, pflichtangabenHtml, pflichtangabenText } from '../_shared/firma.ts';
+import { FIRMA } from '../_shared/firma.ts';
+import { berlinerTag, generateMahnungHtml, mahnungMailBetreff, mahnungText, mailDatenAusVormerkung } from '../_shared/mahnungMail.ts';
 import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
+import { kiTokenAusKopf, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -219,21 +221,6 @@ function pruefeFristDatum(wert: unknown, heuteIso: string): string | { fehler: s
     return { fehler: 'Die Zahlungsfrist liegt mehr als 60 Tage in der Zukunft.' };
   }
   return wert;
-}
-
-/**
- * Kalendertag in deutscher Zeit, um versatzTage verschoben, als TT.MM.JJJJ. Die Function laeuft
- * in UTC: Zwischen 0 und 2 Uhr nannte die Mail bis zum 27.10.2026 Datum und Frist einen Tag
- * frueher als das Schreiben, das im Browser entsteht.
- */
-function berlinerTag(versatzTage: number): string {
-  const [tag, monat, jahr] = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', day: '2-digit', month: '2-digit', year: 'numeric' })
-    .format(new Date())
-    .split('.')
-    .map(Number);
-  // UTC-Mittag: Addieren von Tagen ueber eine Zeitumstellung hinweg bleibt auf dem Kalendertag
-  const ziel = new Date(Date.UTC(jahr, monat - 1, tag + versatzTage, 12));
-  return new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC', day: '2-digit', month: '2-digit', year: 'numeric' }).format(ziel);
 }
 
 /** JJJJ-MM-TT um tage Kalendertage verschoben, ueber UTC-Mittag (wie tagPlus in utils/mahnungVersand.ts) */
@@ -540,103 +527,6 @@ async function protokollAbschliessen(client: Client, id: string, felder: Record<
   return false;
 }
 
-/** Text in HTML einsetzen: Name und Objekt kommen aus der Anfrage */
-function htmlText(text: unknown): string {
-  return String(text ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/**
- * HTML der Mahnungsmail samt Fusszeile mit den Pflichtangaben. Nur Stufe 1 und 2: Stufe 3 kuendigt fristlos und
- * geht seit dem 30.11.2026 nicht mehr per Mail (STUFE3_NUR_SCHRIFTLICH) -- der Satz „Mit dem beigefuegten Schreiben
- * kuendigen wir …“ ist deshalb entfallen.
- */
-function generateMahnungHtml(data: MahnungEmailRequest, fristDatum: string | null): string {
-  // Bei leerem Fristfeld kam null an -- die Mail nannte dann den heutigen Tag als Frist,
-  // das PDF heute + 7 (27.10.2026). Gleiche Vorgabe wie im PDF.
-  const fristTage = Number.isFinite(Number(data.zahlungsfristTage)) && Number(data.zahlungsfristTage) > 0
-    ? Number(data.zahlungsfristTage)
-    : 7;
-  // Geprueftes Datum aus dem Schreiben; ohne (aeltere App-Fassung) wie bisher ab heute gerechnet
-  const fristFormatted = fristDatum ? fristDatum.split('-').reverse().join('.') : berlinerTag(fristTage);
-  const heute = berlinerTag(0);
-
-  const eskalationsText = data.mahnstufe === 1
-    ? 'Wir bitten Sie höflich, den ausstehenden Betrag bis zum genannten Datum zu begleichen. Sollte die Zahlung bereits unterwegs sein, betrachten Sie dieses Schreiben als gegenstandslos.'
-    : 'Trotz unserer ersten Mahnung haben wir bislang keinen Zahlungseingang feststellen können. Wir fordern Sie daher nachdrücklich auf, den offenen Betrag umgehend zu begleichen. Sollten Sie nicht innerhalb der genannten Frist zahlen, behalten wir uns die Einleitung weiterer Maßnahmen vor.';
-  const headerColor = data.mahnstufe === 1 ? '#E67E22' : '#E74C3C';
-
-  let forderungenRows = '';
-  if (data.forderungen && data.forderungen.length > 0) {
-    forderungenRows = data.forderungen.map(f => {
-      const monat = new Date(f.sollmonat).toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
-      return `<tr><td style="padding:8px 12px;border-bottom:1px solid #eee;">${htmlText(monat)}</td><td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right;">${f.sollbetrag.toFixed(2)} €</td></tr>`;
-    }).join('');
-  }
-
-  const logoUrl = 'https://dashboard.niimmo.de/nilimmo-logo.png';
-  // Absender und Fusszeile aus _shared/firma.ts: Pflichtangaben nach § 35a GmbHG (Abnahmepruefung 30.11.2026, 1.9 --
-  // bis dahin mit falsch geschriebenem Firmennamen und ohne Registergericht, HRB und Geschaeftsfuehrer). Der Dateiname
-  // des Logos bleibt.
-
-  return `<!DOCTYPE html>
-<html lang="de">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
-<body style="margin:0;padding:0;background-color:#f4f4f4;font-family:Arial,Helvetica,sans-serif;color:#333;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f4;padding:20px 0;">
-<tr><td align="center">
-<table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
-<tr><td style="background-color:${headerColor};padding:24px 32px;text-align:center;">
-  <img src="${logoUrl}" alt="${htmlText(FIRMA.nameKurz)}" height="40" style="margin-bottom:12px;display:inline-block;" />
-  <h1 style="color:#ffffff;margin:0;font-size:22px;font-weight:700;">${data.mahnstufe}. Mahnung — Mietrückstand</h1>
-</td></tr>
-<tr><td style="padding:32px;">
-  <p style="margin:0 0 16px;font-size:15px;">Datum: ${heute}</p>
-  <p style="margin:0 0 8px;font-size:15px;">Sehr geehrte/r <strong>${htmlText(data.recipientName)}</strong>,</p>
-  <p style="margin:0 0 20px;font-size:15px;">bezüglich Ihres Mietvertrags für das Objekt <strong>${htmlText(data.immobilieName)}</strong>, ${htmlText(data.immobilieAdresse)}, besteht folgender Zahlungsrückstand:</p>
-  ${forderungenRows ? `
-  <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:20px;border:1px solid #ddd;border-radius:4px;overflow:hidden;">
-    <tr style="background-color:#f8f8f8;">
-      <th style="padding:10px 12px;text-align:left;font-size:14px;border-bottom:2px solid #ddd;">Monat</th>
-      <th style="padding:10px 12px;text-align:right;font-size:14px;border-bottom:2px solid #ddd;">Betrag</th>
-    </tr>
-    ${forderungenRows}
-  </table>` : ''}
-  <table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;background-color:#fdf2f0;border-radius:6px;padding:4px;">
-    <tr><td style="padding:8px 16px;font-size:14px;">Mietrückstand</td><td style="padding:8px 16px;text-align:right;font-size:14px;">${data.rueckstandBetrag.toFixed(2)} €</td></tr>
-    <tr><td style="padding:8px 16px;font-size:14px;">Mahngebühren</td><td style="padding:8px 16px;text-align:right;font-size:14px;">${data.mahngebuehren.toFixed(2)} €</td></tr>
-    ${data.verzugszinsen > 0 ? `<tr><td style="padding:8px 16px;font-size:14px;">Verzugszinsen</td><td style="padding:8px 16px;text-align:right;font-size:14px;">${data.verzugszinsen.toFixed(2)} €</td></tr>` : ''}
-    ${data.zusaetzlicheKosten > 0 ? `<tr><td style="padding:8px 16px;font-size:14px;">Zusätzliche Kosten</td><td style="padding:8px 16px;text-align:right;font-size:14px;">${data.zusaetzlicheKosten.toFixed(2)} €</td></tr>` : ''}
-    <tr style="border-top:2px solid ${headerColor};">
-      <td style="padding:12px 16px;font-size:16px;font-weight:700;color:${headerColor};">Gesamtbetrag</td>
-      <td style="padding:12px 16px;text-align:right;font-size:18px;font-weight:700;color:${headerColor};">${data.gesamtbetrag.toFixed(2)} €</td>
-    </tr>
-  </table>
-  <div style="background-color:#fff3cd;border-left:4px solid #ffc107;padding:12px 16px;margin-bottom:20px;border-radius:0 4px 4px 0;">
-    <p style="margin:0;font-size:14px;font-weight:600;">Bitte überweisen Sie den Gesamtbetrag von ${data.gesamtbetrag.toFixed(2)} € bis spätestens zum <strong>${fristFormatted}</strong>.</p>
-  </div>
-  <p style="margin:0 0 24px;font-size:14px;line-height:1.6;">${eskalationsText}</p>
-  <p style="margin:0 0 8px;font-size:14px;">Das Mahnungsschreiben ist dieser E-Mail als PDF beigefügt.</p>
-  <p style="margin:0 0 4px;font-size:14px;">Mit freundlichen Grüßen</p>
-  <p style="margin:0 0 0;font-size:14px;font-weight:600;">${htmlText(FIRMA.name)}</p>
-</td></tr>
-<tr><td style="background-color:#f8f8f8;padding:20px 32px;border-top:1px solid #eee;">
-  <!-- Pflichtangaben -->
-  ${pflichtangabenHtml()}
-  <p style="margin:8px 0 4px;font-size:11px;color:#888;text-align:center;">Diese E-Mail wurde automatisch generiert. Bei Fragen wenden Sie sich bitte an ${htmlText(FIRMA.email)} oder ${htmlText(FIRMA.telefon)}.</p>
-  <p style="margin:0;font-size:11px;color:#888;text-align:center;">Mahnstufe: ${data.mahnstufe} | Datum: ${heute}</p>
-</td></tr>
-</table>
-</td></tr>
-</table>
-</body>
-</html>`;
-}
-
 // ── Mail-Protokoll (21.09.2026) ───────────────────────────────────────────────
 // Betreff und Text entstanden bisher nur hier und waren nach dem Versand weg.
 // Jede Mail wird deshalb vor dem Versand gespeichert und danach auf `gesendet`
@@ -710,35 +600,6 @@ async function mailUnklarVermerken(client: ReturnType<typeof createClient>, id: 
   }
 }
 
-/**
- * Textteil der Mail (30.11.2026): der Brief als Klartext, die Pflichtangaben nach § 35a GmbHG aus _shared/firma.ts.
- * Die Fusszeile des HTML wird dafuer weggelassen, sonst stuenden die Angaben doppelt da.
- */
-function mahnungText(html: string): string {
-  const ohneFuss = html.replace(/<!-- Pflichtangaben[\s\S]*$/, '');
-  return `${htmlZuText(ohneFuss)}\n\n--\n${pflichtangabenText()}`;
-}
-
-/** Grobe Klartextfassung des HTML-Briefs, damit das Protokoll lesbar ist. */
-function htmlZuText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|tr|h[1-6]|li)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
 serve(async (req) => {
   const corsHeaders = getCorsHeaders(req);
 
@@ -781,6 +642,16 @@ serve(async (req) => {
     }
     // Keine Mieternamen, Mailadressen oder Betraege ins Protokoll -- nur IDs.
     console.log('Mahnung:', { mietvertragId: data.mietvertragId, versandart });
+
+    // Claude (Token aus dem OAuth-Ablauf, 06.12.2026): Versenden, Post buchen und Klaeren nur mit dem Recht
+    // schreiben_versenden des Kontos; Vormerken gehoert zum Ablegen und braucht es nicht. Geprueft mit dem Token des
+    // Nutzers, wie die Datenbank die uebrigen Rechte prueft (hat_ki_recht).
+    if (versandart !== 'vormerken' && kiTokenAusKopf(authHeader)) {
+      const { data: darf, error: rechtFehler } = await authClient.rpc('hat_ki_recht', { p_recht: 'schreiben_versenden' });
+      if (rechtFehler || darf !== true) {
+        return antwort({ error: `${ohneKiRechtMeldung('schreiben_versenden')} Es wurde nichts versendet.` }, 403);
+      }
+    }
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = dienstSchluessel();
@@ -1347,23 +1218,17 @@ serve(async (req) => {
 
     // Mit Vormerkung nennt die Mail Stufe und Betraege des gespeicherten Schreibens, nicht die
     // der Anfrage -- beim spaeteren Versand hat der Dialog die Betraege gar nicht mehr (28.10.2026)
+    // Seit 06.12.2026 in _shared/mahnungMail.ts: Der MCP-Server zeigt vor dem Versand dieselbe Mail
     const gespeicherteBetraege = vormerkung?.betraege ? pruefeBetraege(vormerkung.betraege) : null;
-    const inhalt: MahnungEmailRequest = gespeicherteBetraege && !('fehler' in gespeicherteBetraege)
-      ? {
-          ...data,
-          mahnstufe: stufe,
-          rueckstandBetrag: gespeicherteBetraege.gesamtRueckstand,
-          mahngebuehren: gespeicherteBetraege.mahnkostenGesamt,
-          verzugszinsen: gespeicherteBetraege.verzugszinsenGesamt,
-          zusaetzlicheKosten: 0,
-          gesamtbetrag: gespeicherteBetraege.gesamtRueckstand + gespeicherteBetraege.mahnkostenGesamt + gespeicherteBetraege.verzugszinsenGesamt,
-          zahlungsfristTage: gespeicherteBetraege.zahlungsfristTage,
-        }
-      : { ...data, mahnstufe: stufe };
+    const inhalt: MahnungEmailRequest = mailDatenAusVormerkung(
+      data,
+      stufe,
+      gespeicherteBetraege && !('fehler' in gespeicherteBetraege) ? gespeicherteBetraege : null,
+    );
 
     // Generate HTML email
     const htmlBody = generateMahnungHtml(inhalt, fristDatum);
-    const betreff = `${stufe}. Mahnung — Mietrückstand | ${data.immobilieName}`;
+    const betreff = mahnungMailBetreff(stufe, data.immobilieName);
     const textBody = mahnungText(htmlBody);
 
     // Create nodemailer transporter

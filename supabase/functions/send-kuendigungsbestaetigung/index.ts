@@ -2,8 +2,10 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { Buffer } from "node:buffer";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
-import { FIRMA, pflichtangabenHtml, pflichtangabenText } from "../_shared/firma.ts";
+import { FIRMA } from "../_shared/firma.ts";
+import { anredeDerMail, bestaetigungsMail, lageDerMietsache } from "../_shared/kuendigungsbestaetigungMail.ts";
 import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
+import { kiTokenAusKopf, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
 
 /**
  * Verschickt die Kündigungsbestätigung an die Mieter eines Vertrags.
@@ -61,40 +63,6 @@ function json(body: unknown, status: number, corsHeaders: Record<string, string>
   });
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function datumDeutsch(iso: string): string {
-  const [jahr, monat, tag] = iso.slice(0, 10).split('-');
-  return `${tag}.${monat}.${jahr}`;
-}
-
-// Muss mit mietobjekt() in src/utils/kuendigungsbestaetigung.ts übereinstimmen.
-// vertragsart steht live fast überall auf dem Vorgabewert 'wohnraum' —
-// maßgeblich ist der Einheitentyp.
-const NACH_EINHEITENTYP: Record<string, string> = {
-  'Wohnung': 'die Wohnung',
-  'Haus (Doppelhaushälfte, Reihenhaus)': 'das Haus',
-  'Gewerbe': 'die Gewerbeeinheit',
-  'Büro': 'die Gewerbeeinheit',
-  'Lager': 'die Lagerfläche',
-  'Stellplatz': 'den Stellplatz',
-  'Garage': 'die Garage',
-  'Sonstiges': 'das Mietobjekt',
-};
-
-function mietobjekt(vertragsart: string | null, einheitentyp: string | null | undefined): string {
-  if (vertragsart === 'gewerbe') return 'die Gewerbeeinheit';
-  if (vertragsart === 'stellplatz') return 'den Stellplatz';
-  if (vertragsart === 'sonstiges') return 'das Mietobjekt';
-  return (einheitentyp && NACH_EINHEITENTYP[einheitentyp]) || 'die Wohnung';
-}
-
 /**
  * Nimmt das erste vollständig konfigurierte Postfach. Die übrigen Functions
  * mischen die Fallbacks je Variable — fehlt dort etwa UEBERGABE_SMTP_PASS,
@@ -121,37 +89,6 @@ function smtpPostfach() {
     };
   }
   return null;
-}
-
-function mailHtml(p: { anrede: string; objekt: string; lage: string; ende: string }): string {
-  const logoUrl = 'https://dashboard.niimmo.de/nilimmo-logo.png';
-  const lage = escapeHtml(p.lage);
-  return `<!DOCTYPE html>
-<html lang="de">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
-<body style="margin:0;padding:0;background-color:#f4f4f4;font-family:Arial,Helvetica,sans-serif;color:#333;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f4;padding:20px 0;">
-<tr><td align="center">
-<table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
-  <tr><td style="background-color:#3a3a3a;padding:24px 32px;text-align:center;">
-    <img src="${logoUrl}" alt="NiImmo" height="40" style="margin-bottom:12px;display:inline-block;" />
-    <h1 style="color:#ffffff;margin:0;font-size:20px;font-weight:700;">Bestätigung Ihrer Kündigung</h1>
-  </td></tr>
-  <tr><td style="padding:32px;font-size:15px;line-height:1.6;">
-    <p style="margin:0 0 16px;">${escapeHtml(p.anrede)}</p>
-    <p style="margin:0 0 16px;">anbei erhalten Sie unsere schriftliche Bestätigung Ihrer Kündigung. Das Mietverhältnis über ${p.objekt}${lage ? ` ${lage}` : ''} endet zum <strong>${p.ende}</strong>.</p>
-    <p style="margin:0 0 16px;">Das Bestätigungsschreiben mit allen Hinweisen zur Rückgabe ist dieser E-Mail als PDF beigefügt. Für die Übergabe vereinbaren wir rechtzeitig vorher einen Termin mit Ihnen.</p>
-    <p style="margin:24px 0 0;">Mit freundlichen Grüßen<br><strong>${COMPANY.name}</strong></p>
-  </td></tr>
-  <tr><td style="background-color:#f8f9fa;padding:16px 32px;border-top:1px solid #eee;text-align:center;">
-    <p style="margin:0 0 6px;font-size:12px;color:#999;">Tel. ${COMPANY.telefon} • ${COMPANY.email}</p>
-    ${pflichtangabenHtml()}
-  </td></tr>
-</table>
-</td></tr>
-</table>
-</body>
-</html>`;
 }
 
 // ── Mail-Protokoll (21.09.2026) ───────────────────────────────────────────────
@@ -249,6 +186,14 @@ serve(async (req: Request) => {
   if (rolleError || istAdmin !== true) {
     return json({ error: 'Nur Administratoren dürfen Kündigungsbestätigungen versenden.' }, 403, corsHeaders);
   }
+  // Claude (Token aus dem OAuth-Ablauf, 06.12.2026) nur mit dem Recht schreiben_versenden des Kontos — geprüft mit dem
+  // Token des Nutzers, wie die Datenbank die übrigen Rechte prüft (hat_ki_recht)
+  if (kiTokenAusKopf(authHeader)) {
+    const { data: darf, error: rechtFehler } = await authClient.rpc('hat_ki_recht', { p_recht: 'schreiben_versenden' });
+    if (rechtFehler || darf !== true) {
+      return json({ error: `${ohneKiRechtMeldung('schreiben_versenden')} Es wurde nichts versendet.` }, 403, corsHeaders);
+    }
+  }
 
   try {
     const anfrage: Anfrage = await req.json();
@@ -326,21 +271,18 @@ serve(async (req: Request) => {
     const pdf = Buffer.from(await datei.arrayBuffer());
 
     const einheit = (vertrag as { einheiten?: { bezeichnung?: string | null; einheitentyp?: string | null; immobilien?: { name?: string | null; adresse?: string | null } | null } | null }).einheiten;
-    const lage = [einheit?.bezeichnung, einheit?.immobilien?.adresse]
-      .map(t => (t ?? '').trim())
-      .filter(Boolean)
-      .join(', ');
-
-    // Die Anrede ist die einzige Textstelle vom Client — einzeilig, begrenzt, im HTML maskiert.
-    const anredeRoh = typeof anfrage.briefanrede === 'string'
-      ? anfrage.briefanrede.replace(/[\r\n\t]+/g, ' ').trim()
-      : '';
-    const anrede = anredeRoh.length > 0 && anredeRoh.length <= 200 && anredeRoh.endsWith(',')
-      ? anredeRoh
-      : 'Sehr geehrte Damen und Herren,';
-
-    const ende = datumDeutsch(vertragsende);
-    const objekt = mietobjekt(vertrag.vertragsart, einheit?.einheitentyp);
+    // Betreff, Text und HTML seit 06.12.2026 aus _shared/kuendigungsbestaetigungMail.ts: Der MCP-Server zeigt vor dem
+    // Versand dieselbe Mail. Die Anrede ist die einzige Textstelle vom Client — einzeilig, begrenzt, im HTML maskiert.
+    const mail = bestaetigungsMail({
+      anrede: anredeDerMail(anfrage.briefanrede),
+      vertragsart: vertrag.vertragsart,
+      einheitentyp: einheit?.einheitentyp,
+      lage: lageDerMietsache(einheit?.bezeichnung, einheit?.immobilien?.adresse),
+      vertragsende,
+    });
+    const { betreff, html: htmlBody, anhangName } = mail;
+    const klartext = mail.text;
+    const ende = vertragsende.slice(0, 10).split('-').reverse().join('.');
 
     const transporter = nodemailer.createTransport({
       host: postfach.host,
@@ -348,19 +290,6 @@ serve(async (req: Request) => {
       secure: postfach.port === 465,
       auth: { user: postfach.user, pass: postfach.pass },
     });
-
-    const betreff = `Bestätigung Ihrer Kündigung${lage ? ` – ${lage}` : ''}`;
-    const klartext =
-        `${anrede}\n\n` +
-        `anbei erhalten Sie unsere schriftliche Bestätigung Ihrer Kündigung. ` +
-        `Das Mietverhältnis über ${objekt}${lage ? ` ${lage}` : ''} endet zum ${ende}.\n\n` +
-        `Das Bestätigungsschreiben mit allen Hinweisen zur Rückgabe ist dieser E-Mail als PDF beigefügt. ` +
-        `Für die Übergabe vereinbaren wir rechtzeitig vorher einen Termin mit Ihnen.\n\n` +
-        `Mit freundlichen Grüßen\n${COMPANY.name}\n\n` +
-        `Tel. ${COMPANY.telefon} · ${COMPANY.email}\n` +
-        `${pflichtangabenText()}\n`;
-    const htmlBody = mailHtml({ anrede, objekt, lage, ende });
-    const anhangName = `Kuendigungsbestaetigung_${ende.replace(/\./g, '-')}.pdf`;
 
     const mailId = await mailVormerken(supabase, {
       typ: 'kuendigungsbestaetigung',

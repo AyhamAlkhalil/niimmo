@@ -2,7 +2,7 @@
 // Claude-Zugang) und den MCP-Server. Ohne Importe, damit Vite und Deno die Datei gleich laden.
 //
 // Die Rolle admin gibt Claude den Zugang überhaupt; welche Dokumente Claude in diesem Konto ablegen darf, regeln diese
-// vier Rechte zusätzlich. Die Datenbank setzt sie für jeden Schreibvorgang mit einem Token aus dem OAuth-Ablauf
+// Rechte zusätzlich. Die Datenbank setzt sie für jeden Schreibvorgang mit einem Token aus dem OAuth-Ablauf
 // (Claim client_id) selbst durch (Migration 20261130170000, ki_recht_meldung); der MCP-Server prüft vorher, damit
 // Claude keine Datei umsonst hochlädt.
 
@@ -11,6 +11,7 @@ export const KI_RECHTE = [
   'vertragsentwuerfe_ablegen',
   'unterschriebene_vertraege_ablegen',
   'vorlagen_pflegen',
+  'schreiben_versenden',
 ] as const;
 export type KiRecht = (typeof KI_RECHTE)[number];
 
@@ -34,6 +35,13 @@ export const KI_RECHT_TEXT: Record<KiRecht, { titel: string; beschreibung: strin
     titel: 'Vorlagen pflegen',
     beschreibung: 'Neue Versionen der Mietvertragsvorlage hochladen und als aktiv setzen.',
     tun: 'Mietvertragsvorlagen zu pflegen',
+  },
+  // Seit 06.12.2026 (Migration 20261206120000): Mahnungen und Kündigungsbestätigungen per E-Mail, Buchung „per Post
+  // versandt“. send-mahnung und send-kuendigungsbestaetigung prüfen es selbst (kiTokenAusKopf).
+  schreiben_versenden: {
+    titel: 'Schreiben versenden',
+    beschreibung: 'Mahnungen und Kündigungsbestätigungen per E-Mail an Mieter senden und den Postversand einer Mahnung buchen (erhöht die Mahnstufe).',
+    tun: 'Schreiben an Mieter zu versenden oder als per Post versandt zu buchen',
   },
 };
 
@@ -78,4 +86,22 @@ export function rechteMatrix(
       rechte: Object.fromEntries(KI_RECHTE.map((r) => [r, vorhanden.has(`${userId}:${r}`)])) as Record<KiRecht, boolean>,
     }))
     .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+}
+
+/**
+ * Stammt das Token aus dem OAuth-Ablauf (Claude)? Wie public.ki_zugriff() der Datenbank: Der Claim client_id ist
+ * gesetzt. Nur nach auth.getUser() verwenden — das prüft die Signatur, hier wird nur gelesen.
+ */
+export function kiTokenAusKopf(authorization: string | null | undefined): boolean {
+  const token = /^bearer\s+(\S+)\s*$/i.exec(authorization ?? '')?.[1] ?? '';
+  const teil = token.split('.')[1];
+  if (!teil) return false;
+  try {
+    const json = atob(teil.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(teil.length / 4) * 4, '='));
+    const nutzlast = JSON.parse(json) as { client_id?: unknown };
+    return typeof nutzlast.client_id === 'string' && nutzlast.client_id.trim() !== '';
+  } catch {
+    // Ein Token, dessen Nutzlast sich nicht lesen lässt, hat auth.getUser() nicht bestanden; vorsichtshalber als Claude
+    return true;
+  }
 }

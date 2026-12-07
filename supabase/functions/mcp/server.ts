@@ -10,6 +10,7 @@ import { NEBENKOSTEN_WERKZEUGE } from './werkzeuge/nebenkosten.ts';
 import { NEBENKOSTEN_SCHREIBEN } from './werkzeuge/nebenkostenSchreiben.ts';
 import { PFLEGE_WERKZEUGE } from './werkzeuge/pflege.ts';
 import { SCHREIBEN_WERKZEUGE } from './werkzeuge/schreiben.ts';
+import { VERSAND_WERKZEUGE } from './werkzeuge/versand.ts';
 import { STAMMDATEN_WERKZEUGE } from './werkzeuge/stammdaten.ts';
 import { VERTRAGS_WERKZEUGE } from './werkzeuge/vertraege.ts';
 import { VERTRAGSDOKUMENT_WERKZEUGE } from './werkzeuge/vertragsdokumente.ts';
@@ -31,6 +32,7 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...STAMMDATEN_WERKZEUGE,
   ...VERTRAGSGERUEST_WERKZEUGE,
   ...SCHREIBEN_WERKZEUGE,
+  ...VERSAND_WERKZEUGE,
 ];
 
 export const SERVER: ServerBeschreibung = {
@@ -44,7 +46,9 @@ export const SERVER: ServerBeschreibung = {
   // Zugang der Betriebskostenabrechnung)
   // 1.5.0 am 06.12.2026: Vertragsgerüst (Text des Mietvertrags) lesen, als Entwurf bearbeiten, Vorschau, aktivieren
   // 1.6.0 am 06.12.2026: Schreiben erzeugen und ablegen (ohne Versand), zuerst das Mieterhöhungsverlangen
-  version: '1.6.0',
+  // 1.7.0 am 06.12.2026: Mahnung und Kündigungsbestätigung erstellen, ablegen und versenden (Versand-Vorschau mit
+  // Freigabe-Code, über send-mahnung und send-kuendigungsbestaetigung; Recht schreiben_versenden)
+  version: '1.7.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -57,7 +61,7 @@ export const SERVER: ServerBeschreibung = {
     '- Rückstand = fällige Forderungen minus Zahlungen; die Monatsmiete ist am 8. fällig. Rückstand und Guthaben nur aus',
     '  mietkonto_anzeigen bzw. rueckstaende_auflisten übernehmen, nie selbst aus Einzelbuchungen summieren.',
     '- Sammelzahlungen (eine Überweisung für mehrere Verträge) nie selbst aufteilen — den Nutzer entscheiden lassen.',
-    '- Die Mahnstufe steigt nur durch den Versand einer Mahnung in der App; hier lässt sie sich nur senken.',
+    '- Die Mahnstufe steigt nur durch den Versand einer Mahnung (mahnung_versenden) — von Hand lässt sie sich nur senken.',
     '- Dateien hochladen geht über dokument_upload_vorbereiten und dokument_upload_abschliessen: dazwischen die Datei',
     '  aus der Arbeitsumgebung per HTTP-PUT an die upload_url schicken (curl-Befehl steht in der Antwort).',
     '- Mietvertrags-Dokumente mit dokumentart ablegen: entwurf, unterschrieben (hebt „Unterschrift ausstehend“ auf),',
@@ -82,10 +86,15 @@ export const SERVER: ServerBeschreibung = {
     '  ist (zugang_am = Tag des Zugangs). Basiszins und VPI kommen automatisch; marktdaten_korrigieren nur bei fehlendem',
     '  oder falschem Wert und nach Rückfrage.',
     '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',
-    '- Schreiben (Mieterhöhungsverlangen) erstellt Claude im Briefbogen der App und legt sie ab, verschickt sie aber nie:',
-    '  erst …_vorschau zeigen (Eckdaten, Hinweise, gedruckter Text), dann nach Zustimmung …_ablegen. Der Nutzer gibt den',
-    '  Brief per Post oder Bote heraus; den Link zum PDF aus der Antwort weitergeben.',
-    '- Mahnung, Kündigungsschreiben, Betriebskostenabrechnung, Mietvertrag als PDF, Übergabeprotokoll, die Vermietung',
-    '  einer Einheit und der Import von Kontoauszügen gehen nur in der App: https://dashboard.niimmo.de',
+    '- Schreiben (Mieterhöhungsverlangen, Mahnung, Kündigungsbestätigung) erstellt Claude im Briefbogen der App: erst',
+    '  …_vorschau zeigen (Eckdaten, Sperren, Hinweise, gedruckter Text — den Brieftext im Chat wiedergeben), dann nach',
+    '  Zustimmung …_ablegen; den Link zum PDF weitergeben. Das Mieterhöhungsverlangen geht per Post oder Bote raus.',
+    '- Versenden (Mahnung, Kündigungsbestätigung): erst …_versand_vorschau und dem Nutzer die Mail vollständig zeigen',
+    '  (an, Kopie, Betreff, Text, Anhang) bzw. die Postbuchung mit ihren Folgen; dann ausdrücklich fragen, ob versendet',
+    '  werden soll. Erst nach seinem Ja …_versenden mit demselben freigabe_code. Ändert sich etwas, neu vorschauen. Nie',
+    '  ohne Freigabe versenden, nie Empfänger außerhalb der Mieterdaten. Die fristlose Kündigung (Mahnstufe 3) braucht',
+    '  die Schriftform: ausdrucken, unterschreiben, einwerfen lassen — erst danach als Post buchen (versendet_am erfragen).',
+    '- Kündigungsschreiben des Vermieters, Betriebskostenabrechnung als Schreiben, Mietvertrag als PDF, Übergabeprotokoll,',
+    '  die Vermietung einer Einheit und der Import von Kontoauszügen gehen nur in der App: https://dashboard.niimmo.de',
   ].join('\n'),
 };

@@ -142,47 +142,9 @@ export const statusNachMietende = (
   return undefined;
 };
 
-/**
- * Raeumungsfrist in ganzen Tagen, fuer Schreiben und Vertrag gleich: erst abrunden, dann pruefen
- * (0,5 Tage waeren sonst „heute raeumen“), mehr als ein Jahr ist ein Tippfehler, sonst 14.
- * Bis zum 27.10.2026 rechnete das Schreiben mit `parseInt(...) || 14` und nannte bei „400“ oder
- * „-3“ ein anderes Raeumungsende, als der Vertrag bekam.
- */
-export const raeumungsfristInTagen = (eingabe: number): number => {
-  const ganz = Math.floor(eingabe);
-  return Number.isFinite(ganz) && ganz > 0 && ganz <= 365 ? ganz : 14;
-};
-
-/**
- * Kuendigungsfelder des Mahnschreibens der Stufe 3 (fristlose Kuendigung): `ende_datum` ist das Raeumungsende,
- * das im Schreiben steht; `kuendigungsdatum` derselbe Tag. Der Dialog schickt sie an send-mahnung (Vormerkung).
- *
- * Seit 30.11.2026 (Abnahmepruefung 1.5) uebernimmt send-mahnung davon nur den Status und das Raeumungsende als
- * `raeumungsfrist_bis`; `ende_datum` und `kuendigungsdatum` des Vertrags bleiben leer bzw. unveraendert, bis die
- * tatsaechliche Rueckgabe als Vertragsende eingetragen ist. Bis zur Rueckgabe schuldet der Mieter
- * Nutzungsentschaedigung in Hoehe der Miete (§ 546a BGB), die Sollstellung laeuft so weiter. Bis dahin wurden beide
- * Felder am Vertrag auf das Raeumungsende gesetzt, und die Sollstellung endete dort, auch wenn der Mieter blieb.
- * (Bis zum 27.10.2026 stand `kuendigungsdatum` sogar auf dem Versandtag, und der Nachtlauf beendete den Vertrag in
- * der Folgenacht.) Die Form der Felder bleibt, damit aeltere App-Fassungen und gespeicherte Vormerkungen gelten.
- */
-export const fristloseKuendigungFelder = (
-  raeumungsfristTage: number,
-  versandtag: Date = new Date(),
-  bestehendesEnde?: string | null
-): { status: "gekuendigt"; kuendigungsdatum: string; ende_datum: string } => {
-  const tage = raeumungsfristInTagen(raeumungsfristTage);
-  const basis = Number.isNaN(versandtag.getTime()) ? new Date() : versandtag;
-  const ende = new Date(basis.getFullYear(), basis.getMonth(), basis.getDate() + tage);
-  const raeumung = alsIsoTag(ende);
-  // Endet der Vertrag ohnehin frueher (ordentliche Kuendigung, Befristung), bleibt es dabei:
-  // Bis zum 27.10.2026 schob Stufe 3 ein Ende zum 31.10. auf den 10.11., und die Sollstellung
-  // legte eine volle Novembermiete an.
-  // Ein schon vergangenes Ende zählt nicht: Das Schreiben nannte sonst eine abgelaufene Räumungsfrist
-  const frueher = bestehendesEnde?.slice(0, 10);
-  const heute = alsIsoTag(basis);
-  const tag = frueher && frueher >= heute && frueher < raeumung ? frueher : raeumung;
-  return { status: "gekuendigt", kuendigungsdatum: tag, ende_datum: tag };
-};
+// Räumungsfrist und Kündigungsfelder der Mahnstufe 3 seit dem 06.12.2026 in _shared/mahnungVersand.ts (der MCP-Server
+// legt dieselbe Mahnung ab); hier weitergereicht.
+export { fristloseKuendigungFelder, raeumungsfristInTagen } from '../../supabase/functions/_shared/mahnungVersand.ts';
 
 /**
  * Vertragsende einer Kuendigung durch den Vermieter (TerminationDialog). Bei der fristlosen Kuendigung
