@@ -9,7 +9,7 @@
  * - Befund 2.4: Eigene Kopie der Firmendaten ersetzt durch _shared/firma.ts, Pflichtangaben nach § 35a GmbHG in der
  *   Fußzeile, abgelehnte Empfänger werden gemeldet statt als gesendet gezählt.
  */
-import { FIRMA, pflichtangabenHtml } from '../_shared/firma.ts';
+import { FIRMA, pflichtangabenHtml } from './firma.ts';
 
 export interface AbrechnungsMailDaten {
   recipientName: string;
@@ -152,4 +152,45 @@ export function zustellung(
     angenommen: empfaenger.filter((e) => !abgelehnt.has(e.trim().toLowerCase())),
     abgelehnt: empfaenger.filter((e) => abgelehnt.has(e.trim().toLowerCase())),
   };
+}
+
+/**
+ * Betreff und Name des Anhangs. Seit 11.12.2026 hier statt in der Function, damit die Versand-Vorschau des
+ * MCP-Servers genau die Mail zeigt, die send-nebenkostenabrechnung verschickt.
+ */
+export function abrechnungsMailBetreff(abrechnungsjahr: number, einheitBezeichnung: string): string {
+  return `Betriebskostenabrechnung ${abrechnungsjahr} – ${einheitBezeichnung}`;
+}
+
+export function abrechnungsAnhangName(abrechnungsjahr: number, recipientName: string): string {
+  const safeName = String(recipientName ?? '').replace(/[^\wÄÖÜäöüß -]/g, '').replace(/\s+/g, '_');
+  return `Betriebskostenabrechnung_${abrechnungsjahr}_${safeName}.pdf`;
+}
+
+/**
+ * Empfänger, die am Vertrag nicht hinterlegt sind (seit 11.12.2026). Erlaubt sind nur die Adressen der Vertragsmieter,
+ * zerlegt wie mailadressenDerMieter() — dieselbe Liste, die die App als Empfänger vorschlägt.
+ */
+export function fremdeEmpfaenger(empfaenger: readonly string[], hinterlegt: readonly string[]): string[] {
+  const erlaubt = new Set(hinterlegt.map((a) => a.trim().toLowerCase()));
+  return empfaenger.filter((a) => !erlaubt.has(a.trim().toLowerCase()));
+}
+
+/** Grobe Klartextfassung des HTML-Briefs, damit das Protokoll lesbar ist. */
+export function htmlZuText(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|h[1-6]|li)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }

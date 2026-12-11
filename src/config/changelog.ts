@@ -37,6 +37,14 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.29.0",
+    datum: "2026-12-11",
+    aenderungen: [
+      { art: "neu", titel: "Claude erstellt Betriebskostenabrechnungen als PDF und versendet sie nach Freigabe im Chat" },
+      { art: "neu", titel: "Claude spricht Kündigungen durch den Vermieter aus (Vorschau, Freigabe, Schreiben unter Dokumente)" },
+    ],
+  },
+  {
     version: "1.28.0",
     datum: "2026-12-06",
     aenderungen: [

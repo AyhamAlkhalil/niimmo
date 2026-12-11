@@ -43,31 +43,21 @@ import { de } from "date-fns/locale";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 import {
+  abrechnungDateiname,
+  abrechnungPdfDaten,
   generateNebenkostenAbrechnungPdf,
+  kostenpositionAnteile,
   type NebenkostenAbrechnungPdfData,
 } from "@/utils/nebenkostenAbrechnungPdfGenerator";
 import {
-  BETRKV_KATEGORIEN,
-} from "./nebenkostenKategorien";
-import {
-  berechneAnteil,
   vorauszahlungText,
   type BetriebskostenAenderung,
-  bezugsgroesseFuerSchluessel,
-  istAlleinnutzung,
-  rechnerischePersonen,
   istAbrechnungsfristAbgelaufen,
   traegtBetriebskosten,
-  kostenAnteilImZeitraum,
   tageInZeitraum,
   objektAdresseEinzeilig,
-  type Nutzungsperiode,
-  type VerteilerSchluessel,
 } from "@/utils/nebenkostenBerechnung";
 import { useKostenpositionen, useNebenkostenVerbrauch, positionenImZeitraum } from "@/hooks/useNebenkostenDaten";
-import {
-  verbrauchFuer,
-} from "@/utils/nebenkostenVerbrauch";
 import { edgeFehlertext } from "@/utils/edgeFehler";
 import { alleSeiten } from "@/utils/supabaseSeiten";
 import {
@@ -92,7 +82,6 @@ import {
 } from "@/utils/nebenkostenVorauszahlungPruefung";
 import {
   berechneNebenkostenabrechnung,
-  kategorieDerKostenart,
   mieterNamenText,
   type MieterAbrechnung,
   type VertragFuerAbrechnung,
@@ -364,16 +353,13 @@ export function NebenkostenStep3Abrechnung({
     perioden,
     ueberschneidungen,
     bezugsgroessen,
-    kostenProKategorie,
     negativeKostenarten,
-    verbrauchJeKategorie,
     ohneKostenart,
     ohneKostenartKosten,
     ohneKostenartGutschriften,
     gesamtkostenUmlagefaehig,
     unklareSchluessel,
     ohnePersonenzahl,
-    personenSchluesselAktiv,
     einheitenOhneFlaeche,
     personenzahlNoetig,
     sperrgruende,
@@ -502,56 +488,14 @@ export function NebenkostenStep3Abrechnung({
    * damit Löschen und Neuschreiben in einer Transaktion passieren.
    */
   async function saveKostenpositionAnteile() {
-    if (kostenpositionen.length === 0 || abrechnungen.length === 0) return;
-
-    const kpIds = kostenpositionen.map((kp) => kp.id);
-    const anteile: Record<string, unknown>[] = [];
-
-    for (const kp of kostenpositionen) {
-      const art = kp.nebenkostenart;
-      // Anteile nur für Positionen, deren Kostenart tatsächlich umgelegt wird — auch
-      // für Gutschriften darin, sonst ergäben die Anteile nicht die abgerechnete Summe
-      // (28.10.2026). Positionen ohne Kostenart oder in einer Art mit negativer Summe
-      // werden nicht umgelegt und bekommen keine Anteile.
-      if (!art) continue;
-      const { kategorieId } = kategorieDerKostenart(art);
-      const kategorie = kostenProKategorie.get(kategorieId);
-      if (!kategorie) continue;
-      // Der Schlüssel der Kostenart, nach dem oben abgerechnet wird — nicht der der einzelnen Art: Hängen zwei Arten
-      // mit verschiedenen Schlüsseln an derselben Kostenart, protokollierte das hier bisher einen anderen Schlüssel
-      // als den abgerechneten, und beim Verbrauch fehlten die Anteile ganz (Review 10.11.2026)
-      const schluessel = kategorie.schluessel;
-
-      const betragImZeitraum = kostenAnteilImZeitraum(kp, abrStart, abrEnde);
-      if (betragImZeitraum === 0) continue;
-
-      for (const [periodenIndex, abr] of abrechnungen.entries()) {
-        const verbrauch = verbrauchFuer(verbrauchJeKategorie.get(kategorieId), periodenIndex);
-        const anteil = berechneAnteil(abr.periode, schluessel, bezugsgroessen, verbrauch);
-        if (anteil <= 0) continue;
-
-        const bezug = bezugsgroesseFuerSchluessel(schluessel, abr.periode, bezugsgroessen, verbrauch);
-
-        anteile.push({
-          kostenposition_id: kp.id,
-          einheit_id: abr.periode.einheitId,
-          anteil_prozent: anteil * 100,
-          anteil_betrag: betragImZeitraum * anteil,
-          verteilerschluessel_art: schluessel,
-          bezugsgroesse_einheit: bezug.anteilig,
-          bezugsgroesse_gesamt: bezug.gesamt,
-          zeitraum_von: format(abr.periode.von, "yyyy-MM-dd"),
-          zeitraum_bis: format(abr.periode.bis, "yyyy-MM-dd"),
-          zeitanteil_faktor:
-            bezugsgroessen.gesamtTage > 0 ? abr.periode.tage / bezugsgroessen.gesamtTage : 0,
-        });
-      }
-    }
-
+    // Seit 11.12.2026 in _shared/nebenkostenAbrechnungSchreiben.ts (der MCP-Server schreibt dieselben Anteile fort)
+    if (abrechnungen.length === 0) return;
+    const plan = kostenpositionAnteile(ergebnis, alleKostenpositionen ?? []);
+    if (!plan) return;
     const { error } = await supabase.rpc("replace_kostenposition_anteile", {
-      p_kostenposition_ids: kpIds,
+      p_kostenposition_ids: plan.kostenpositionIds,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      p_anteile: anteile as any,
+      p_anteile: plan.anteile as any,
     });
     if (error) throw error;
   }
@@ -594,106 +538,13 @@ export function NebenkostenStep3Abrechnung({
 
   // ── PDF ────────────────────────────────────────────────────────────────────
 
+  // Seit 11.12.2026 in _shared/nebenkostenAbrechnungSchreiben.ts (der MCP-Server setzt dieselbe Abrechnung)
   function buildPdfData(abrechnung: MieterAbrechnung): NebenkostenAbrechnungPdfData {
-    const forderbar = forderbarFuer(abrechnung);
-    function einheitenLabelFuer(schluessel: VerteilerSchluessel, kategorieId: string): string {
-      const gesamt = bezugsgroesseFuerSchluessel(
-        schluessel,
-        abrechnung.periode,
-        bezugsgroessen,
-        // Nur die Summe zählt hier, nicht der Wert einer Periode
-        { eigen: null, gesamt: verbrauchJeKategorie.get(kategorieId)?.gesamt ?? 0 }
-      ).gesamt;
-      // Ohne Bezugsgröße wird nichts behauptet: bei einer einzigen belegten
-      // Periode gibt es keine Personentage, der Anteil ist trotzdem eindeutig.
-      if (gesamt <= 0) return "—";
-      // Verbrauch mit Nachkommastellen (m³), sonst ginge der gedruckte Preis/E nicht auf
-      if (schluessel === "verbrauch") return gesamt.toLocaleString("de-DE", { maximumFractionDigits: 3 });
-      return schluessel === "qm" ? `${gesamt.toFixed(0)} m²` : `${gesamt.toFixed(0)}`;
-    }
-
-    // Seite 2 zeigt alle 17 BetrKV-Positionen, auch die ohne Kosten.
-    const immobilieKosten = BETRKV_KATEGORIEN.map((kat) => {
-      const entry = kostenProKategorie.get(kat.id);
-      const schluessel = (entry?.schluessel ?? kat.schluessel) as VerteilerSchluessel;
-      return {
-        betrkvNummer: kat.betrkvNummer ?? "",
-        name: kat.pdfName ?? kat.name,
-        // Nur wo tatsaechlich Kosten gebucht sind; eine leere Zeile mit "—" soll
-        // nicht behaupten, jemand nutze etwas allein.
-        verteilerschluessel:
-          entry && istAlleinnutzung(schluessel, abrechnung.periode, bezugsgroessen)
-            ? "alleinnutzung"
-            : schluessel,
-        betragGesamt: entry?.total ?? 0,
-        einheitenLabel: einheitenLabelFuer(schluessel, kat.id),
-        gutschriften: entry?.gutschriften ?? 0,
-      };
+    return abrechnungPdfDaten(ergebnis, abrechnung, {
+      objektAdresse: immobilieAdresse,
+      forderbar: forderbarFuer(abrechnung),
+      briefdatum: format(new Date(), "dd.MM.yyyy", { locale: de }),
     });
-
-    // Kostenarten ohne BetrKV-Zuordnung (im Bestand frei benannt) anhängen —
-    // sonst fehlen sie in der Auflistung, zählen aber in die Gesamtsumme und
-    // die Seite ginge rechnerisch nicht auf.
-    const betrkvIds = new Set(BETRKV_KATEGORIEN.map((k) => k.id));
-    kostenProKategorie.forEach((entry) => {
-      if (betrkvIds.has(entry.kategorieId)) return;
-      immobilieKosten.push({
-        betrkvNummer: "—",
-        name: entry.name,
-        verteilerschluessel: istAlleinnutzung(entry.schluessel, abrechnung.periode, bezugsgroessen)
-          ? "alleinnutzung"
-          : entry.schluessel,
-        betragGesamt: entry.total,
-        einheitenLabel: einheitenLabelFuer(entry.schluessel, entry.kategorieId),
-        gutschriften: entry.gutschriften,
-      });
-    });
-
-    return {
-      immobilieAdresse,
-      empfaengerName: mieterNamenText(abrechnung.mieterNamen),
-      empfaengerAdresse: abrechnung.empfaengerAdresse,
-      gesamtFlaeche: bezugsgroessen.qm,
-      anzahlWohneinheiten: bezugsgroessen.einheiten,
-      // null statt 0: eine nicht gepflegte Personenzahl darf im Schriftstück nicht
-      // wie "null Personen" aussehen. Seit 30.11.2026 nur, wenn eine Kostenart nach Personen verteilt wird: Der
-      // Leerstand zählt dort mit einer Person je Tag und ist als Vermieteranteil ausgewiesen.
-      gesamtPersonentage:
-        personenSchluesselAktiv && bezugsgroessen.personentage > 0 ? Math.round(bezugsgroessen.personentage) : null,
-      leerstandPersonentage:
-        personenSchluesselAktiv && bezugsgroessen.leerstandPersonentage > 0
-          ? Math.round(bezugsgroessen.leerstandPersonentage)
-          : null,
-      immobilieKosten,
-      immobilieGesamtkosten: gesamtkostenUmlagefaehig,
-      einheitBezeichnung: abrechnung.einheitName,
-      qm: abrechnung.periode.qm,
-      anzahlPersonen: abrechnung.periode.personen > 0 ? abrechnung.periode.personen : null,
-      // Wie in der Kostentabelle gerechnet: der einzige Vertrag ohne Personenzahl zählt wie eine Person
-      personentageEinheit: personentageDerPeriode(abrechnung.periode),
-      mieterName: mieterNamenText(abrechnung.mieterNamen),
-      abrechnungsjahr: selectedYear,
-      abrechnungszeitraumVon: format(abrStart, "dd.MM.yyyy", { locale: de }),
-      abrechnungszeitraumBis: format(abrEnde, "dd.MM.yyyy", { locale: de }),
-      nutzungVon: format(abrechnung.periode.von, "dd.MM.yyyy", { locale: de }),
-      nutzungBis: format(abrechnung.periode.bis, "dd.MM.yyyy", { locale: de }),
-      kostenDetails: abrechnung.kostenDetails,
-      monatlicheVorauszahlung: abrechnung.monatlicheVorauszahlung,
-      anzahlMonate: abrechnung.anzahlMonate,
-      vorauszahlungsAbschnitte: abrechnung.vorauszahlungsAbschnitte,
-      vorauszahlungenGesamt: abrechnung.vorauszahlungenGesamt,
-      kostenAnteilGesamt: abrechnung.kostenAnteilGesamt,
-      saldo: abrechnung.saldo,
-      // Nach Fristablauf nur, was noch gefordert werden darf (§ 556 Abs. 3 S. 3 BGB, 30.11.2026)
-      nachzahlungGefordert: abrechnung.saldo > 0.01 ? forderbar.betrag : undefined,
-      nachzahlungHinweis: ausschlussText(selectedYear, forderbar),
-      abrechnungsDatum: format(new Date(), "dd.MM.yyyy", { locale: de }),
-    };
-  }
-
-  function personentageDerPeriode(periode: Nutzungsperiode): number | null {
-    const tage = rechnerischePersonen(periode, bezugsgroessen.belegtePerioden) * periode.tage;
-    return tage > 0 ? tage : null;
   }
 
   /** Ungeklärte Vorauszahlung sperrt PDF, Mail und Forderung dieses Vertrags (Befund 2.3) — auch ohne Knopf. */
@@ -715,9 +566,7 @@ export function NebenkostenStep3Abrechnung({
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Betriebskostenabrechnung_${selectedYear}_${mieterNamenText(
-        abrechnung.mieterNamen
-      ).replace(/\s+/g, "_")}.pdf`;
+      a.download = abrechnungDateiname(selectedYear, abrechnung.mieterNamen);
       a.click();
       URL.revokeObjectURL(url);
 
@@ -782,6 +631,8 @@ export function NebenkostenStep3Abrechnung({
           // Seit 30.11.2026: was nach der Ausschlussfrist noch gefordert wird; ältere Functions ignorieren es
           geforderteNachzahlung: abrechnung.saldo > 0.01 ? forderbar.betrag : 0,
           nachzahlungHinweis: ausschlussText(selectedYear, forderbar),
+          // Seit 11.12.2026: Die Function lässt dann nur Adressen der Mieter dieses Vertrags zu
+          mietvertragId: abrechnung.mietvertragId ?? undefined,
         },
       });
 

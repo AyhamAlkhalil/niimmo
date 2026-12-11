@@ -258,7 +258,16 @@ async function dateiEntfernen(ctx: Kontext, pfad: string): Promise<boolean> {
 export async function legeSchreibenAb(
   ctx: Kontext,
   /** kategorie: wie im jeweiligen Dialog (Vorgabe Schriftverkehr; die Kündigungsbestätigung legt unter Kündigung ab) */
-  a: { ordner: string; vertragId: string; name: string; titel: string; pdf: Blob; kategorie?: string },
+  a: {
+    ordner: string;
+    vertragId: string;
+    name: string;
+    titel: string;
+    pdf: Blob;
+    kategorie?: string;
+    /** Datum des Dokuments in der Liste (JJJJ-MM-TT); die Kündigung steht wie im Dialog unter dem Kündigungstag */
+    hochgeladenAm?: string;
+  },
 ): Promise<Ablage> {
   await pruefeKiRecht(ctx, 'dokumente_ablegen');
   const pfad = `${a.ordner}/${a.vertragId}/${a.name}_${ctx.heute}_${uhrzeitBerlin()}.pdf`;
@@ -278,6 +287,7 @@ export async function legeSchreibenAb(
       groesse_bytes: bytes.length,
       erstellt_von: ctx.benutzerId,
       kanal: 'claude',
+      ...(a.hochgeladenAm ? { hochgeladen_am: new Date(`${a.hochgeladenAm}T12:00:00Z`).toISOString() } : {}),
     })
     .select('id')
     .single();

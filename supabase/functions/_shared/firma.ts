@@ -34,6 +34,34 @@ export const FIRMA = {
   },
 } as const;
 
+/**
+ * Ansprechpartner im Kontaktkasten der Betriebskostenabrechnung (bis 11.12.2026 nur in src/config/company.ts; seitdem
+ * hier, weil der MCP-Server die Abrechnung mit demselben Generator setzt).
+ */
+export const ANSPRECHPARTNER = {
+  name: 'Denis Baris Mikyas',
+  unterschrift: 'Denis Mikyas',
+  funktion: 'Geschäftsführer',
+  telefon: '05138 - 600 72 72',
+  fax: FIRMA.fax,
+  email: 'mikyas@niimmo.de',
+} as const;
+
+/** „Name, Straße, PLZ Ort“ in einer Zeile */
+export function anschriftEinzeilig(): string {
+  return `${FIRMA.name}, ${FIRMA.strasse}, ${FIRMA.plzOrt}`;
+}
+
+/** Zeilen der Brieffußzeile, linke Spalte (Betriebskostenabrechnung, Übergabeprotokoll) */
+export function rechtlichesZeilen(): string[] {
+  return [
+    `Vertretungsberechtigte Geschäftsführer: ${FIRMA.geschaeftsfuehrer}`,
+    `Registrierung: ${FIRMA.register.nummer} | ${FIRMA.register.gericht}`,
+    `${FIRMA.gewerbeerlaubnis.grundlage} | ${FIRMA.gewerbeerlaubnis.aufsicht}`,
+    `Steuer-Nr.: ${FIRMA.steuernummer}`,
+  ];
+}
+
 function html(text: string): string {
   return text
     .replace(/&/g, '&amp;')

@@ -183,7 +183,7 @@ describe('Katalog', () => {
     const liste = await verarbeite({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, WERKZEUGE, ctx, SERVER) as { result: { tools: { name: string; annotations: Record<string, unknown> }[] } };
     expect(liste.result.tools.find((t) => t.name === 'mahnung_versenden')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(SERVER.hinweise).toContain('freigabe_code');
-    expect(SERVER.version).toBe('1.7.0');
+    expect(SERVER.version).toBe('1.8.0');
   });
 });
 

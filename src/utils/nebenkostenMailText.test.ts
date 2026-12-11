@@ -3,10 +3,14 @@ import { readFileSync } from 'node:fs';
 import {
   abrechnungsfristEnde,
   absenderAdresse,
+  abrechnungsAnhangName,
+  abrechnungsMailBetreff,
+  fremdeEmpfaenger,
   generateEmailHtml,
+  htmlZuText,
   geforderteNachzahlung,
   zustellung,
-} from '../../supabase/functions/send-nebenkostenabrechnung/mailText';
+} from '../../supabase/functions/_shared/nebenkostenabrechnungMail';
 import { abrechnungsfristEnde as fristEndeApp } from './nebenkostenBerechnung';
 import { FIRMA } from '../../supabase/functions/_shared/firma';
 
@@ -88,5 +92,35 @@ describe('Absender und Zustellung', () => {
     expect(quelle).toContain('zustellung(empfaenger, info)');
     expect(quelle).not.toContain("'mahnung@niimmo.de'");
     expect(quelle).not.toMatch(/const COMPANY\s*=/);
+  });
+});
+
+// 11.12.2026: Claude versendet die Abrechnung über dieselbe Function (MCP bka_abrechnung_versenden)
+describe('Versand der Abrechnung über Claude', () => {
+  it('Betreff und Anhang wie bisher in der Function', () => {
+    expect(abrechnungsMailBetreff(2025, 'EG links')).toBe('Betriebskostenabrechnung 2025 – EG links');
+    expect(abrechnungsAnhangName(2025, 'Anna Beispiel & Jörg Müller-Lüdenscheidt')).toBe('Betriebskostenabrechnung_2025_Anna_Beispiel_Jörg_Müller-Lüdenscheidt.pdf');
+  });
+
+  it('erkennt Empfänger, die am Vertrag nicht hinterlegt sind (Groß-/Kleinschreibung egal)', () => {
+    expect(fremdeEmpfaenger(['Anna@Example.org', ' b@example.org'], ['anna@example.org', 'b@example.org'])).toEqual([]);
+    expect(fremdeEmpfaenger(['anna@example.org', 'fremd@example.org'], ['anna@example.org'])).toEqual(['fremd@example.org']);
+  });
+
+  it('Klartext der Mail für Protokoll und Vorschau', () => {
+    const text = htmlZuText(generateEmailHtml(DATEN, new Date('2026-06-01T10:00:00Z')));
+    expect(text).toContain('Nachzahlungsbetrag: 300,00 €');
+    expect(text).not.toMatch(/<[a-z]/i);
+  });
+
+  it('die Function prüft das Recht für Claude und die Empfänger am Vertrag', () => {
+    const quelle = readFileSync('supabase/functions/send-nebenkostenabrechnung/index.ts', 'utf-8');
+    expect(quelle).toContain("const vonClaude = kiTokenAusKopf(authHeader);");
+    expect(quelle).toContain("authClient.rpc('hat_ki_recht', { p_recht: 'schreiben_versenden' })");
+    expect(quelle).toContain('if (vonClaude && !mietvertragId)');
+    expect(quelle).toContain('fremdeEmpfaenger(empfaenger, hinterlegt).length > 0');
+    // Die App gibt den Vertrag mit
+    const schritt3 = readFileSync('src/components/dashboard/nebenkosten/NebenkostenStep3Abrechnung.tsx', 'utf-8');
+    expect(schritt3).toContain('mietvertragId: abrechnung.mietvertragId ?? undefined,');
   });
 });

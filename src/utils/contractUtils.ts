@@ -146,21 +146,9 @@ export const statusNachMietende = (
 // legt dieselbe Mahnung ab); hier weitergereicht.
 export { fristloseKuendigungFelder, raeumungsfristInTagen } from '../../supabase/functions/_shared/mahnungVersand.ts';
 
-/**
- * Vertragsende einer Kuendigung durch den Vermieter (TerminationDialog). Bei der fristlosen Kuendigung
- * endet das Mietverhaeltnis mit der Raeumungsfrist, nicht am Kuendigungstag: Bis zum 27.10.2026 bekamen
- * beide Felder den Kuendigungstag, der Nachtlauf beendete den Vertrag am Folgetag, und die
- * Nutzungsentschaedigung bis zur Raeumung (§ 546a BGB) fiel aus der Sollstellung -- wie bei Mahnstufe 3
- * (fristloseKuendigungFelder). Ordentlich und mit Frist: das Datum, zu dem gekuendigt wird.
- */
-export const vertragsendeDerKuendigung = (
-  typ: string | null | undefined,
-  kuendigungsdatum: string,
-  raeumungBis?: string | null
-): string =>
-  typ === "ausserordentlich_fristlos" && raeumungBis && raeumungBis.slice(0, 10) > kuendigungsdatum.slice(0, 10)
-    ? raeumungBis.slice(0, 10)
-    : kuendigungsdatum;
+// Vertragsende der Kündigung durch den Vermieter seit dem 11.12.2026 in _shared/vermieterKuendigung.ts (der MCP-Server
+// spricht dieselbe Kündigung aus); hier weitergereicht.
+export { vertragsendeDerKuendigung } from '../../supabase/functions/_shared/vermieterKuendigung.ts';
 
 /**
  * Raeumungsfrist einer fristlosen Kuendigung abgelaufen, Rueckgabe nicht erfasst (Abnahmepruefung 30.11.2026, 1.5):

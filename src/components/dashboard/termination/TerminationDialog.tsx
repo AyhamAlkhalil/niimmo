@@ -20,11 +20,12 @@ import { generateKuendigungPdf, type KuendigungPdfData, type KuendigungsTyp } fr
 import { terminationWebhookService } from "@/services/terminationWebhookService";
 import { schriftstueckPfad, dateiendung } from "@/utils/storagePfad";
 import { vertragsendeDerKuendigung } from "@/utils/contractUtils";
+import { MIN_BEGRUENDUNG, vermieterFristSperre, vertragsfelderDerKuendigung, type FristVertrag } from "../../../../supabase/functions/_shared/vermieterKuendigung.ts";
 import { auszugNachKuendigungsdatum, raeumungVorKuendigung } from "@/utils/kuendigungsbestaetigung";
 import {
   abweichendeFristText, abweichungTraegt, abweichendeFristMoeglich, datumText, folgtVorgabe, fristArtDerMieterkuendigung,
   fruehestesVertragsende, istIsoTag, mietartFuerFrist, MIETART_TEXT, pruefeVertragsende, ueberlassungsbeginn,
-  type FristAbweichung, type FristKuendigungsart, type Mietart, type MieterKuendigungsart,
+  type FristAbweichung, type FristKuendigungsart, type MieterKuendigungsart,
 } from "@/utils/kuendigungsfristen";
 import { zugangBeiPost } from "@/utils/mahnungVersand";
 import { DocumentDragDropZone } from "../DocumentDragDropZone";
@@ -57,21 +58,11 @@ interface TerminationDialogProps {
   }) => void;
 }
 
-/** Was die Kündigungsfrist vom Vertrag braucht (kuendigungsfristen.ts) */
-interface FristVertrag {
-  mietart: Mietart;
-  ueberlassenAm: string | null;
-  verzichtBis: string | null;
-}
-
 /** Kalendertag JJJJ-MM-TT in Ortszeit — toISOString() läge kurz nach Mitternacht noch auf dem Vortag */
 function heuteIso(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
-
-/** Mindestlänge der ausgeführten Gründe: ein Satz, nicht nur ein Stichwort (§ 573 Abs. 3 BGB) */
-const MIN_BEGRUENDUNG = 30;
 
 interface MieterInfo {
   vorname: string;
@@ -367,42 +358,19 @@ export const TerminationDialog = ({
   const mitFrist = kuendigungstyp !== 'ausserordentlich_fristlos';
   const fristArt: FristKuendigungsart = kuendigungstyp === 'ausserordentlich_mit_frist' ? 'ausserordentlich_mit_frist' : 'ordentlich';
 
-  // Kündigung durch uns: frühestes Ende ab dem voraussichtlichen Zugang, beim Wohnraum verlängert nach Überlassungsdauer
-  const vermieterFrist = useMemo(() => {
-    if (!fristVertrag || !mitFrist || !istIsoTag(zugangMieter) || zugangMieter < heute) return null;
-    return fruehestesVertragsende({
-      mietart: fristVertrag.mietart, kuendigender: 'vermieter', zugang: zugangMieter, art: fristArt,
-      ueberlassenAm: fristVertrag.ueberlassenAm, verzichtBis: fristVertrag.verzichtBis,
-    });
-  }, [fristVertrag, mitFrist, zugangMieter, heute, fristArt]);
-  const vermieterPruefung = vermieterFrist && istIsoTag(kuendigungsdatum) && fristVertrag
-    ? pruefeVertragsende(kuendigungsdatum, {
-      mietart: fristVertrag.mietart, kuendigender: 'vermieter', zugang: zugangMieter, art: fristArt,
-      ueberlassenAm: fristVertrag.ueberlassenAm, verzichtBis: fristVertrag.verzichtBis,
-    })
-    : null;
-  // Bei Gewerbe, Garage, Stellplatz ist § 580a BGB abdingbar: keine harte Sperre, sondern ausdrücklich bestätigte
-  // abweichende Frist (Review 30.11.2026). Beim Wohnraum gilt § 573c zwingend zugunsten des Mieters.
+  // Frist, Gründe und Zugang seit 11.12.2026 aus _shared/vermieterKuendigung.ts (der MCP-Server prüft dieselben Regeln):
+  // frühestes Ende ab dem voraussichtlichen Zugang, beim Wohnraum verlängert nach Überlassungsdauer; bei Gewerbe, Garage,
+  // Stellplatz eine ausdrücklich bestätigte abweichende Frist (§ 580a BGB ist abdingbar); bei Wohnraum Pflicht zu
+  // ausgeführten Gründen (§ 573 Abs. 3, § 569 Abs. 4 BGB)
+  const vermieterPruefungGesamt = vermieterFristSperre({
+    typ: kuendigungstyp, grund: kuendigungsgrund, begruendung, kuendigungsdatum, auszugsdatum, zugang: zugangMieter,
+    abweichendeFrist: vermieterAbweichendeFrist,
+  }, fristVertrag, heute);
+  const vermieterFrist = vermieterPruefungGesamt.frist;
+  const vermieterPruefung = vermieterPruefungGesamt.pruefung;
   const vermieterFristAbweichbar = !!fristVertrag && fristVertrag.mietart !== 'wohnraum';
-  // Bei Wohnraum müssen die Gründe im Schreiben stehen (§ 573 Abs. 3 BGB; fristlos § 569 Abs. 4 BGB), sonst ist die
-  // Kündigung unwirksam. Bis zum 30.11.2026 genügte ein Stichwort oder gar nichts, und der Vertrag wurde gekündigt.
   const begruendungPflicht = (fristVertrag?.mietart ?? 'wohnraum') === 'wohnraum';
-  const manuellSperre: string | null = !fristVertrag
-    ? 'Die Vertragsdaten sind nicht geladen — Kündigungsfrist und Mietart lassen sich nicht prüfen. Bitte den Dialog neu öffnen.'
-    : begruendungPflicht && (!kuendigungsgrund || begruendung.trim().length < MIN_BEGRUENDUNG)
-      ? 'Bei Wohnraum müssen die Gründe im Schreiben stehen (§ 573 Abs. 3 BGB, fristlos § 569 Abs. 4 BGB). Bitte den Grund ' +
-        'wählen und konkret ausführen — welche Tatsachen, wer, seit wann. Ohne ausgeführte Gründe ist die Kündigung unwirksam.'
-      : mitFrist && !istIsoTag(zugangMieter)
-        ? 'Bitte angeben, wann das Schreiben dem Mieter voraussichtlich zugeht — davon hängt die Kündigungsfrist ab.'
-        : mitFrist && zugangMieter < heute
-          ? 'Der Zugang beim Mieter liegt vor dem heutigen Tag — das Schreiben entsteht erst jetzt.'
-          : (vermieterPruefung?.gesperrt || vermieterPruefung?.vorzeitig) && vermieterFristAbweichbar && vermieterAbweichendeFrist
-            ? null
-            : vermieterPruefung?.gesperrt
-              ? vermieterPruefung.meldung
-              : vermieterPruefung?.vorzeitig
-                ? `${vermieterPruefung.meldung} Bitte als Kündigungsdatum frühestens den ${datumText(vermieterPruefung.wirksamesEnde)} wählen.`
-                : null;
+  const manuellSperre: string | null = vermieterPruefungGesamt.sperre;
 
   // Mieter hat gekündigt: frühestes Ende ab dem Eingang bei uns; die Sonderkündigung mit der Grundfrist, ohne Verzicht
   const mieterFristArt = fristArtDerMieterkuendigung(mieterArt);
@@ -490,24 +458,10 @@ export const TerminationDialog = ({
 
       const vertragsende = vertragsendeDerKuendigung(kuendigungstyp, kuendigungsdatum, auszugsdatum);
       const fristlos = kuendigungstyp === 'ausserordentlich_fristlos';
-      // Fristlos (30.11.2026, wie send-mahnung seit Abnahmeprüfung 1.5): nur Status und Räumungsfrist. ende_datum und
-      // kuendigungsdatum bleiben, bis die Rückgabe als Vertragsende eingetragen ist — bis dahin schuldet der Mieter
-      // Nutzungsentschädigung in Höhe der Miete (§ 546a BGB), und die Sollstellung läuft weiter. Bis dahin endete der
-      // Vertrag mit dem Räumungsende, auch wenn der Mieter blieb. raeumungsfrist_bis kommt mit Migration
-      // 20261130120000 (R1); die erzeugten Typen kennen die Spalte noch nicht.
-      const vertragsfelder = fristlos
-        ? { status: 'gekuendigt' as const, raeumungsfrist_bis: vertragsende, aktualisiert_am: new Date().toISOString() }
-        : {
-          status: 'gekuendigt' as const,
-          kuendigungsdatum: vertragsende,
-          // ende_datum ist die fuehrende Quelle des Vertragsendes
-          // (utils/contractUtils.ts getVertragsende). Der Upload-Weg unten
-          // schrieb es immer mit, dieser Weg nicht -- damit standen Karte und
-          // Vertragsdetails wieder auf verschiedenen Aussagen, und jede
-          // Auswertung ueber ende_datum uebersah manuell gekuendigte Vertraege.
-          ende_datum: vertragsende,
-          aktualisiert_am: new Date().toISOString()
-        };
+      // Fristlos nur Status und Räumungsfrist (§ 546a BGB: Nutzungsentschädigung bis zur Rückgabe), mit Frist ende_datum
+      // und kuendigungsdatum — seit 11.12.2026 aus _shared/vermieterKuendigung.ts (MCP spricht dieselbe Kündigung aus).
+      // raeumungsfrist_bis kommt mit Migration 20261130120000 (R1); die erzeugten Typen kennen die Spalte noch nicht.
+      const vertragsfelder = vertragsfelderDerKuendigung(kuendigungstyp, vertragsende);
       const { data: gekuendigt, error: updateError } = await supabase
         .from('mietvertrag')
         .update(vertragsfelder)

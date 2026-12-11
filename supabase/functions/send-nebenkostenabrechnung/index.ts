@@ -3,16 +3,22 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { Buffer } from "node:buffer";
 import nodemailer from "npm:nodemailer@6.9.10";
 // Firmendaten aus _shared/firma.ts statt einer eigenen Kopie (Abnahmeprüfung 30.11.2026, Befund 2.4); Mailtext und
-// Zustellprüfung in mailText.ts, damit Vitest sie prüft
+// Zustellprüfung in _shared/nebenkostenabrechnungMail.ts, damit Vitest sie prüft
 import { FIRMA } from "../_shared/firma.ts";
 import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 import {
   absenderAdresse,
+  abrechnungsAnhangName,
+  abrechnungsMailBetreff,
+  fremdeEmpfaenger,
   generateEmailHtml,
+  htmlZuText,
   geforderteNachzahlung,
   zustellung,
   type AbrechnungsMailDaten,
-} from "./mailText.ts";
+} from "../_shared/nebenkostenabrechnungMail.ts";
+import { kiTokenAusKopf, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
+import { mailadressenDerMieter } from '../_shared/namen.ts';
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -33,7 +39,14 @@ interface NebenkostenAbrechnungEmailRequest extends AbrechnungsMailDaten {
   recipientEmails?: string[];
   recipientEmail?: string;
   pdfBase64: string;
+  /**
+   * Seit 11.12.2026: Vertrag der Abrechnung. Ist er gesetzt, gehen nur Adressen seiner Mieter durch; Claude muss ihn
+   * immer nennen. Ältere Frontends schicken ihn nicht.
+   */
+  mietvertragId?: string;
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -87,24 +100,7 @@ async function mailAbschliessen(
   }
 }
 
-/** Grobe Klartextfassung des HTML-Briefs, damit das Protokoll lesbar ist. */
-function htmlZuText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|tr|h[1-6]|li)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
+// htmlZuText seit 11.12.2026 in _shared/nebenkostenabrechnungMail.ts (die Versand-Vorschau des MCP-Servers zeigt denselben Text)
 
 serve(async (req: Request) => {
   const corsHeaders = getCorsHeaders(req);
@@ -144,6 +140,15 @@ serve(async (req: Request) => {
   if (roleError || !isAdmin) {
     return json({ error: 'Nur Administratoren dürfen Abrechnungen versenden.' }, 403, corsHeaders);
   }
+  // Claude (Token aus dem OAuth-Ablauf) nur mit dem Recht schreiben_versenden des Kontos, wie send-mahnung und
+  // send-kuendigungsbestaetigung (11.12.2026) — geprüft mit dem Token des Nutzers
+  const vonClaude = kiTokenAusKopf(authHeader);
+  if (vonClaude) {
+    const { data: darf, error: rechtFehler } = await authClient.rpc('hat_ki_recht', { p_recht: 'schreiben_versenden' });
+    if (rechtFehler || darf !== true) {
+      return json({ error: `${ohneKiRechtMeldung('schreiben_versenden')} Es wurde nichts versendet.` }, 403, corsHeaders);
+    }
+  }
 
   try {
     const data: NebenkostenAbrechnungEmailRequest = await req.json();
@@ -157,6 +162,34 @@ serve(async (req: Request) => {
     }
     if (!data.pdfBase64) {
       return json({ error: 'pdfBase64 ist erforderlich' }, 400, corsHeaders);
+    }
+
+    // Seit 11.12.2026: Mit Vertrag nur an dessen Mieter. Vorher ging die Abrechnung an jede übergebene Adresse.
+    const mietvertragId = typeof data.mietvertragId === 'string' ? data.mietvertragId.trim() : '';
+    if (mietvertragId && !UUID.test(mietvertragId)) {
+      return json({ error: 'mietvertragId ist ungültig.' }, 400, corsHeaders);
+    }
+    if (vonClaude && !mietvertragId) {
+      return json({ error: 'Claude muss den Mietvertrag der Abrechnung nennen. Es wurde nichts versendet.' }, 400, corsHeaders);
+    }
+    if (mietvertragId) {
+      const { data: vertragsMieter, error: mieterFehler } = await serviceClient
+        .from('mietvertrag_mieter')
+        .select('mieter ( hauptmail, weitere_mails )')
+        .eq('mietvertrag_id', mietvertragId);
+      if (mieterFehler) {
+        console.error('[send-nebenkostenabrechnung] Mieter des Vertrags nicht lesbar:', { mietvertragId });
+        return json({ error: 'Empfänger konnten nicht geprüft werden. Es wurde nichts versendet.' }, 500, corsHeaders);
+      }
+      const hinterlegt = mailadressenDerMieter(
+        (vertragsMieter ?? []).map((z) => (z as { mieter?: { hauptmail?: string | null; weitere_mails?: string | null } | null }).mieter ?? {}),
+      );
+      if (hinterlegt.length === 0) {
+        return json({ error: 'Am Mietvertrag ist keine Mailadresse hinterlegt. Es wurde nichts versendet.' }, 404, corsHeaders);
+      }
+      if (fremdeEmpfaenger(empfaenger, hinterlegt).length > 0) {
+        return json({ error: 'Mindestens eine Adresse ist an diesem Mietvertrag nicht hinterlegt. Bitte zuerst in den Mieterdaten eintragen. Es wurde nichts versendet.' }, 403, corsHeaders);
+      }
     }
 
     const smtpHost = Deno.env.get('MAHNUNG_SMTP_HOST');
@@ -178,10 +211,9 @@ serve(async (req: Request) => {
     });
 
     const pdfBuffer = Buffer.from(data.pdfBase64, 'base64');
-    const safeName = data.recipientName.replace(/[^\wÄÖÜäöüß -]/g, '').replace(/\s+/g, '_');
-    const filename = `Betriebskostenabrechnung_${data.abrechnungsjahr}_${safeName}.pdf`;
-
-    const betreff = `Betriebskostenabrechnung ${data.abrechnungsjahr} – ${data.einheitBezeichnung}`;
+    // Betreff und Anhangname seit 11.12.2026 aus _shared (die Versand-Vorschau des MCP-Servers zeigt dieselben)
+    const filename = abrechnungsAnhangName(data.abrechnungsjahr, data.recipientName);
+    const betreff = abrechnungsMailBetreff(data.abrechnungsjahr, data.einheitBezeichnung);
     const htmlBody = generateEmailHtml(data);
 
     // Die Abrechnung entsteht im Browser und lag bisher nirgends. Fuer das
@@ -210,6 +242,8 @@ serve(async (req: Request) => {
         abrechnungsjahr: data.abrechnungsjahr,
         einheit: data.einheitBezeichnung,
         saldo: data.saldo,
+        mietvertrag_id: mietvertragId || null,
+        kanal: vonClaude ? 'claude' : 'app',
         // Seit 30.11.2026: was die Mail tatsächlich fordert (Ausschlussfrist § 556 Abs. 3 BGB)
         gefordert: geforderteNachzahlung(data),
       },

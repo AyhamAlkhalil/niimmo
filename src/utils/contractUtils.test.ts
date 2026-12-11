@@ -256,7 +256,8 @@ describe("vertragsendeDerKuendigung", () => {
   it("wird vom Kündigungsdialog für beide Felder verwendet", () => {
     const dialog = readFileSync("src/components/dashboard/termination/TerminationDialog.tsx", "utf-8");
     expect(dialog).toMatch(/const vertragsende = vertragsendeDerKuendigung\(kuendigungstyp, kuendigungsdatum, auszugsdatum\);/);
-    expect(dialog).toMatch(/kuendigungsdatum: vertragsende,[\s\S]{0,600}ende_datum: vertragsende,/);
+    // Seit 11.12.2026 setzt vertragsfelderDerKuendigung (_shared/vermieterKuendigung.ts) beide Felder
+    expect(dialog).toContain("const vertragsfelder = vertragsfelderDerKuendigung(kuendigungstyp, vertragsende);");
   });
 });
 

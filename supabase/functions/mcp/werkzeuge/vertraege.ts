@@ -194,7 +194,7 @@ const kuendigungErfassen: Werkzeug = {
     'einvernehmlich=true, wenn der Vermieter einer vorzeitigen Beendigung zustimmt; abweichende_frist=true, wenn bei ' +
     'Gewerbe/Garage/Stellplatz der Vertrag oder bei einer Sonderkündigung (sonderkuendigung=true, § 561 oder § 540 BGB) ' +
     'das Gesetz eine andere Frist vorsieht. Die Monatsmiete des letzten Monats wird anteilig. Kündigt der Vermieter, ' +
-    'entsteht das Schreiben in der App.',
+    'kuendigung_vorschau und kuendigung_aussprechen.',
   eingabe: objekt({
     mietvertrag_id: ID('ID des Mietvertrags'),
     mietende: DATUM_FELD('Letzter Tag des Mietverhältnisses'),

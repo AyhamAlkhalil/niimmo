@@ -5,6 +5,7 @@ import type { Schema } from './eingabe.ts';
 import { type KiRecht, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
 import { mieterName } from '../_shared/namen.ts';
 import type { BriefMittel } from '../_shared/briefbogen.ts';
+import type { AbrechnungsMittel } from '../_shared/nebenkostenAbrechnungSchreiben.ts';
 
 export type Rolle = 'admin' | 'hausmeister';
 
@@ -33,6 +34,8 @@ export interface Kontext {
    * (npm:jspdf, Bilder von der App-Adresse); Tests reichen jsPDF aus dem Paket herein.
    */
   briefMittel?: () => Promise<BriefMittel>;
+  /** jsPDF und Logo der Betriebskostenabrechnung (11.12.2026); fehlt außerhalb von Deno */
+  abrechnungsMittel?: () => Promise<AbrechnungsMittel>;
 }
 
 export interface Werkzeug {

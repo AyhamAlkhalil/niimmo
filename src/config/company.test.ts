@@ -56,7 +56,8 @@ describe('Generatoren enthalten keine Firmendaten als Literal', () => {
     'supabase/functions/_shared/kuendigungSchreiben.ts',
     'supabase/functions/_shared/mieterhoehungSchreiben.ts',
     'src/utils/uebergabePdfGenerator.ts',
-    'src/utils/nebenkostenAbrechnungPdfGenerator.ts',
+    // Seit 11.12.2026 in _shared (der MCP-Server setzt die Betriebskostenabrechnung mit)
+    'supabase/functions/_shared/nebenkostenAbrechnungSchreiben.ts',
     'src/components/dashboard/handover/VersorgerBenachrichtigungDialog.tsx',
   ];
   // Werte, die ausschliesslich aus COMPANY kommen dürfen.

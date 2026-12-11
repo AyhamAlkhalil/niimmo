@@ -108,7 +108,7 @@ export async function freigabeCode(inhalt: unknown): Promise<string> {
   return [...hash.slice(0, 4)].map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
-function pruefeFreigabe(eingabe: unknown, erwartet: string): void {
+export function pruefeFreigabe(eingabe: unknown, erwartet: string): void {
   const code = typeof eingabe === 'string' ? eingabe.trim().toUpperCase() : '';
   if (code !== erwartet) {
     throw new Fachfehler(
@@ -120,7 +120,7 @@ function pruefeFreigabe(eingabe: unknown, erwartet: string): void {
 }
 
 /** Empfänger aus der Eingabe (klein geschrieben, ohne Doppelte) — nur Adressen, die an einem Mieter des Vertrags stehen */
-function waehleEmpfaenger(eingabe: unknown, hinterlegt: string[], vorgabe: string[]): string[] {
+export function waehleEmpfaenger(eingabe: unknown, hinterlegt: string[], vorgabe: string[]): string[] {
   const roh = Array.isArray(eingabe) ? eingabe : vorgabe;
   const adressen = [...new Set(roh.map((a) => String(a ?? '').trim().toLowerCase()).filter(Boolean))];
   if (adressen.length === 0) {
@@ -171,7 +171,7 @@ interface FunctionAntwort {
  * Ruft eine Versand-Function der App mit dem Token des Nutzers. Ihre Meldungen sind fachlich und fest formuliert
  * („Es wurde nichts versendet …“) und gehen unverändert an den Nutzer. Ohne Antwort ist der Ausgang unklar.
  */
-async function rufeFunction(
+export async function rufeFunction(
   ctx: Kontext,
   name: string,
   body: Record<string, unknown>,

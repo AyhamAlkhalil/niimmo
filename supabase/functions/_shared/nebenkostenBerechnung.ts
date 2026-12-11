@@ -544,7 +544,7 @@ export function ermittlePerioden(
  * Ende der Abrechnungsfrist nach § 556 Abs. 3 S. 2 BGB: Ablauf des 31.12. des Folgejahres, also 23:59:59,999 Uhr
  * deutscher Zeit. Bis zum 30.11.2026 stand hier 31.12. 0:00 Uhr Ortszeit — am letzten Tag der Frist galt sie schon als
  * abgelaufen (Abnahmeprüfung 30.11.2026, Befund 2.1). Im Dezember gilt immer MEZ (UTC+1), deshalb als feste UTC-Zeit:
- * gleich, in welcher Zeitzone der Browser läuft. Dieselbe Rechnung steht in send-nebenkostenabrechnung/mailText.ts.
+ * gleich, in welcher Zeitzone der Browser läuft. Dieselbe Rechnung steht in _shared/nebenkostenabrechnungMail.ts.
  */
 export function abrechnungsfristEnde(abrechnungsjahr: number): Date {
   return new Date(Date.UTC(abrechnungsjahr + 1, 11, 31, 22, 59, 59, 999));

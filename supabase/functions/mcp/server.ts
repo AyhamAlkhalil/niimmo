@@ -4,7 +4,9 @@
 import type { ServerBeschreibung } from './protokoll.ts';
 import type { Werkzeug } from './werkzeug.ts';
 import { BESTAND_WERKZEUGE } from './werkzeuge/bestand.ts';
+import { BKA_SCHREIBEN_WERKZEUGE } from './werkzeuge/bkaSchreiben.ts';
 import { HOCHLADE_WERKZEUGE } from './werkzeuge/hochladen.ts';
+import { KUENDIGUNG_WERKZEUGE } from './werkzeuge/kuendigung.ts';
 import { MIETKONTO_WERKZEUGE } from './werkzeuge/mietkonto.ts';
 import { NEBENKOSTEN_WERKZEUGE } from './werkzeuge/nebenkosten.ts';
 import { NEBENKOSTEN_SCHREIBEN } from './werkzeuge/nebenkostenSchreiben.ts';
@@ -33,6 +35,8 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...VERTRAGSGERUEST_WERKZEUGE,
   ...SCHREIBEN_WERKZEUGE,
   ...VERSAND_WERKZEUGE,
+  ...BKA_SCHREIBEN_WERKZEUGE,
+  ...KUENDIGUNG_WERKZEUGE,
 ];
 
 export const SERVER: ServerBeschreibung = {
@@ -48,7 +52,9 @@ export const SERVER: ServerBeschreibung = {
   // 1.6.0 am 06.12.2026: Schreiben erzeugen und ablegen (ohne Versand), zuerst das Mieterhöhungsverlangen
   // 1.7.0 am 06.12.2026: Mahnung und Kündigungsbestätigung erstellen, ablegen und versenden (Versand-Vorschau mit
   // Freigabe-Code, über send-mahnung und send-kuendigungsbestaetigung; Recht schreiben_versenden)
-  version: '1.7.0',
+  // 1.8.0 am 11.12.2026: Betriebskostenabrechnung als Schreiben (ablegen, per E-Mail nach Freigabe-Code über
+  // send-nebenkostenabrechnung) und Kündigung durch den Vermieter (Vorschau mit Freigabe-Code, aussprechen)
+  version: '1.8.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -79,7 +85,9 @@ export const SERVER: ServerBeschreibung = {
     '- Betriebskosten: nebenkostenabrechnung_berechnen rechnet die Abrechnung eines Objekts und Jahres genau wie die App',
     '  (Anteile je Mieter und Leerstand, Vorauszahlungen, Saldo, Sperrgründe); nebenkosten_auswertung vergleicht Jahre und',
     '  Objekte (€/m², Vorjahr, Leerstand, Deckung). Salden nie selbst aus Kostenpositionen nachrechnen. Leerstandskosten',
-    '  trägt der Vermieter. Abgerechnet wird erst nach Ablauf des Jahres; Schreiben und Versand entstehen in der App.',
+    '  trägt der Vermieter. Abgerechnet wird erst nach Ablauf des Jahres. Das Schreiben je Mieter: bka_abrechnung_vorschau,',
+    '  dann bka_abrechnung_ablegen (PDF für die Post; danach den Zugang mit bka_zugang_bestaetigen) oder per E-Mail',
+    '  bka_abrechnung_versand_vorschau und bka_abrechnung_versenden (wie unten beim Versenden).',
     '  Pflegen: Ausgaben mit kostenposition_anlegen einer Kostenart zuordnen, Schlüssel, Verbrauch und Vorauszahlung',
     '  klären, bis keine Sperrgründe mehr bestehen; bka_forderungen_eintragen erst mit nur_vorschau zeigen.',
     '- Indexmiete: indexmiete_berechnen zeigen, indexanpassung_erfassen erst, wenn das Schreiben an den Mieter verschickt',
@@ -89,12 +97,16 @@ export const SERVER: ServerBeschreibung = {
     '- Schreiben (Mieterhöhungsverlangen, Mahnung, Kündigungsbestätigung) erstellt Claude im Briefbogen der App: erst',
     '  …_vorschau zeigen (Eckdaten, Sperren, Hinweise, gedruckter Text — den Brieftext im Chat wiedergeben), dann nach',
     '  Zustimmung …_ablegen; den Link zum PDF weitergeben. Das Mieterhöhungsverlangen geht per Post oder Bote raus.',
-    '- Versenden (Mahnung, Kündigungsbestätigung): erst …_versand_vorschau und dem Nutzer die Mail vollständig zeigen',
+    '- Versenden (Mahnung, Kündigungsbestätigung, Betriebskostenabrechnung): erst …_versand_vorschau und dem Nutzer die Mail vollständig zeigen',
     '  (an, Kopie, Betreff, Text, Anhang) bzw. die Postbuchung mit ihren Folgen; dann ausdrücklich fragen, ob versendet',
     '  werden soll. Erst nach seinem Ja …_versenden mit demselben freigabe_code. Ändert sich etwas, neu vorschauen. Nie',
     '  ohne Freigabe versenden, nie Empfänger außerhalb der Mieterdaten. Die fristlose Kündigung (Mahnstufe 3) braucht',
     '  die Schriftform: ausdrucken, unterschreiben, einwerfen lassen — erst danach als Post buchen (versendet_am erfragen).',
-    '- Kündigungsschreiben des Vermieters, Betriebskostenabrechnung als Schreiben, Mietvertrag als PDF, Übergabeprotokoll,',
-    '  die Vermietung einer Einheit und der Import von Kontoauszügen gehen nur in der App: https://dashboard.niimmo.de',
+    '- Kündigung durch den Vermieter: kuendigung_vorschau zeigen (Frist, Gründe, Folgen, Brieftext); die Gründe nur so,',
+    '  wie der Nutzer sie nennt — nie ergänzen oder erfinden. Erst nach seinem ausdrücklichen Ja kuendigung_aussprechen',
+    '  mit dem freigabe_code. Das Schreiben muss unterschrieben per Bote oder Einschreiben zugehen (§ 568 BGB), nie per',
+    '  Mail. Fristlos wegen Zahlungsverzug nur über die Mahnung (Stufe 3); eine Kündigung des Mieters mit kuendigung_erfassen.',
+    '- Mietvertrag als PDF, Übergabeprotokoll, die Vermietung einer Einheit und der Import von Kontoauszügen gehen nur in',
+    '  der App: https://dashboard.niimmo.de',
   ].join('\n'),
 };

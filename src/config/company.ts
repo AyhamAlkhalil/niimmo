@@ -19,7 +19,7 @@
  * Seit dem 30.11.2026 kommen Name, Anschrift, Register, Geschäftsführer und Steuernummer aus
  * `supabase/functions/_shared/firma.ts`, damit die Edge Functions (Deno) dieselben Angaben nutzen.
  */
-import { FIRMA } from "../../supabase/functions/_shared/firma.ts";
+import { ANSPRECHPARTNER, FIRMA, rechtlichesZeilen } from "../../supabase/functions/_shared/firma.ts";
 
 export const COMPANY = {
   name: FIRMA.name,
@@ -38,14 +38,8 @@ export const COMPANY = {
     return `${this.nameKurz}, ${this.strasse}, ${this.plzOrt}`;
   },
 
-  ansprechpartner: {
-    name: "Denis Baris Mikyas",
-    unterschrift: "Denis Mikyas",
-    funktion: "Geschäftsführer",
-    telefon: "05138 - 600 72 72",
-    fax: FIRMA.fax,
-    email: "mikyas@niimmo.de",
-  },
+  /** Seit 11.12.2026 in _shared/firma.ts (der MCP-Server setzt die Betriebskostenabrechnung mit) */
+  ansprechpartner: ANSPRECHPARTNER,
 
   /** Geschäftsführer in der im Handelsregister eingetragenen Reihenfolge. */
   geschaeftsfuehrer: FIRMA.geschaeftsfuehrer,
@@ -66,11 +60,6 @@ export const COMPANY = {
 
   /** Zeilen der Brieffußzeile, linke Spalte. */
   get rechtliches(): string[] {
-    return [
-      `Vertretungsberechtigte Geschäftsführer: ${this.geschaeftsfuehrer}`,
-      `Registrierung: ${this.register.nummer} | ${this.register.gericht}`,
-      `${this.gewerbeerlaubnis.grundlage} | ${this.gewerbeerlaubnis.aufsicht}`,
-      `Steuer-Nr.: ${this.steuernummer}`,
-    ];
+    return rechtlichesZeilen();
   },
 } as const;

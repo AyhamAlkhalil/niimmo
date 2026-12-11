@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { anredeDerMail, bestaetigungsMail } from '../../supabase/functions/_shared/kuendigungsbestaetigungMail';
 import { pflichtangabenText } from '../../supabase/functions/_shared/firma';
+import { vertragsfelderDerKuendigung } from '../../supabase/functions/_shared/vermieterKuendigung';
 import {
   anredeAusDatenbank,
   anredeFuerSchreiben,
@@ -428,15 +429,22 @@ describe('Kündigungsdialog führt mit der Mieterkündigung zur Bestätigung', (
 
   // Review 30.11.2026 (Folge von Befund 1.5): fristlos nur Status und Räumungsfrist, Vertragsende erst mit der Rückgabe
   it('setzt bei fristloser Kündigung raeumungsfrist_bis statt ende_datum', () => {
-    expect(dialog).toContain("{ status: 'gekuendigt' as const, raeumungsfrist_bis: vertragsende, aktualisiert_am: new Date().toISOString() }");
-    expect(dialog).toMatch(/const vertragsfelder = fristlos\s*\?/);
+    // Seit 11.12.2026 aus _shared/vermieterKuendigung.ts (Claude spricht dieselbe Kündigung aus)
+    expect(dialog).toContain('const vertragsfelder = vertragsfelderDerKuendigung(kuendigungstyp, vertragsende);');
+    const jetzt = new Date('2026-12-11T10:00:00Z');
+    expect(vertragsfelderDerKuendigung('ausserordentlich_fristlos', '2026-12-25', jetzt))
+      .toEqual({ status: 'gekuendigt', raeumungsfrist_bis: '2026-12-25', aktualisiert_am: jetzt.toISOString() });
+    expect(vertragsfelderDerKuendigung('ordentlich', '2027-03-31', jetzt))
+      .toEqual({ status: 'gekuendigt', kuendigungsdatum: '2027-03-31', ende_datum: '2027-03-31', aktualisiert_am: jetzt.toISOString() });
     expect(dialog).toMatch(/\.update\(vertragsfelder\)\s*\.eq\('id', vertragId\)\s*\.select\('id'\)/);
   });
 
   // Abnahmeprüfung 30.11.2026, Befunde 1.2 und 1.8
   it('prüft die Kündigungsfrist in beiden Reitern und verlangt bei Wohnraum ausgeführte Gründe', () => {
     expect(dialog).toContain("kuendigender: 'mieter', zugang: eingangAm");
-    expect(dialog).toContain("kuendigender: 'vermieter', zugang: zugangMieter");
+    // Kündigung durch uns: Fristen und Gründe seit 11.12.2026 aus _shared/vermieterKuendigung.ts
+    expect(dialog).toContain('const vermieterPruefungGesamt = vermieterFristSperre({');
+    expect(dialog).toContain('zugang: zugangMieter,');
     expect(dialog).toContain('|| zahlungsverzugFristlos || !!manuellSperre}');
     expect(dialog).toContain('begruendung.trim().length < MIN_BEGRUENDUNG');
     expect(dialog).not.toContain('value="Modernisierung"');

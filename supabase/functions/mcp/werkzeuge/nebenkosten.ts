@@ -66,12 +66,20 @@ export interface ObjektDaten {
 }
 
 const MIETER_SPALTEN = 'mieter:mieter_id(vorname, nachname)';
+/** Nur für das Schreiben und den Versand der Abrechnung (bkaSchreiben.ts, 11.12.2026): Adressen wie Schritt 3 */
+const MIETER_SPALTEN_KONTAKT = 'mieter:mieter_id(vorname, nachname, hauptmail, weitere_mails)';
 
 /**
  * Lädt die Daten eines Objekts für die Jahre `jahre` — dieselben Tabellen und Filter wie Schritt 3. Wachsende Tabellen
- * seitenweise (alleZeilen). Mailadressen werden nicht geladen: Claude bekommt sie hier nicht.
+ * seitenweise (alleZeilen). Mailadressen und Nachsendeanschrift nur mit `kontakt` (Schreiben und Versand der
+ * Abrechnung, bkaSchreiben.ts); die Auswertungen hier geben sie nie heraus.
  */
-export async function ladeObjektDaten(ctx: Kontext, immobilieId: string, jahre: readonly number[]): Promise<ObjektDaten> {
+export async function ladeObjektDaten(
+  ctx: Kontext,
+  immobilieId: string,
+  jahre: readonly number[],
+  optionen: { kontakt?: boolean } = {},
+): Promise<ObjektDaten> {
   const objektZeile = genauEine<ObjektDaten['objekt']>(
     await ctx.db.from('immobilien').select('id, name, adresse, strasse, hausnummer, plz, ort').eq('id', immobilieId).maybeSingle(),
     'Objekt',
@@ -86,7 +94,10 @@ export async function ladeObjektDaten(ctx: Kontext, immobilieId: string, jahre: 
       ctx.db
         .from('mietvertrag')
         .select(
-          `id, einheit_id, kaltmiete, letzte_mieterhoehung_am, betriebskosten, start_datum, ende_datum, kuendigungsdatum,
+          optionen.kontakt
+            ? `id, einheit_id, kaltmiete, letzte_mieterhoehung_am, betriebskosten, start_datum, ende_datum, kuendigungsdatum,
+           anzahl_personen, neue_anschrift, betriebskosten_modus, betriebskosten_positionen, mietvertrag_mieter(${MIETER_SPALTEN_KONTAKT})`
+            : `id, einheit_id, kaltmiete, letzte_mieterhoehung_am, betriebskosten, start_datum, ende_datum, kuendigungsdatum,
            anzahl_personen, betriebskosten_modus, betriebskosten_positionen, mietvertrag_mieter(${MIETER_SPALTEN})`,
         )
         .in('einheit_id', einheitIds)
@@ -660,7 +671,7 @@ const abrechnungBerechnen: Werkzeug = {
     'Berechnet die Betriebskostenabrechnung eines Objekts für ein Jahr genau wie Schritt 3 der App: Kosten je BetrKV-Kostenart, ' +
     'Bezugsgrößen, je Mieter und Leerstandszeitraum die Kostenanteile mit Schlüssel und Prozent, Vorauszahlungen, Saldo, ' +
     'Versand- und Fristenstand sowie die Gründe, aus denen (noch) nicht abgerechnet werden darf. Ändert nichts. ' +
-    'Das Schreiben (PDF) und der Versand entstehen in der App.',
+    'Das Schreiben je Mieter: bka_abrechnung_vorschau, Versand per E-Mail: bka_abrechnung_versand_vorschau.',
   eingabe: objekt({ immobilie_id: IMMOBILIE, jahr: JAHR('Abrechnungsjahr') }, ['immobilie_id', 'jahr']),
   rollen: NUR_ADMIN,
   schreibt: false,
