@@ -37,6 +37,14 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.30.0",
+    datum: "2026-12-16",
+    aenderungen: [
+      { art: "neu", titel: "Claude pflegt Vorlagen für Schreiben: Text der Betriebskostenabrechnung und eigene Vorlagen wie die Vermieterbescheinigung" },
+      { art: "verbessert", titel: "Betriebskostenabrechnung im Briefbogen der übrigen Schreiben, mit wählbarem Unterzeichner und Kostenübersicht im Brief" },
+    ],
+  },
+  {
     version: "1.29.0",
     datum: "2026-12-11",
     aenderungen: [

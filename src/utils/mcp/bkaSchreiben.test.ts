@@ -4,11 +4,12 @@ import { readFileSync } from 'node:fs';
 
 import { WERKZEUGE, SERVER } from '../../../supabase/functions/mcp/server.ts';
 import { Fachfehler, type Kontext } from '../../../supabase/functions/mcp/werkzeug.ts';
-import type { AbrechnungsMittel, AbrechnungsPdf } from '../../../supabase/functions/_shared/nebenkostenAbrechnungSchreiben.ts';
+import type { BriefMittel } from '../../../supabase/functions/_shared/briefbogen.ts';
+import { BKA_STARTVORLAGE } from '../../../supabase/functions/_shared/bkaVorlage.ts';
 
 // Betriebskostenabrechnung als Schreiben und Versand über Claude (11.12.2026). Gerechnet wird wie Schritt 3 (die Rechnung
 // prüft nebenkostenAbrechnung.test.ts); hier geht es um Sperren, Ablage, Freigabe-Code, den Aufruf von
-// send-nebenkostenabrechnung und den Versandnachweis.
+// send-nebenkostenabrechnung und den Versandnachweis. Seit 16.12.2026 nach der Schreibvorlage auf dem Briefbogen.
 
 type Zeile = Record<string, unknown>;
 interface Vorgang { art: string; tabelle: string; daten?: unknown }
@@ -17,9 +18,19 @@ interface Aufruf { name: string; body: Record<string, unknown> }
 const O1 = '11111111-1111-4111-8111-111111111111';
 const V1 = 'b0000000-0000-4000-8000-000000000001';
 const STICHTAG = new Date(2026, 11, 11, 12);
-const LOGO = `data:image/png;base64,${readFileSync('public/nilimmo-logo.png').toString('base64')}`;
-const mittel = (logo: string | null = LOGO): (() => Promise<AbrechnungsMittel>) =>
-  async () => ({ neuesPdf: () => new jsPDF('p', 'mm', 'a4') as unknown as AbrechnungsPdf, logo });
+const bild = (datei: string, typ: string) => `data:${typ};base64,${readFileSync(`public/brief/${datei}`).toString('base64')}`;
+const BILDER = {
+  logo: bild('niimmo-logo.png', 'image/png'),
+  ihk: bild('ihk-hannover.png', 'image/png'),
+  creditreform: bild('creditreform.jpg', 'image/jpeg'),
+};
+const mittel = (ohneBilder = false): (() => Promise<BriefMittel>) =>
+  async () => ({ neuesPdf: () => new jsPDF('p', 'mm', 'a4'), bilder: ohneBilder ? { ...BILDER, ihk: null } : BILDER });
+const STAND = '2026-12-16T10:00:00.000000+00:00';
+const vorlageZeile = (version: number, status: string, inhalt: unknown = BKA_STARTVORLAGE) => ({
+  id: `sv${version}`, schluessel: 'betriebskostenabrechnung', art: 'betriebskostenabrechnung', version, status, name: 'Betriebskostenabrechnung',
+  notiz: null, basis_version: null, kanal: 'app', created_at: STAND, updated_at: STAND, aktiviert_am: status === 'entwurf' ? null : STAND, inhalt,
+});
 
 const art = (id: string, name: string) => ({ id, name, verteilerschluessel_art: null, ist_umlagefaehig: true });
 const position = (id: string, von: string, bis: string, betrag: number, nk: ReturnType<typeof art>) => ({
@@ -31,7 +42,7 @@ const monatsmieten = (vertrag: string, betrag: number) =>
     id: `f${i}`, mietvertrag_id: vertrag, sollmonat: `2025-${String(i + 1).padStart(2, '0')}-01`, sollbetrag: betrag, typ: 'Miete', ruecklastschrift_am: null,
   }));
 
-function attrappe(o: { versand?: Zeile[]; rechte?: string[]; logo?: string | null; mieterOhneMail?: boolean; ohneMietkonto?: boolean; antwort?: (body: Record<string, unknown>) => { data: unknown; error: unknown } } = {}) {
+function attrappe(o: { versand?: Zeile[]; rechte?: string[]; ohneBilder?: boolean; vorlagen?: Zeile[]; mieterOhneMail?: boolean; ohneMietkonto?: boolean; antwort?: (body: Record<string, unknown>) => { data: unknown; error: unknown } } = {}) {
   const daten: Record<string, Zeile[]> = {
     immobilien: [{ id: O1, name: 'Objekt Test', adresse: null, strasse: 'Hauptstraße', hausnummer: '1', plz: '30159', ort: 'Hannover' }],
     einheiten: [
@@ -57,6 +68,11 @@ function attrappe(o: { versand?: Zeile[]; rechte?: string[]; logo?: string | nul
     nebenkosten_abrechnungen: (o.versand ?? []).map((z) => ({ mietvertrag_id: V1, abrechnungsjahr: 2025, ...z })),
     ki_rechte: (o.rechte ?? ['dokumente_ablegen', 'schreiben_versenden']).map((recht) => ({ user_id: 'u1', recht })),
     dokumente: [],
+    briefunterzeichner: [
+      { id: 'b1', email: 'muster@niimmo.de', kontaktname: 'Frau Maria Muster', unterschrift: 'Maria Muster', funktion: 'Hausverwaltung', telefon: '05138 - 600 72 70' },
+      { id: 'b2', email: 'chef@niimmo.de', kontaktname: 'Herr Max Chef', unterschrift: 'Max Chef', funktion: 'Geschäftsführer', telefon: '05138 - 600 72 71' },
+    ],
+    schreibvorlagen: o.vorlagen ?? [vorlageZeile(1, 'aktiv')],
   };
   const vorgaenge: Vorgang[] = [];
   const speicher: Vorgang[] = [];
@@ -131,7 +147,7 @@ function attrappe(o: { versand?: Zeile[]; rechte?: string[]; logo?: string | nul
     heute: '2026-12-11',
     stichtag: STICHTAG,
     email: 'muster@niimmo.de',
-    abrechnungsMittel: mittel(o.logo === undefined ? LOGO : o.logo),
+    briefMittel: mittel(o.ohneBilder),
   };
   return { ctx, daten, vorgaenge, speicher, aufrufe };
 }
@@ -153,7 +169,7 @@ describe('Katalog', () => {
     for (const name of ['bka_abrechnung_vorschau', 'bka_abrechnung_ablegen', 'bka_abrechnung_versand_vorschau', 'bka_abrechnung_versenden']) {
       expect(werkzeug(name).rollen, name).toEqual(['admin']);
     }
-    expect(SERVER.version).toBe('1.8.0');
+    expect(SERVER.version).toBe('1.9.0');
     expect(SERVER.hinweise).toContain('bka_abrechnung_versand_vorschau');
     expect(SERVER.hinweise).not.toContain('Betriebskostenabrechnung als Schreiben');
   });
@@ -173,7 +189,15 @@ describe('bka_abrechnung_vorschau', () => {
     expect(r.saldo).toBe(300);
     expect(r.ergebnis).toBe('Nachzahlung');
     expect(r.gefordert).toBe(300);
-    expect(String(r.zahlungsabsatz)).toContain('Ausgleich des ausgewiesenen Nachzahlungsbetrags bis spätestens');
+    // Das Anschreiben im Wortlaut der aktiven Vorlage, mit Kostenübersicht und Zahlungsfrist (Briefdatum + 30 Tage)
+    const brief = String(r.brief);
+    expect(brief).toContain('Betreff: Betriebskostenabrechnung 2025 – Hauptstraße 1, 30159 Hannover, Einheit 1');
+    expect(brief).toContain('Gartenpflege | 600,00 €');
+    expect(brief).toContain('Nachzahlung | 300,00 €');
+    expect(brief).toContain('Bitte überweisen Sie die Nachzahlung von 300,00 € bis spätestens 10. Januar 2027');
+    expect(brief).toContain('Gesamtaufstellung der Betriebskosten 2025');
+    expect(r.vorlage).toMatchObject({ schluessel: 'betriebskostenabrechnung', version: 1, status: 'aktiv' });
+    expect(r.unterzeichner).toBe('Maria Muster');
     expect(JSON.stringify(r)).not.toContain('@');
     expect(vorgaenge).toEqual([]);
     expect(speicher).toEqual([]);
@@ -212,10 +236,10 @@ describe('bka_abrechnung_ablegen', () => {
     expect(anteile.p_kostenposition_ids).toEqual(['k1', 'k2']);
   });
 
-  it('ohne Logo und ohne Recht wird nichts abgelegt', async () => {
-    const ohneLogo = attrappe({ logo: null });
-    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ohneLogo.ctx)).rejects.toThrow(/Logo/);
-    expect(ohneLogo.speicher).toEqual([]);
+  it('ohne Briefbilder und ohne Recht wird nichts abgelegt', async () => {
+    const ohneBilder = attrappe({ ohneBilder: true });
+    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ohneBilder.ctx)).rejects.toThrow(/Briefbogens/);
+    expect(ohneBilder.speicher).toEqual([]);
     const ohneRecht = attrappe({ rechte: [] });
     await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ohneRecht.ctx)).rejects.toThrow(/Recht/);
     expect(ohneRecht.speicher).toEqual([]);
@@ -306,5 +330,58 @@ describe('Versand', () => {
     const v = await werkzeug('bka_abrechnung_versand_vorschau').ausfuehren(EINGABE, ctx) as { freigabe_code: string };
     await expect(werkzeug('bka_abrechnung_versenden').ausfuehren({ ...EINGABE, freigabe_code: v.freigabe_code }, ctx)).rejects.toThrow(/unklar/);
     expect(vorgaenge.some((x) => x.tabelle === 'nebenkosten_abrechnungen')).toBe(false);
+  });
+});
+
+describe('Schreibvorlage der Abrechnung (16.12.2026)', () => {
+  it('Zusatztext, weitere Anlagen und Unterzeichner gelten nur für dieses Schreiben und gehen in den Freigabe-Code ein', async () => {
+    const { ctx } = attrappe();
+    const zusatz = { zusatztext: 'Grundlage ist die WEG-Jahresabrechnung 2025.', weitere_anlagen: ['WEG-Jahresabrechnung 2025'], unterzeichner_email: 'chef@niimmo.de' };
+    const r = await werkzeug('bka_abrechnung_vorschau').ausfuehren({ ...EINGABE, ...zusatz }, ctx) as Record<string, unknown>;
+    expect(String(r.brief)).toContain('Grundlage ist die WEG-Jahresabrechnung 2025.');
+    expect(String(r.brief)).toContain('3. WEG-Jahresabrechnung 2025');
+    expect(r.unterzeichner).toBe('Max Chef');
+    const ohne = await werkzeug('bka_abrechnung_versand_vorschau').ausfuehren(EINGABE, ctx) as { freigabe_code: string };
+    const mit = await werkzeug('bka_abrechnung_versand_vorschau').ausfuehren({ ...EINGABE, ...zusatz }, ctx) as { freigabe_code: string };
+    expect(mit.freigabe_code).not.toBe(ohne.freigabe_code);
+    // Der Code der Vorschau ohne Zusatz gilt nicht für ein Schreiben mit Zusatz
+    await expect(werkzeug('bka_abrechnung_versenden').ausfuehren({ ...EINGABE, ...zusatz, freigabe_code: ohne.freigabe_code }, ctx)).rejects.toBeInstanceOf(Fachfehler);
+  });
+
+  it('das PDF steht auf dem Briefbogen mit Unterzeichner, Anlagenvermerk und den Anlagen', async () => {
+    const { ctx, aufrufe } = attrappe();
+    const e = { ...EINGABE, zusatztext: 'Grundlage ist die WEG-Jahresabrechnung.' };
+    const v = await werkzeug('bka_abrechnung_versand_vorschau').ausfuehren(e, ctx) as { freigabe_code: string };
+    await werkzeug('bka_abrechnung_versenden').ausfuehren({ ...e, freigabe_code: v.freigabe_code }, ctx);
+    const pdf = Buffer.from(String(aufrufe[0].body.pdfBase64), 'base64').toString('latin1');
+    expect(pdf).toContain('Maria Muster');
+    expect(pdf).toContain('Anlagen');
+    expect(pdf).toContain('Gesamtaufstellung der Betriebskosten 2025');
+    expect(pdf).toContain('Einzelabrechnung 2025');
+    expect(pdf).toContain('WEG-Jahresabrechnung');
+    // Fehler bis 16.12.2026: eigener Kopf mit „— Gruppe —“, fester Unterzeichner (der Name der Geschäftsführung steht zu Recht in der Fußzeile)
+    expect(pdf).not.toContain('Gruppe \\u2014');
+  });
+
+  it('ohne aktive Vorlage entsteht nichts; ein Entwurf nur in der Vorschau', async () => {
+    const ohne = attrappe({ vorlagen: [vorlageZeile(1, 'abgeloest')] });
+    await expect(werkzeug('bka_abrechnung_vorschau').ausfuehren(EINGABE, ohne.ctx)).rejects.toThrow(/keine aktive Fassung/);
+    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ohne.ctx)).rejects.toThrow(/keine aktive Fassung/);
+    expect(ohne.speicher).toEqual([]);
+
+    const entwurf = { ...BKA_STARTVORLAGE, schlusssatz: 'Mit Dank für die gute Zusammenarbeit.' };
+    const { ctx } = attrappe({ vorlagen: [vorlageZeile(1, 'aktiv'), vorlageZeile(2, 'entwurf', entwurf)] });
+    const r = await werkzeug('bka_abrechnung_vorschau').ausfuehren({ ...EINGABE, vorlage_version: 2 }, ctx) as Record<string, unknown>;
+    expect(String(r.brief)).toContain('Mit Dank für die gute Zusammenarbeit.');
+    expect(String(r.hinweis_vorlage)).toContain('nicht aktiv');
+    const aktiv = await werkzeug('bka_abrechnung_vorschau').ausfuehren(EINGABE, ctx) as Record<string, unknown>;
+    expect(String(aktiv.brief)).not.toContain('Mit Dank');
+    expect(werkzeug('bka_abrechnung_ablegen').eingabe.properties).not.toHaveProperty('vorlage_version');
+  });
+
+  it('ein unbekannter Unterzeichner sperrt', async () => {
+    const { ctx } = attrappe();
+    await expect(werkzeug('bka_abrechnung_vorschau').ausfuehren({ ...EINGABE, unterzeichner_email: 'fremd@example.org' }, ctx))
+      .rejects.toThrow(/nicht als Unterzeichner eingetragen/);
   });
 });

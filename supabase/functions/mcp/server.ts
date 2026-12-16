@@ -12,6 +12,7 @@ import { NEBENKOSTEN_WERKZEUGE } from './werkzeuge/nebenkosten.ts';
 import { NEBENKOSTEN_SCHREIBEN } from './werkzeuge/nebenkostenSchreiben.ts';
 import { PFLEGE_WERKZEUGE } from './werkzeuge/pflege.ts';
 import { SCHREIBEN_WERKZEUGE } from './werkzeuge/schreiben.ts';
+import { SCHREIBVORLAGEN_WERKZEUGE } from './werkzeuge/schreibvorlagen.ts';
 import { VERSAND_WERKZEUGE } from './werkzeuge/versand.ts';
 import { STAMMDATEN_WERKZEUGE } from './werkzeuge/stammdaten.ts';
 import { VERTRAGS_WERKZEUGE } from './werkzeuge/vertraege.ts';
@@ -34,6 +35,7 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...STAMMDATEN_WERKZEUGE,
   ...VERTRAGSGERUEST_WERKZEUGE,
   ...SCHREIBEN_WERKZEUGE,
+  ...SCHREIBVORLAGEN_WERKZEUGE,
   ...VERSAND_WERKZEUGE,
   ...BKA_SCHREIBEN_WERKZEUGE,
   ...KUENDIGUNG_WERKZEUGE,
@@ -54,7 +56,9 @@ export const SERVER: ServerBeschreibung = {
   // Freigabe-Code, über send-mahnung und send-kuendigungsbestaetigung; Recht schreiben_versenden)
   // 1.8.0 am 11.12.2026: Betriebskostenabrechnung als Schreiben (ablegen, per E-Mail nach Freigabe-Code über
   // send-nebenkostenabrechnung) und Kündigung durch den Vermieter (Vorschau mit Freigabe-Code, aussprechen)
-  version: '1.8.0',
+  // 1.9.0 am 16.12.2026: Schreibvorlagen (Text der Betriebskostenabrechnung, eigene Vorlagen wie die
+  // Vermieterbescheinigung) als Entwurf bearbeiten und aktivieren; eigene Schreiben erstellen und ablegen
+  version: '1.9.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -93,6 +97,13 @@ export const SERVER: ServerBeschreibung = {
     '- Indexmiete: indexmiete_berechnen zeigen, indexanpassung_erfassen erst, wenn das Schreiben an den Mieter verschickt',
     '  ist (zugang_am = Tag des Zugangs). Basiszins und VPI kommen automatisch; marktdaten_korrigieren nur bei fehlendem',
     '  oder falschem Wert und nach Rückfrage.',
+    '- Schreibvorlagen bestimmen den Wortlaut der Betriebskostenabrechnung und eigener Schreiben (etwa einer',
+    '  Vermieterbescheinigung): schreibvorlagen_auflisten, schreibvorlage_bausteine (Aufbau, Platzhalter, Bedingungen),',
+    '  dann schreibvorlage_entwurf_anlegen, schreibvorlage_bearbeiten, schreibvorlage_vorschau und',
+    '  schreibvorlage_unterschiede zeigen; aktivieren erst nach ausdrücklicher Zustimmung. Ein Schreiben, für das es noch',
+    '  keine Vorlage gibt, als eigene Vorlage anlegen (inhalt mit art „eigen“ und eigenen Feldern) und mit brief_vorschau',
+    '  und brief_ablegen erstellen — nie außerhalb nachbauen. Was nur ein Schreiben betrifft (Grundlage der Kosten, weitere',
+    '  Anlagen), gehört in zusatztext und weitere_anlagen, nicht in die Vorlage.',
     '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',
     '- Schreiben (Mieterhöhungsverlangen, Mahnung, Kündigungsbestätigung) erstellt Claude im Briefbogen der App: erst',
     '  …_vorschau zeigen (Eckdaten, Sperren, Hinweise, gedruckter Text — den Brieftext im Chat wiedergeben), dann nach',

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { zahlungsfristAus } from './nebenkostenAbrechnungPdfGenerator';
+import { BKA_STARTVORLAGE } from '../../supabase/functions/_shared/bkaVorlage.ts';
+
+// Seit 16.12.2026 nach der Schreibvorlage auf dem Briefbogen
+const SATZ = {
+  vorlage: BKA_STARTVORLAGE,
+  unterzeichner: { email: 'muster@niimmo.de', kontaktname: 'Frau Maria Muster', unterschrift: 'Maria Muster', funktion: 'Hausverwaltung', telefon: '05138 - 600 72 70' },
+};
 
 describe('zahlungsfristAus', () => {
   it('setzt die Frist auf Briefdatum plus 30 Tage statt fest auf den 30. März', () => {
@@ -19,12 +26,13 @@ describe('Abrechnungs-PDF Seite 3', () => {
       abrechnungsjahr: 2025, abrechnungszeitraumVon: '01.01.2025', abrechnungszeitraumBis: '31.12.2025', nutzungVon: '01.07.2025', nutzungBis: '31.12.2025',
       kostenDetails: [{ kategorieName: 'Grundsteuer', gesamtKosten: 600, verteilerschluessel: 'qm', anteilProzent: 19.06, anteilBetrag: 114.37, einheitenGesamt: 300, ihreEinheiten: 114.37, nutzungsdauerProzent: 50.41 }],
       monatlicheVorauszahlung: 10, anzahlMonate: 6, vorauszahlungenGesamt: 60, kostenAnteilGesamt: 114.37, saldo: 54.37, abrechnungsDatum: '27.10.2026',
-    });
+    }, SATZ);
     const text = new TextDecoder('latin1').decode(new Uint8Array(await blob.arrayBuffer()));
     // 27.10.2026: Zeitanteil fehlte, Fläche ganzzahlig, Frist „30. März 2026“ (verstrichen)
     expect(text).toContain('Zeitanteil am Abrechnungszeitraum: 50,41 %');
     expect(text).toContain('114,37');
-    expect(text).toContain('26. November 2026');
+    // Im Blocksatz steht jedes Wort einzeln im PDF (Briefbogen seit 16.12.2026)
+    expect(text).toMatch(/\(26\.\) Tj[\s\S]{0,120}\(November\) Tj[\s\S]{0,120}\(2026\) Tj/);
     expect(text).not.toContain('30. M');
   });
 });
@@ -83,7 +91,7 @@ describe('Abrechnungs-PDF Rechenweg und Gutschriften (28.10.2026)', () => {
       abrechnungsjahr: 2025, abrechnungszeitraumVon: '01.01.2025', abrechnungszeitraumBis: '31.12.2025', nutzungVon: '01.01.2025', nutzungBis: '31.12.2025',
       kostenDetails: [{ betrkvNummer: '2.3', kategorieName: 'Entwässerung', gesamtKosten: 480, verteilerschluessel: 'personen', anteilProzent: 33.33, anteilBetrag: 160, einheitenGesamt: 1095, ihreEinheiten: 365, nutzungsdauerProzent: 100 }],
       monatlicheVorauszahlung: 10, anzahlMonate: 5.4838, vorauszahlungenGesamt: 54.84, kostenAnteilGesamt: 160, saldo: 105.16, abrechnungsDatum: '28.10.2026',
-    });
+    }, SATZ);
     const text = new TextDecoder('latin1').decode(new Uint8Array(await blob.arrayBuffer()));
     expect(text).toContain('Verrechnete Gutschriften der Versorger:');
     expect(text).toContain('Gutschrift -120,00');
@@ -105,7 +113,7 @@ describe('Abrechnungs-PDF: Leerstand und Ausschlussfrist (Abnahmeprüfung 30.11.
   };
   const text = async (daten: Parameters<typeof import('./nebenkostenAbrechnungPdfGenerator')['generateNebenkostenAbrechnungPdf']>[0]) => {
     const { generateNebenkostenAbrechnungPdf } = await import('./nebenkostenAbrechnungPdfGenerator');
-    const blob = await generateNebenkostenAbrechnungPdf(daten);
+    const blob = await generateNebenkostenAbrechnungPdf(daten, SATZ);
     return new TextDecoder('latin1').decode(new Uint8Array(await blob.arrayBuffer()));
   };
 

@@ -36,7 +36,7 @@ export const BETRKV_KATEGORIEN: NebenkostenKategorie[] = [
   { id: "hauswart", betrkvNummer: "2.14", name: "Hauswart", pdfName: "Kosten für den Hauswart", beschreibung: "Vergütung, Sozialbeiträge", umlagefaehig: true, schluessel: "qm" },
   { id: "antenne_kabel", betrkvNummer: "2.15", name: "Antenne/Kabel", pdfName: "K.d. Betriebs der mit einem Breitbandnetz verb.", beschreibung: "Gemeinschaftsantenne, Kabelanschluss", umlagefaehig: true, schluessel: "gleich" },
   { id: "waeschepflege", betrkvNummer: "2.16", name: "Wäschepflege", pdfName: "K.d. Betriebs der Einrichtungen für die Wäschepfl.", beschreibung: "Gemeinschaftliche Waschmaschinen", umlagefaehig: true, schluessel: "qm" },
-  { id: "sonstige_betriebskosten", betrkvNummer: "2.17", name: "Sonstige Betriebskosten", pdfName: "2.17 Sonstiges", beschreibung: "Vertraglich vereinbarte Kosten", umlagefaehig: true, schluessel: "qm" },
+  { id: "sonstige_betriebskosten", betrkvNummer: "2.17", name: "Sonstige Betriebskosten", pdfName: "Sonstige Betriebskosten", beschreibung: "Vertraglich vereinbarte Kosten", umlagefaehig: true, schluessel: "qm" },
 ];
 
 // Nicht umlagefähige Kostenarten

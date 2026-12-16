@@ -72,6 +72,8 @@ const BETREFF_Y = 92;
 /** Einzug der Aufzählung: Punkt und Text wie in der Vorlage */
 const PUNKT_X = 26.5;
 const LISTE_X = 32.5;
+/** Anlagenvermerk rechts neben der Unterschrift */
+const ANLAGEN_X = 115;
 
 const LOGO_SEITENVERHAELTNIS = 547 / 480;
 
@@ -122,12 +124,17 @@ export interface Brief {
   /** Text aus einem Eingabefeld: jede Zeile ein Absatz, eingerückte Zeilen eine Aufzählung */
   freitext(text: string): void;
   /** Betragstabelle: erste Spalte links, die übrigen rechtsbündig; bleibt mit ihrem Einleitungssatz auf einer Seite */
-  tabelle(spalten: string[], zeilen: Array<{ zellen: string[]; fett?: boolean }>, opts?: { einleitung?: string }): void;
+  tabelle(spalten: string[], zeilen: Array<{ zellen: string[]; fett?: boolean }>, opts?: { einleitung?: string; eng?: boolean }): void;
   /**
    * Schlusssatz, Grußformel, Unterschriftsraum, Name und Funktion des Unterzeichners — nie getrennt, damit keine
    * Seite nur den Gruß trägt
    */
-  schluss(opts: { satz?: string }): void;
+  schluss(opts: { satz?: string; gruss?: string; anlagen?: string[] }): void;
+  /**
+   * Hängt eine Seite ohne Briefbogen an (Anlage, z. B. die Aufstellung der Betriebskostenabrechnung, seit 16.12.2026):
+   * kleines Logo und rote Linie wie auf Folgeseiten, keine Fußzeile. Liefert das Dokument und die erste freie Grundlinie.
+   */
+  anlage(): { doc: PdfDokument; y: number };
   /** Fußzeilen und Seitenzahlen setzen, PDF liefern. */
   fertig(): Blob;
 }
@@ -203,6 +210,8 @@ export function beginneBrief(doc: PdfDokument, bilder: Briefbilder, kopf: Briefk
   let y = 0;
   let blockAmSeitenanfang = true;
   let letzterBlockListe = false;
+  /** Seiten des Briefs; danach folgen Anlagen (null: keine) */
+  let briefSeiten: number | null = null;
 
   function schrift(groesse: number, stil: 'normal' | 'bold' = 'normal', farbe: RGB = SCHWARZ): void {
     doc.setFont('helvetica', stil);
@@ -387,8 +396,10 @@ export function beginneBrief(doc: PdfDokument, bilder: Briefbilder, kopf: Briefk
       }
     },
 
-    tabelle(spalten, zeilen, { einleitung } = {}) {
-      const abstand = ZEILE * 1.3;
+    tabelle(spalten, zeilen, { einleitung, eng = false } = {}) {
+      // eng: Zeilenabstand wie im Text (Kostenübersicht der Betriebskostenabrechnung, 16.12.2026)
+      const abstand = eng ? ZEILE * 1.15 : ZEILE * 1.3;
+      const linieUnter = eng ? 1.3 : 1.8;
       schrift(SCHRIFT);
       const einleitungZeilen = einleitung ? (doc.splitTextToSize(druck(einleitung), BREITE) as string[]) : [];
       if (!blockAmSeitenanfang) y += letzterBlockListe ? ZEILE / 2 : ZEILE;
@@ -414,22 +425,30 @@ export function beginneBrief(doc: PdfDokument, bilder: Briefbilder, kopf: Briefk
         });
       };
       zeileSetzenTabelle(spalten, true);
-      linie(y + 1.8);
+      linie(y + linieUnter);
       zeilen.forEach((zeile, i) => {
         y += abstand;
         // Summenzeilen trennt eine Linie vom Rest
-        if (zeile.fett && i > 0 && !zeilen[i - 1].fett) linie(y - abstand + 1.8);
+        if (zeile.fett && i > 0 && !zeilen[i - 1].fett) linie(y - abstand + linieUnter);
         zeileSetzenTabelle(zeile.zellen, !!zeile.fett);
       });
       y += ZEILE;
     },
 
-    schluss({ satz }) {
+    schluss({ satz, gruss = 'Mit freundlichem Gruß', anlagen = [] }) {
       const { unterschrift, funktion } = kopf.unterzeichner;
       schrift(SCHRIFT);
       const satzZeilen = satz ? (doc.splitTextToSize(druck(satz), BREITE) as string[]) : [];
-      // Satz, Leerzeile, Gruß, drei Leerzeilen für die Unterschrift (DIN 5008), Name, Funktion
-      const hoehe = (satzZeilen.length ? satzZeilen.length * ZEILE + ZEILE : 0) + 4 * ZEILE + 4;
+      // Anlagenvermerk (16.12.2026) rechts neben Gruß und Unterschrift, in 9 pt wie in der Fassung des Kunden
+      let anlagenZeilen: string[] = [];
+      if (anlagen.length) {
+        schrift(9);
+        anlagenZeilen = ['Anlagen:', ...anlagen.flatMap((a, i) => doc.splitTextToSize(druck(`${i + 1}. ${a}`), RECHTS - ANLAGEN_X) as string[])];
+        schrift(SCHRIFT);
+      }
+      // Satz, Leerzeile, Gruß, drei Leerzeilen für die Unterschrift (DIN 5008), Name, Funktion — daneben die Anlagen
+      const hoehe = (satzZeilen.length ? satzZeilen.length * ZEILE + ZEILE : 0) +
+        Math.max(4 * ZEILE + 4, anlagenZeilen.length ? (anlagenZeilen.length - 1) * 4 : 0);
       if (!blockAmSeitenanfang) y += letzterBlockListe ? ZEILE / 2 : ZEILE;
       // y + hoehe ist genau die Grundlinie der Funktionszeile
       if (y + hoehe > MAX_Y) folgeseite();
@@ -439,21 +458,34 @@ export function beginneBrief(doc: PdfDokument, bilder: Briefbilder, kopf: Briefk
         y += ZEILE;
       });
       if (satzZeilen.length) y += ZEILE;
-      doc.text('Mit freundlichem Gruß', LINKS, y);
+      doc.text(druck(gruss), LINKS, y);
+      const grussY = y;
       y += 4 * ZEILE;
       doc.text(druck(unterschrift), LINKS, y);
       y += 4;
       schrift(8);
       doc.text(druck(funktion), LINKS, y);
+      if (anlagenZeilen.length) {
+        schrift(9);
+        anlagenZeilen.forEach((zeile, i) => doc.text(zeile, ANLAGEN_X, grussY + i * 4));
+        y = Math.max(y, grussY + (anlagenZeilen.length - 1) * 4);
+      }
       blockAmSeitenanfang = false;
       letzterBlockListe = false;
+    },
+
+    anlage() {
+      if (briefSeiten === null) briefSeiten = doc.getNumberOfPages();
+      folgeseite();
+      return { doc, y: FOLGESEITE_Y };
     },
 
     fertig() {
       const seiten = doc.getNumberOfPages();
       for (let seite = 1; seite <= seiten; seite++) {
         doc.setPage(seite);
-        fusszeile(doc, bilder);
+        // Anlagen tragen keine Fußzeile des Briefbogens, aber die Seitenzahl
+        if (briefSeiten === null || seite <= briefSeiten) fusszeile(doc, bilder);
         if (seite > 1) {
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(7);

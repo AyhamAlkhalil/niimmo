@@ -2725,6 +2725,61 @@ export type Database = {
         }
         Relationships: []
       }
+      schreibvorlagen: {
+        Row: {
+          aktiviert_am: string | null
+          aktiviert_von: string | null
+          art: string
+          basis_version: number | null
+          created_at: string
+          erstellt_von: string | null
+          id: string
+          inhalt: NonNullable<Json>
+          kanal: string
+          name: string | null
+          notiz: string | null
+          schluessel: string
+          status: string
+          updated_at: string
+          version: number
+        }
+        ComputedFields: never
+        Insert: {
+          aktiviert_am?: string | null
+          aktiviert_von?: string | null
+          art: string
+          basis_version?: number | null
+          created_at?: string
+          erstellt_von?: string | null
+          id?: string
+          inhalt: NonNullable<Json>
+          kanal?: string
+          name?: never
+          notiz?: string | null
+          schluessel: string
+          status?: string
+          updated_at?: string
+          version: number
+        }
+        Update: {
+          aktiviert_am?: string | null
+          aktiviert_von?: string | null
+          art?: string
+          basis_version?: number | null
+          created_at?: string
+          erstellt_von?: string | null
+          id?: string
+          inhalt?: NonNullable<Json>
+          kanal?: string
+          name?: never
+          notiz?: string | null
+          schluessel?: string
+          status?: string
+          updated_at?: string
+          version?: number
+        }
+        Relationships: []
+      }
       sollstellung_monate: {
         Row: {
           created_at: string
@@ -3621,6 +3676,14 @@ export type Database = {
       replace_kostenposition_anteile: {
         Args: { p_anteile: Json; p_kostenposition_ids: string[] }
         Returns: number
+      }
+      schreibvorlage_aktivieren: {
+        Args: { p_schluessel: string; p_stand: string; p_version: number }
+        Returns: Json
+      }
+      schreibvorlage_stilllegen: {
+        Args: { p_schluessel: string; p_version: number }
+        Returns: Json
       }
       show_limit: { Args: Record<PropertyKey, never>; Returns: number }
       show_trgm: { Args: { "": string }; Returns: string[] }

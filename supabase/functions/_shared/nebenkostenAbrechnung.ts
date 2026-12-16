@@ -91,6 +91,8 @@ export interface MieterAbrechnung {
   mieterEmails: string[];
   empfaengerAdresse: string[];
   einheitName: string;
+  /** Einheitentyp (Wohnraum oder Gewerbe entscheidet über § 556 BGB im Schreiben, 16.12.2026) */
+  einheitentyp: string | null;
   periode: Nutzungsperiode;
   anzahlMonate: number;
   monatlicheVorauszahlung: number;
@@ -422,6 +424,7 @@ export function berechneNebenkostenabrechnung(e: AbrechnungsEingabe): Nebenkoste
       mieterEmails: isLeerstand ? [] : mieterEmails,
       empfaengerAdresse,
       einheitName: einheitBezeichnung(einheit, einheitId),
+      einheitentyp: einheit?.einheitentyp ?? null,
       periode,
       anzahlMonate: vorauszahlung.monate,
       monatlicheVorauszahlung,

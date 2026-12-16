@@ -1,8 +1,12 @@
-// Betriebskostenabrechnung als PDF (drei Seiten: Anschreiben, Gesamtaufstellung, Einzelabrechnung). Seit 11.12.2026 in
-// _shared (vorher src/utils/nebenkostenAbrechnungPdfGenerator.ts): Der MCP-Server erstellt dieselbe Abrechnung für Claude.
-// jsPDF und das Logo kommen als AbrechnungsMittel von außen. Ohne Bibliotheksimporte.
-import { ANSPRECHPARTNER, anschriftEinzeilig, FIRMA, rechtlichesZeilen } from './firma.ts';
-import type { PdfDokument } from './briefbogen.ts';
+// Betriebskostenabrechnung als PDF: Anschreiben auf dem Briefbogen, dahinter als Anlagen Gesamtaufstellung und
+// Einzelabrechnung. Seit 11.12.2026 in _shared (vorher src/utils/nebenkostenAbrechnungPdfGenerator.ts): Der MCP-Server
+// erstellt dieselbe Abrechnung für Claude. Seit 16.12.2026 steht der Text des Anschreibens, die Fußnoten und welche
+// Anlagen mitgehen in einer Schreibvorlage (bkaVorlage.ts, Tabelle schreibvorlagen) — vorher fest hier im Code, mit
+// eigenem Kopf („— Gruppe —“), fester Unterschrift und Orange statt des Briefbogens der Kundenvorlage.
+// jsPDF und die Bilder kommen als BriefMittel von außen. Ohne Bibliotheksimporte.
+import { beginneBrief, type Brief, type BriefMittel, type PdfDokument, type Unterzeichner } from './briefbogen.ts';
+import { abrechnungsKontext, BKA_KATALOG, euro, vorauszahlungsRechnung, zahlungsfristAus } from './bkaVorlage.ts';
+import { rendereVorlage, setzeBrieftext, type GerendertesSchreiben, type Schreibvorlage } from './schreibvorlage.ts';
 import {
   bezugsgroesseFuerSchluessel,
   berechneAnteil,
@@ -24,6 +28,8 @@ import {
   type NebenkostenAbrechnung,
 } from './nebenkostenAbrechnung.ts';
 
+export { zahlungsfristAus };
+
 /** Was der Satz der Abrechnung über PdfDokument hinaus braucht: gefüllte Kopfzeilen und umbrochener Text */
 export interface AbrechnungsPdf extends Omit<PdfDokument, 'text'> {
   setFillColor(r: number, g: number, b: number): unknown;
@@ -31,11 +37,14 @@ export interface AbrechnungsPdf extends Omit<PdfDokument, 'text'> {
   text(text: string | string[], x: number, y: number, optionen?: { align?: 'left' | 'center' | 'right' | 'justify'; maxWidth?: number }): unknown;
 }
 
-export interface AbrechnungsMittel {
-  /** new jsPDF('p', 'mm', 'a4') */
-  neuesPdf: () => AbrechnungsPdf;
-  /** Logo als Data-URL (public/nilimmo-logo.png); null druckt ohne Logo */
-  logo: string | null;
+/**
+ * Was das Setzen außer den Daten braucht: Vorlage (aktive Fassung oder ein Entwurf zur Vorschau), wer unterzeichnet,
+ * und Anlagen, die nur dieses eine Schreiben nennt (z. B. „Einzelabrechnung der WEG“).
+ */
+export interface AbrechnungsSatz {
+  vorlage: Schreibvorlage;
+  unterzeichner: Unterzeichner;
+  weitereAnlagen?: string[];
 }
 
 export interface NebenkostenKostenDetail {
@@ -67,6 +76,12 @@ export interface NebenkostenImmobilieKostenRow {
 
 export interface NebenkostenAbrechnungPdfData {
   immobilieAdresse: string;
+  /** Name des Objekts in der Verwaltung (Platzhalter objekt_name, seit 16.12.2026) */
+  objektName?: string;
+  /** Einheitentyp: Wohnraum oder Gewerbe entscheidet über § 556 BGB in der Vorlage (seit 16.12.2026) */
+  einheitentyp?: string | null;
+  /** Text, der nur in diesem Schreiben steht (Platzhalter zusatztext) */
+  zusatztext?: string | null;
 
   // Seite 1 – Anschreiben
   /** Alle Vertragspartner, zusammengefasst. */
@@ -120,10 +135,12 @@ export interface NebenkostenAbrechnungPdfData {
 
 // ─── Konstanten ────────────────────────────────────────────────────────────────
 
-const ORANGE: [number, number, number] = [213, 84, 38];
-const DARK: [number, number, number] = [30, 30, 30];
-const GRAY: [number, number, number] = [120, 120, 120];
-const LIGHT: [number, number, number] = [245, 245, 245];
+// Farben des Briefbogens (briefbogen.ts): Bis 16.12.2026 standen die Tabellen in Orange auf eigenem Kopf
+const DARK: [number, number, number] = [51, 51, 51];
+const GRAY: [number, number, number] = [110, 110, 110];
+const LIGHT: [number, number, number] = [242, 242, 242];
+const KOPF: [number, number, number] = [225, 225, 225];
+const ROT: [number, number, number] = [255, 0, 0];
 
 const SCHLUESSEL_LABEL: Record<string, string> = {
   qm: 'Wohnfläche',
@@ -252,191 +269,53 @@ export function monateText(monate: number): string {
 
 // ─── PDF-Generator ──────────────────────────────────────────────────────────────
 
-/**
- * Setzt die Abrechnung (drei Seiten). Seit 11.12.2026 hier statt in src/utils: Der MCP-Server setzt sie mit denselben
- * Bytes; jsPDF und das Logo kommen von außen (App: generateNebenkostenAbrechnungPdf, Server: mcp/briefmittel.ts).
- */
-export function nebenkostenAbrechnungSetzen(data: NebenkostenAbrechnungPdfData, mittel: AbrechnungsMittel): Blob {
-  const doc = mittel.neuesPdf();
-  const logo = mittel.logo;
-  const PW = 210;
-  const ML = 15;
-  const MR = 15;
-  const CW = PW - ML - MR;
-
-  seite1(doc, data, logo, PW, ML, MR, CW);
-
-  doc.addPage();
-  seite2(doc, data, PW, ML, MR, CW);
-
-  doc.addPage();
-  seite3(doc, data, logo, PW, ML, MR, CW);
-
-  return doc.output('blob');
+/** Die Vorlage für dieses Schreiben, mit Platzhaltern gefüllt (auch für die Vorschau im Chat) */
+export function abrechnungsSchreiben(data: NebenkostenAbrechnungPdfData, vorlage: Schreibvorlage): GerendertesSchreiben {
+  return rendereVorlage(vorlage, abrechnungsKontext({ ...data, mitGutschriften: gutschriftZeilen(data.immobilieKosten).length > 0 }), BKA_KATALOG);
 }
 
-// ─── Seite 1: Anschreiben ────────────────────────────────────────────────────
+/** Zeilen der Kostenübersicht im Brief: je Kostenart Ihr Anteil, Summe, Vorauszahlungen, Ergebnis */
+export function kostenuebersichtZeilen(data: NebenkostenAbrechnungPdfData): Array<{ zellen: string[]; fett?: boolean }> {
+  const zeilen: Array<{ zellen: string[]; fett?: boolean }> = data.kostenDetails
+    .filter((k) => k.anteilBetrag > 0.005)
+    .map((k) => ({ zellen: [k.betrkvNummer ? `${k.betrkvNummer} ${k.kategorieName}` : k.kategorieName, euro(k.anteilBetrag)] }));
+  zeilen.push({ zellen: ['Ihre Kosten gesamt', euro(data.kostenAnteilGesamt)], fett: true });
+  zeilen.push({ zellen: [`abzüglich Vorauszahlungen (${vorauszahlungsRechnung(data)})`, `– ${euro(data.vorauszahlungenGesamt)}`] });
+  const s = data.saldo;
+  zeilen.push({ zellen: [s > 0.01 ? 'Nachzahlung' : s < -0.01 ? 'Guthaben' : 'Ausgeglichen', euro(Math.abs(s) < 0.01 ? 0 : Math.abs(s))], fett: true });
+  return zeilen;
+}
 
-function seite1(
-  doc: AbrechnungsPdf,
-  data: NebenkostenAbrechnungPdfData,
-  logo: string | null,
-  PW: number,
-  ML: number,
-  MR: number,
-  CW: number
-) {
-  const FOOTER_Y = 272;
-
-  if (logo) {
-    doc.addImage(logo, 'PNG', PW / 2 - 22, 8, 44, 14);
-  }
-
-  doc.setFontSize(8);
-  doc.setTextColor(...GRAY);
-  doc.setFont('helvetica', 'normal');
-  doc.text('— Gruppe —', PW / 2, 25, { align: 'center' });
-
-  doc.setDrawColor(...ORANGE);
-  doc.setLineWidth(0.6);
-  doc.line(ML, 28, PW - MR, 28);
-
-  let y = 36;
-
-  // Absender-Zeile (klein, unterstrichen)
-  doc.setFontSize(7);
-  doc.setTextColor(...GRAY);
-  doc.text(anschriftEinzeilig(), ML, y);
-  doc.setDrawColor(...GRAY);
-  doc.setLineWidth(0.2);
-  doc.line(ML, y + 1, ML + 120, y + 1);
-
-  y += 9;
-
-  // Empfängerblock: Name aller Vertragspartner + Zustelladresse
-  doc.setFontSize(10);
-  doc.setTextColor(...DARK);
-  doc.setFont('helvetica', 'bold');
-  const nameZeilen = doc.splitTextToSize(data.empfaengerName, 100);
-  doc.text(nameZeilen, ML, y);
-  y += nameZeilen.length * 5;
-
-  doc.setFont('helvetica', 'normal');
-  data.empfaengerAdresse.forEach(zeile => {
-    doc.text(zeile, ML, y);
-    y += 5;
+/**
+ * Setzt die Abrechnung: Anschreiben nach der Vorlage auf dem Briefbogen, danach die Anlagen, die die Vorlage einschaltet.
+ * App: generateNebenkostenAbrechnungPdf, Server: bkaSchreiben.ts — beide mit dieser Funktion.
+ */
+export function nebenkostenAbrechnungSetzen(data: NebenkostenAbrechnungPdfData, mittel: BriefMittel, satz: AbrechnungsSatz): Blob {
+  const s = abrechnungsSchreiben(data, satz.vorlage);
+  const brief = beginneBrief(mittel.neuesPdf(), mittel.bilder, {
+    name: data.empfaengerName,
+    zeilen: data.empfaengerAdresse,
+    datum: data.abrechnungsDatum,
+    betreff: s.betreff,
+    unterzeichner: satz.unterzeichner,
   });
+  setzeBrieftext(brief, s, {
+    kostenuebersicht: (b: Brief, titel?: string) => b.tabelle(['Kostenart', 'Ihr Anteil'], kostenuebersichtZeilen(data), { einleitung: titel, eng: true }),
+  }, { anlagen: satz.weitereAnlagen });
 
-  // Kontakt-Box rechts
-  const kontaktX = 130;
-  doc.setFontSize(7.5);
-  doc.setTextColor(...GRAY);
-  doc.text('Rückfragen richten Sie bitte an:', kontaktX, 37);
-  doc.setFontSize(8.5);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...DARK);
-  doc.text(ANSPRECHPARTNER.name, kontaktX, 43);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.setTextColor(...GRAY);
-  doc.text(`Tel.  ${ANSPRECHPARTNER.telefon}`, kontaktX, 49);
-  doc.text(`Fax  ${ANSPRECHPARTNER.fax}`, kontaktX, 54);
-  doc.text(`${FIRMA.strasse}, ${FIRMA.plzOrt}`, kontaktX, 59);
-  doc.text(ANSPRECHPARTNER.email, kontaktX, 64);
-
-  y = Math.max(y, 72) + 3;
-
-  doc.setFontSize(9.5);
-  doc.setTextColor(...DARK);
-  doc.setFont('helvetica', 'normal');
-  doc.text(`${FIRMA.ort}, ${data.abrechnungsDatum}`, PW - MR, y, { align: 'right' });
-
-  y += 12;
-
-  // Betreff
-  doc.setFontSize(10.5);
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(...DARK);
-  doc.text(`MV ${data.immobilieAdresse} – ${data.einheitBezeichnung}`, ML, y, { maxWidth: CW });
-  y += 6;
-  doc.text(`Betriebskostenabrechnung ${data.abrechnungsjahr}`, ML, y);
-
-  y += 10;
-
-  doc.setFontSize(10);
-  doc.setFont('helvetica', 'normal');
-  doc.text('Sehr geehrte Damen und Herren,', ML, y);
-
-  y += 8;
-
-  const p1 = doc.splitTextToSize(
-    `anliegend erhalten Sie die Betriebskostenabrechnung für das Kalenderjahr ${data.abrechnungsjahr}. ` +
-    `Der Abrechnungszeitraum umfasst den Zeitraum vom ${data.abrechnungszeitraumVon} bis ${data.abrechnungszeitraumBis}. ` +
-    `Ihr persönlicher Nutzungszeitraum lag vom ${data.nutzungVon} bis ${data.nutzungBis}.`,
-    CW
-  );
-  doc.text(p1, ML, y);
-  y += p1.length * 5.5 + 5;
-
-  const isNachzahlung = data.saldo > 0.01;
-  const isGuthaben = data.saldo < -0.01;
-  const deadline = zahlungsfristAus(data.abrechnungsDatum);
-
-  let p2Text =
-    'Die Abrechnung wurde nach bestem Wissen und Gewissen sowie auf Grundlage der uns vorliegenden ' +
-    'Unterlagen erstellt. ';
-  if (isGuthaben) {
-    p2Text += 'Das ausgewiesene Guthaben wird Ihnen umgehend überwiesen.';
-  } else if (isNachzahlung) {
-    p2Text += nachzahlungAbsatz(data.saldo, data.nachzahlungGefordert, deadline, data.nachzahlungHinweis);
-  } else {
-    p2Text += 'Vorauszahlungen und Kosten gleichen sich aus, es ergibt sich kein Saldo.';
+  const PW = 210;
+  const ML = 20;
+  const MR = 20;
+  const CW = PW - ML - MR;
+  if (s.einstellungen.gesamtaufstellung) {
+    const { doc, y } = brief.anlage();
+    seite2(doc as unknown as AbrechnungsPdf, data, y, s, PW, ML, MR, CW);
   }
-
-  const p2 = doc.splitTextToSize(p2Text, CW);
-  doc.text(p2, ML, y);
-  y += p2.length * 5.5 + 5;
-
-  const p3 = doc.splitTextToSize(
-    'Für Rückfragen zur Abrechnung oder zu den einzelnen Positionen stehen wir Ihnen ' +
-    'selbstverständlich gerne zur Verfügung. Die zugrunde liegenden Belege können Sie nach ' +
-    'Terminvereinbarung in unseren Geschäftsräumen einsehen.',
-    CW
-  );
-  doc.text(p3, ML, y);
-  y += p3.length * 5.5 + 12;
-
-  doc.text('Mit freundlichem Gruß', ML, y);
-  y += 18;
-
-  doc.setDrawColor(180, 180, 180);
-  doc.setLineWidth(0.3);
-  doc.line(ML, y, ML + 55, y);
-  y += 4;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.text(ANSPRECHPARTNER.unterschrift, ML, y);
-  y += 4;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(...GRAY);
-  doc.text(ANSPRECHPARTNER.funktion, ML, y);
-
-  doc.setDrawColor(...ORANGE);
-  doc.setLineWidth(0.6);
-  doc.line(ML, FOOTER_Y - 4, PW - MR, FOOTER_Y - 4);
-
-  doc.setFontSize(6.5);
-  doc.setTextColor(...GRAY);
-  doc.setFont('helvetica', 'normal');
-  rechtlichesZeilen().forEach((line, i) => {
-    doc.text(line, ML, FOOTER_Y + i * 4);
-  });
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.setTextColor(...ORANGE);
-  doc.text('IHK', PW - MR - 28, FOOTER_Y + 4);
-  doc.text('Creditreform', PW - MR, FOOTER_Y + 4, { align: 'right' });
+  if (s.einstellungen.einzelabrechnung) {
+    const { doc, y } = brief.anlage();
+    seite3(doc as unknown as AbrechnungsPdf, data, y, s, PW, ML, MR, CW);
+  }
+  return brief.fertig();
 }
 
 // ─── Seite 2: Gesamtaufstellung ───────────────────────────────────────────────
@@ -444,17 +323,19 @@ function seite1(
 function seite2(
   doc: AbrechnungsPdf,
   data: NebenkostenAbrechnungPdfData,
+  startY: number,
+  schreiben: GerendertesSchreiben,
   PW: number,
   ML: number,
   MR: number,
   CW: number
 ) {
-  let y = 15;
+  let y = startY;
 
   doc.setFontSize(14);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(...DARK);
-  doc.text(`Betriebskostenabrechnung ${data.abrechnungsjahr}`, ML, y);
+  doc.text(`Gesamtaufstellung der Betriebskosten ${data.abrechnungsjahr}`, ML, y);
 
   y += 6;
   doc.setFontSize(9.5);
@@ -483,14 +364,15 @@ function seite2(
 
   y += 8;
 
-  const colX = [ML, ML + 100, ML + 134, ML + 158];
+  // Betrag endet bei ML + 140, Einheiten am rechten Rand (16.12.2026: Kopfzeilen überlappten bei 170 mm Breite)
+  const colX = [ML, ML + 82, ML + 113, ML + 143];
   const headerH = 7;
-  doc.setFillColor(...ORANGE);
+  doc.setFillColor(...KOPF);
   doc.rect(ML, y - 5, CW, headerH, 'F');
 
   doc.setFontSize(8.5);
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(255, 255, 255);
+  doc.setTextColor(...DARK);
   doc.text('KOSTENART', colX[0] + 2, y);
   doc.text('Verteilerschlüssel', colX[1] + 2, y);
   doc.text('Betrag gesamt', colX[2] + 27, y, { align: 'right' });
@@ -501,8 +383,13 @@ function seite2(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
 
+  // Seit 16.12.2026 nur Kostenarten mit Kosten, außer die Vorlage verlangt alle 17 (Einstellung alle_kostenarten):
+  // Die Liste mit vierzehn Strichen war das, was der Kunde in seiner eigenen Fassung als Erstes gestrichen hat
+  const zeilen = schreiben.einstellungen.alle_kostenarten
+    ? data.immobilieKosten
+    : data.immobilieKosten.filter((r) => Math.abs(r.betragGesamt) > 0.005 || (r.gutschriften ?? 0) < -0.005);
   let shade = false;
-  data.immobilieKosten.forEach(row => {
+  zeilen.forEach(row => {
     if (shade) {
       doc.setFillColor(...LIGHT);
       doc.rect(ML, y - 4, CW, 6, 'F');
@@ -510,7 +397,7 @@ function seite2(
     shade = !shade;
 
     doc.setTextColor(...DARK);
-    doc.text(`${row.betrkvNummer}  ${row.name}`, colX[0] + 2, y, { maxWidth: 96 });
+    doc.text(`${row.betrkvNummer}  ${row.name}`, colX[0] + 2, y, { maxWidth: 79 });
 
     doc.setTextColor(...GRAY);
     doc.text(SCHLUESSEL_LABEL[row.verteilerschluessel] || row.verteilerschluessel, colX[1] + 2, y);
@@ -524,8 +411,8 @@ function seite2(
     y += 6;
   });
 
-  doc.setDrawColor(...ORANGE);
-  doc.setLineWidth(0.5);
+  doc.setDrawColor(...ROT);
+  doc.setLineWidth(0.3);
   doc.line(ML, y, PW - MR, y);
   y += 5;
   doc.setFont('helvetica', 'bold');
@@ -538,13 +425,12 @@ function seite2(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);
   doc.setTextColor(...GRAY);
-  const hinweis = doc.splitTextToSize(
-    'Jahresübergreifende Rechnungen (z. B. Heizperioden) sind zeitanteilig mit dem auf diesen ' +
-    'Abrechnungszeitraum entfallenden Anteil berücksichtigt.',
-    CW
-  );
-  doc.text(hinweis, ML, y);
-  y += hinweis.length * 3.5 + 2;
+  // Text aus der Vorlage (texte.hinweis_gesamtaufstellung); leer = kein Hinweis
+  if (schreiben.texte.hinweis_gesamtaufstellung) {
+    const hinweis = doc.splitTextToSize(schreiben.texte.hinweis_gesamtaufstellung, CW);
+    doc.text(hinweis, ML, y);
+    y += hinweis.length * 3.5 + 2;
+  }
 
   // Leerstand im Personenschlüssel (30.11.2026): Sein Anteil steckt im Nenner und bleibt beim Vermieter
   const leerstand = leerstandHinweis(data.leerstandPersonentage);
@@ -575,22 +461,19 @@ function seite2(
 function seite3(
   doc: AbrechnungsPdf,
   data: NebenkostenAbrechnungPdfData,
-  logo: string | null,
+  startY: number,
+  schreiben: GerendertesSchreiben,
   PW: number,
   ML: number,
   MR: number,
   CW: number
 ) {
-  let y = 15;
+  let y = startY;
 
   doc.setFontSize(14);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(...DARK);
-  doc.text(`Betriebskostenabrechnung ${data.abrechnungsjahr}`, ML, y);
-
-  if (logo) {
-    doc.addImage(logo, 'PNG', PW - MR - 34, y - 10, 34, 11);
-  }
+  doc.text(`Einzelabrechnung ${data.abrechnungsjahr}`, ML, y);
 
   y += 6;
   doc.setFontSize(9.5);
@@ -601,7 +484,7 @@ function seite3(
   y += 8;
 
   const metaL: [string, string][] = [
-    ['Wohneinheit', data.einheitBezeichnung],
+    ['Einheit', data.einheitBezeichnung],
     ['Nutzer', data.mieterName],
     ['Nutzerzahl', data.anzahlPersonen === null ? '—' : `${data.anzahlPersonen} Person(en)`],
     ['Personentage', zahlOderStrich(data.personentageEinheit)],
@@ -643,19 +526,19 @@ function seite3(
 
   y = Math.max(y, yr) + 6;
 
-  // Kostentabelle: Kostenart | Verteil. | Betrag | Einh.ges. | Preis/E | Ihre Einh. | Kosten
-  const cW = [58, 19, 22, 19, 17, 14, 21];
+  // Kostentabelle: Kostenart | Verteil. | Betrag | Einh.ges. | Preis/E | Ihre Einh. | Kosten (170 mm wie der Brief)
+  const cW = [48, 19, 22, 19, 19, 21, 22];
   const cx: number[] = [];
   let acc = ML;
   cW.forEach(w => { cx.push(acc); acc += w; });
 
   const headerH = 7;
-  doc.setFillColor(...ORANGE);
+  doc.setFillColor(...KOPF);
   doc.rect(ML, y - 5, CW, headerH, 'F');
 
   doc.setFontSize(7.5);
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(255, 255, 255);
+  doc.setTextColor(...DARK);
   doc.text('KOSTENART', cx[0] + 1, y);
   doc.text('Verteil.', cx[1] + 1, y);
   doc.text('Betrag ges.', cx[2] + cW[2], y, { align: 'right' });
@@ -718,8 +601,8 @@ function seite3(
     y += 5.5;
   });
 
-  doc.setDrawColor(...ORANGE);
-  doc.setLineWidth(0.5);
+  doc.setDrawColor(...ROT);
+  doc.setLineWidth(0.3);
   doc.line(ML, y, PW - MR, y);
   y += 5;
 
@@ -815,36 +698,13 @@ function seite3(
 
   y += 10;
 
-  // Fußnote
-  doc.setFontSize(7);
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(...GRAY);
-  const mitGutschrift = gutschriftZeilen(data.immobilieKosten).length > 0;
-  const fn = doc.splitTextToSize(
-    'Umlage nach § 2 Betriebskostenverordnung. Der Verteilerschlüssel ist je Kostenart in der ' +
-    'Spalte „Verteil." ausgewiesen; bei unterjährigem Nutzungswechsel erfolgt die Umlage ' +
-    'zeitanteilig. ' +
-    (mitGutschrift
-      ? 'Gutschriften der Versorger sind in „Betrag ges." bereits abgezogen; die Gesamtaufstellung ' +
-        'weist sie je Kostenart aus. '
-      : '') +
-    'Gemäß § 556 BGB haben Sie das Recht, die Belege einzusehen. Einwendungen sind ' +
-    'innerhalb von 12 Monaten nach Zugang dieser Abrechnung geltend zu machen (§ 556 Abs. 3 BGB).',
-    CW
-  );
-  doc.text(fn, ML, y);
-}
-
-/**
- * Zahlungsfrist der Nachzahlung: Briefdatum (TT.MM.JJJJ) plus 30 Tage, wie Mail und BKA-Forderung.
- * Bis zum 27.10.2026 stand fest „30. März des Folgejahres“ — eine heute erstellte Abrechnung 2025
- * verlangte Zahlung bis zu einem schon verstrichenen Tag, die Mail nannte 30 Tage.
- */
-export function zahlungsfristAus(briefdatum: string): string {
-  const [t, m, j] = (briefdatum || '').split('.').map(Number);
-  const basis = t && m && j ? new Date(j, m - 1, t) : new Date();
-  const frist = new Date(basis.getFullYear(), basis.getMonth(), basis.getDate() + 30);
-  return frist.toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' });
+  // Fußnote aus der Vorlage (texte.fussnote_einzelabrechnung); seit 16.12.2026 bei Gewerbe ohne § 556 BGB
+  if (schreiben.texte.fussnote_einzelabrechnung) {
+    doc.setFontSize(7);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(...GRAY);
+    doc.text(doc.splitTextToSize(schreiben.texte.fussnote_einzelabrechnung, CW), ML, y);
+  }
 }
 
 // ─── Daten des Schreibens und Anteile je Kostenposition ─────────────────────────
@@ -875,7 +735,7 @@ function personentageDerPeriode(r: NebenkostenAbrechnung, periode: Nutzungsperio
 export function abrechnungPdfDaten(
   r: NebenkostenAbrechnung,
   abrechnung: MieterAbrechnung,
-  o: { objektAdresse: string; forderbar: ForderbareNachzahlung; briefdatum: string },
+  o: { objektAdresse: string; forderbar: ForderbareNachzahlung; briefdatum: string; objektName?: string; zusatztext?: string | null },
 ): NebenkostenAbrechnungPdfData {
   const { bezugsgroessen, kostenProKategorie, verbrauchJeKategorie } = r;
   function einheitenLabelFuer(schluessel: VerteilerSchluessel, kategorieId: string): string {
@@ -933,6 +793,9 @@ export function abrechnungPdfDaten(
 
   return {
     immobilieAdresse: o.objektAdresse,
+    objektName: o.objektName,
+    einheitentyp: abrechnung.einheitentyp ?? null,
+    zusatztext: o.zusatztext?.trim() ? o.zusatztext.trim() : null,
     empfaengerName: mieterNamenText(abrechnung.mieterNamen),
     empfaengerAdresse: abrechnung.empfaengerAdresse,
     gesamtFlaeche: bezugsgroessen.qm,
@@ -959,7 +822,8 @@ export function abrechnungPdfDaten(
     abrechnungszeitraumBis: tagText(r.bis),
     nutzungVon: tagText(abrechnung.periode.von),
     nutzungBis: tagText(abrechnung.periode.bis),
-    kostenDetails: abrechnung.kostenDetails,
+    // Nach der Nummer der BetrKV (16.12.2026: stand in der Reihenfolge der Buchung, 2.1, 2.17, 2.3 …)
+    kostenDetails: nachBetrkvNummer(abrechnung.kostenDetails),
     monatlicheVorauszahlung: abrechnung.monatlicheVorauszahlung,
     anzahlMonate: abrechnung.anzahlMonate,
     vorauszahlungsAbschnitte: abrechnung.vorauszahlungsAbschnitte,
@@ -971,6 +835,25 @@ export function abrechnungPdfDaten(
     nachzahlungHinweis: ausschlussText(r.jahr, o.forderbar),
     abrechnungsDatum: o.briefdatum,
   };
+}
+
+/** „2.3“ → [2, 3]; ohne Nummer ans Ende, sonst stabil */
+function nummernFolge(nr: string | undefined): number[] {
+  const teile = (nr ?? '').split('.').map(Number);
+  return teile.length > 0 && teile.every((t) => Number.isFinite(t) && t > 0) ? teile : [Number.MAX_SAFE_INTEGER];
+}
+
+export function nachBetrkvNummer<T extends { betrkvNummer?: string }>(zeilen: readonly T[]): T[] {
+  return zeilen
+    .map((z, i) => ({ z, i, n: nummernFolge(z.betrkvNummer) }))
+    .sort((a, b) => {
+      for (let k = 0; k < Math.max(a.n.length, b.n.length); k++) {
+        const d = (a.n[k] ?? 0) - (b.n[k] ?? 0);
+        if (d !== 0) return d;
+      }
+      return a.i - b.i;
+    })
+    .map((x) => x.z);
 }
 
 /** Dateiname des Anhangs wie beim Download in Schritt 3 */

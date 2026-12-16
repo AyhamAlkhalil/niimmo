@@ -89,6 +89,10 @@ import {
 import { NebenkostenVorauszahlungDialog } from "./NebenkostenVorauszahlungDialog";
 import { NebenkostenZugangDialog } from "./NebenkostenZugangDialog";
 import { festgestellteVorauszahlungKey, speichereFestgestellteVorauszahlung } from "@/hooks/useNebenkostenDaten";
+import { useAktiveSchreibvorlage } from "@/hooks/useAktiveSchreibvorlage";
+import { useUnterzeichnerWahl } from "@/hooks/useUnterzeichnerWahl";
+import { UnterzeichnerAuswahl } from "../UnterzeichnerAuswahl";
+import { BKA_KATALOG, BKA_SCHLUESSEL } from "../../../../supabase/functions/_shared/bkaVorlage.ts";
 
 interface NebenkostenStep3AbrechnungProps {
   immobilieId: string;
@@ -119,6 +123,9 @@ export function NebenkostenStep3Abrechnung({
   // Abrechnung, deren Zugang per Post bestätigt wird (NebenkostenZugangDialog)
   const [zugangFuer, setZugangFuer] = useState<string | null>(null);
   const [bestaetigtWird, setBestaetigtWird] = useState<string | null>(null);
+  // Seit 16.12.2026: Text aus der aktiven Schreibvorlage, Unterschrift wählbar wie in den übrigen Schreiben
+  const vorlageAbfrage = useAktiveSchreibvorlage(BKA_SCHLUESSEL, BKA_KATALOG);
+  const { unterzeichner, unterzeichnerId, setUnterzeichnerId } = useUnterzeichnerWahl(true);
 
   const yearStart = `${selectedYear}-01-01`;
   const yearEnd = `${selectedYear}-12-31`;
@@ -544,7 +551,18 @@ export function NebenkostenStep3Abrechnung({
       objektAdresse: immobilieAdresse,
       forderbar: forderbarFuer(abrechnung),
       briefdatum: format(new Date(), "dd.MM.yyyy", { locale: de }),
+      objektName: immobilie?.name ?? undefined,
     });
+  }
+
+  /** Vorlage und Unterzeichner des Schreibens; fehlt eines, entsteht kein PDF (es soll nie still jemand unterschreiben) */
+  function schreibenSatz() {
+    if (vorlageAbfrage.isError) {
+      throw new Error(vorlageAbfrage.error instanceof Error ? vorlageAbfrage.error.message : "Die Vorlage der Abrechnung ist nicht ladbar.");
+    }
+    if (!vorlageAbfrage.data) throw new Error("Die Vorlage der Abrechnung wird noch geladen.");
+    if (!unterzeichner) throw new Error("Bitte oben wählen, wer die Abrechnung unterschreibt.");
+    return { vorlage: vorlageAbfrage.data.vorlage, unterzeichner };
   }
 
   /** Ungeklärte Vorauszahlung sperrt PDF, Mail und Forderung dieses Vertrags (Befund 2.3) — auch ohne Knopf. */
@@ -562,7 +580,7 @@ export function NebenkostenStep3Abrechnung({
     if (vorauszahlungGesperrt(abrechnung)) return;
     setLoadingPdf((prev) => new Set([...prev, abrechnung.id]));
     try {
-      const blob = await generateNebenkostenAbrechnungPdf(buildPdfData(abrechnung));
+      const blob = await generateNebenkostenAbrechnungPdf(buildPdfData(abrechnung), schreibenSatz());
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -593,7 +611,7 @@ export function NebenkostenStep3Abrechnung({
   }
 
   async function pdfToBase64(pdfData: NebenkostenAbrechnungPdfData): Promise<string> {
-    const blob = await generateNebenkostenAbrechnungPdf(pdfData);
+    const blob = await generateNebenkostenAbrechnungPdf(pdfData, schreibenSatz());
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onloadend = () => resolve((reader.result as string).split(",")[1]);
@@ -1174,6 +1192,33 @@ export function NebenkostenStep3Abrechnung({
           </CardContent>
         </Card>
       )}
+
+      {/* Schreiben: Vorlage und Unterschrift (16.12.2026) */}
+      <Card>
+        <CardContent className="py-4">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="text-sm">
+              <p className="font-medium">Schreiben</p>
+              {vorlageAbfrage.isLoading ? (
+                <p className="text-muted-foreground">Vorlage wird geladen …</p>
+              ) : vorlageAbfrage.isError ? (
+                <p className="text-destructive">
+                  {vorlageAbfrage.error instanceof Error ? vorlageAbfrage.error.message : "Die Vorlage ist nicht ladbar."} PDF und
+                  E-Mail sind gesperrt.
+                </p>
+              ) : (
+                <p className="text-muted-foreground">
+                  Text nach Vorlage Version {vorlageAbfrage.data?.version} — ändern lässt er sich über Claude
+                  (Schreibvorlage „Betriebskostenabrechnung“).
+                </p>
+              )}
+            </div>
+            <div className="w-full sm:w-72">
+              <UnterzeichnerAuswahl wert={unterzeichnerId} onChange={setUnterzeichnerId} />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Mieter-Abrechnungsliste */}
       <Card>

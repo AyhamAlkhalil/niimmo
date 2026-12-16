@@ -10,17 +10,24 @@
 //                                    wie der Download in Schritt 3 — für den Postversand, danach bka_zugang_bestaetigen
 //   bka_abrechnung_versand_vorschau  liest nur: genau die Mail und ein Freigabe-Code
 //   bka_abrechnung_versenden         nur mit diesem Code und Recht schreiben_versenden; danach Versandnachweis und Anteile
+//
+// Seit 16.12.2026 steht der Text in der Schreibvorlage „betriebskostenabrechnung“ (schreibvorlagen.ts): Das Schreiben
+// entsteht auf dem Briefbogen nach der aktiven Fassung, mit wählbarem Unterzeichner, einem Zusatztext und weiteren
+// Anlagen für dieses eine Schreiben.
 
+import { mitTextaufnahme, type Unterzeichner } from '../../_shared/briefbogen.ts';
+import { BKA_KATALOG, BKA_SCHLUESSEL } from '../../_shared/bkaVorlage.ts';
 import { berechneNebenkostenabrechnung, mieterNamenText, type MieterAbrechnung, type NebenkostenAbrechnung } from '../../_shared/nebenkostenAbrechnung.ts';
 import {
   abrechnungDateiname,
   abrechnungPdfDaten,
+  abrechnungsSchreiben,
   kostenpositionAnteile,
-  nachzahlungAbsatz,
+  kostenuebersichtZeilen,
   nebenkostenAbrechnungSetzen,
-  zahlungsfristAus,
   type NebenkostenAbrechnungPdfData,
 } from '../../_shared/nebenkostenAbrechnungSchreiben.ts';
+import { alsLesetext, type Schreibvorlage } from '../../_shared/schreibvorlage.ts';
 import {
   abrechnungsAnhangName,
   abrechnungsMailBetreff,
@@ -40,16 +47,34 @@ import { berlinerKalendertag, MAX_EMPFAENGER } from '../../_shared/mahnungVersan
 import { ID, objekt, TEXT, type Schema } from '../eingabe.ts';
 import { cent, Fachfehler, type Kontext, NUR_ADMIN, pruefeKiRecht, type Werkzeug } from '../werkzeug.ts';
 import { eingabeFuerJahr, IMMOBILIE, JAHR, ladeObjektDaten, type ObjektDaten, type VersandZeile } from './nebenkosten.ts';
-import { briefDatum, legeSchreibenAb, linkZu } from './schreiben.ts';
+import { BILDER_FEHLEN, briefDatum, ladeUnterzeichner, legeSchreibenAb, linkZu } from './schreiben.ts';
+import { fachlich, vorlageFuerSchreiben } from './schreibvorlagen.ts';
 import { freigabeCode, pruefeFreigabe, rufeFunction, waehleEmpfaenger } from './versand.ts';
 
-const LOGO_FEHLT = 'Das Logo der Abrechnung war gerade nicht abrufbar. Bitte in einem Moment erneut versuchen.';
+const PFLICHT = ['immobilie_id', 'jahr', 'mietvertrag_id'];
+
+/** Was das Schreiben bestimmt; geht in den Freigabe-Code ein */
+const SCHREIBEN_FELDER: Record<string, Schema> = {
+  zusatztext: TEXT(
+    'Zusatz nur für dieses Schreiben, z. B. „Grundlage der Abrechnung ist die WEG-Jahresabrechnung 2025 der Hausverwaltung …“ ' +
+      '(steht, wo die Vorlage {{zusatztext}} vorsieht; Zeilenumbrüche werden Absätze)',
+    2000,
+  ),
+  weitere_anlagen: {
+    type: 'array',
+    maxItems: 10,
+    items: { type: 'string', maxLength: 200 },
+    description: 'Weitere Anlagen nur für dieses Schreiben, z. B. „WEG-Jahresabrechnung 2025“ (stehen im Anlagenvermerk)',
+  },
+  unterzeichner_email: TEXT('Wer unterschreibt (E-Mail aus den Briefunterzeichnern); ohne Angabe der Angemeldete', 200),
+};
 
 const EINGABE = objekt({
   immobilie_id: IMMOBILIE,
   jahr: JAHR('Abrechnungsjahr'),
   mietvertrag_id: ID('Mietvertrag, dessen Abrechnung entsteht (aus nebenkostenabrechnung_berechnen)'),
-}, ['immobilie_id', 'jahr', 'mietvertrag_id']);
+  ...SCHREIBEN_FELDER,
+}, PFLICHT);
 
 interface Entwurf {
   d: ObjektDaten;
@@ -59,12 +84,17 @@ interface Entwurf {
   forderbar: ForderbareNachzahlung;
   objektAdresse: string;
   daten: NebenkostenAbrechnungPdfData;
+  vorlage: Schreibvorlage;
+  vorlageFehler: string | null;
+  vorlageFassung: { version: number; status: string; stand: string };
+  unterzeichner: Unterzeichner;
+  weitereAnlagen: string[];
   /** Gründe, aus denen weder PDF noch Mail entstehen darf (wie die gesperrten Knöpfe in Schritt 3) */
   sperren: string[];
 }
 
 /** Rechnet wie Schritt 3 und baut die Daten des Schreibens für genau einen Vertrag */
-async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entwurf> {
+async function entwerfen(e: Record<string, unknown>, ctx: Kontext, vorlageVersion?: unknown): Promise<Entwurf> {
   const jahr = e.jahr as number;
   const vertragId = e.mietvertrag_id as string;
   const d = await ladeObjektDaten(ctx, e.immobilie_id as string, [jahr], { kontakt: true });
@@ -87,9 +117,27 @@ async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entw
   const forderbar = forderbareNachzahlung(jahr, abrechnung.saldo, mitteilungsstand(jahr, versand), ctx.stichtag);
   const objektAdresse = objektAdresseEinzeilig(d.objekt);
   // Wie buildPdfData in Schritt 3; das Briefdatum ist der Kalendertag in Berlin
-  const daten = abrechnungPdfDaten(r, abrechnung, { objektAdresse, forderbar, briefdatum: briefDatum(ctx.heute) });
+  const daten = abrechnungPdfDaten(r, abrechnung, {
+    objektAdresse,
+    forderbar,
+    briefdatum: briefDatum(ctx.heute),
+    objektName: d.objekt.name ?? undefined,
+    zusatztext: typeof e.zusatztext === 'string' ? e.zusatztext : undefined,
+  });
+  const { fassung, vorlage } = await vorlageFuerSchreiben(ctx, BKA_SCHLUESSEL, vorlageVersion);
+  const unterzeichner = await ladeUnterzeichner(ctx, e.unterzeichner_email);
+  const weitereAnlagen = ((e.weitere_anlagen as string[] | undefined) ?? []).map((x) => x.trim()).filter(Boolean);
+  // Ein Fehler der Vorlage (Platzhalter ohne Wert o. ä.) sperrt wie die übrigen Gründe, ohne sie zu verdecken
+  let vorlageFehler: string | null = null;
+  try {
+    fachlich(() => abrechnungsSchreiben(daten, vorlage));
+  } catch (fehler) {
+    if (!(fehler instanceof Fachfehler)) throw fehler;
+    vorlageFehler = `Die Vorlage (Version ${fassung.version}) passt nicht zu dieser Abrechnung: ${fehler.message} Bitte die Vorlage mit schreibvorlage_* korrigieren.`;
+  }
   const sperren = [
     ...r.sperrgruende,
+    ...(vorlageFehler ? [vorlageFehler] : []),
     // Befund 2.3 (30.11.2026): Ungeklärte Vorauszahlung sperrt PDF, Mail und Forderung dieses Vertrags
     ...(abrechnung.vorauszahlungUngeklaert.length > 0
       ? [
@@ -98,7 +146,21 @@ async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entw
         ]
       : []),
   ];
-  return { d, r, abrechnung, versand, forderbar, objektAdresse, daten, sperren };
+  return {
+    d,
+    r,
+    abrechnung,
+    versand,
+    forderbar,
+    objektAdresse,
+    daten,
+    vorlage,
+    vorlageFassung: { version: fassung.version, status: fassung.status, stand: fassung.updated_at },
+    unterzeichner,
+    weitereAnlagen,
+    vorlageFehler,
+    sperren,
+  };
 }
 
 /** Was im Schreiben steht — ohne Mailadressen (die zeigt nur die Versand-Vorschau, wie im Mahnwesen) */
@@ -127,10 +189,12 @@ function anzeige(x: Entwurf) {
     saldo,
     ergebnis: saldo > 0.005 ? 'Nachzahlung' : saldo < -0.005 ? 'Guthaben' : 'ausgeglichen',
     gefordert: saldo > 0.005 ? cent(forderbar.betrag) : null,
-    // Der Absatz zur Zahlung, wie er im Schreiben steht
-    zahlungsabsatz: saldo > 0.005
-      ? nachzahlungAbsatz(a.saldo, daten.nachzahlungGefordert, zahlungsfristAus(daten.abrechnungsDatum), daten.nachzahlungHinweis)
-      : null,
+    vorlage: { schluessel: BKA_SCHLUESSEL, ...x.vorlageFassung },
+    unterzeichner: x.unterzeichner.unterschrift,
+    // Das Anschreiben, wie es gedruckt wird (die Anlagen Gesamtaufstellung und Einzelabrechnung folgen der Kostenliste)
+    brief: x.vorlageFehler ? null : briefText(x),
+    // Was außerhalb des Anschreibens mitgeht (Fußnoten der Anlagen, welche Anlagen) — gehört zur Freigabe (Review 16.12.2026)
+    anlagen: x.vorlageFehler ? null : anlagenAngaben(x),
     versand_bisher: x.versand
       ? {
           pdf_erstellt_am: x.versand.pdf_erstellt_am ?? null,
@@ -141,19 +205,44 @@ function anzeige(x: Entwurf) {
   };
 }
 
-/** Setzt das PDF mit den Mitteln des Servers; ohne Logo wird nichts abgelegt oder versendet */
-async function setzePdf(ctx: Kontext, daten: NebenkostenAbrechnungPdfData): Promise<Uint8Array> {
-  if (!ctx.abrechnungsMittel) throw new Fachfehler('Abrechnungen lassen sich in dieser Umgebung nicht erzeugen.');
-  const mittel = await ctx.abrechnungsMittel();
-  if (!mittel.logo) throw new Fachfehler(LOGO_FEHLT);
+/** Das Anschreiben als Text, die Kostenübersicht als Zeilen */
+function briefText(x: Entwurf): string {
+  const s = abrechnungsSchreiben(x.daten, x.vorlage);
+  const text = alsLesetext({ ...s, anlagen: [...s.anlagen, ...x.weitereAnlagen], texte: {} }, (name) =>
+    name === 'kostenuebersicht' ? kostenuebersichtZeilen(x.daten).map((z) => `  ${z.zellen.join(' | ')}`) : [`[${BKA_KATALOG.bloecke[name]?.beschreibung ?? name}]`],
+  );
+  return text;
+}
+
+function anlagenAngaben(x: Entwurf) {
+  const s = abrechnungsSchreiben(x.daten, x.vorlage);
+  return {
+    gesamtaufstellung: s.einstellungen.gesamtaufstellung,
+    alle_kostenarten: s.einstellungen.alle_kostenarten,
+    einzelabrechnung: s.einstellungen.einzelabrechnung,
+    texte: Object.fromEntries(Object.entries(s.texte).filter(([, t]) => t)),
+  };
+}
+
+/** Setzt das PDF mit den Mitteln des Servers auf dem Briefbogen; ohne Briefbilder wird nichts abgelegt oder versendet */
+async function setzePdf(ctx: Kontext, x: Entwurf): Promise<{ bytes: Uint8Array; seiten: number }> {
+  if (!ctx.briefMittel) throw new Fachfehler('Abrechnungen lassen sich in dieser Umgebung nicht erzeugen.');
+  const mittel = await ctx.briefMittel();
+  const { logo, ihk, creditreform } = mittel.bilder;
+  if (!logo || !ihk || !creditreform) throw new Fachfehler(BILDER_FEHLEN);
+  const aufnahme = mitTextaufnahme(mittel.neuesPdf);
   let pdf: Blob;
   try {
-    pdf = nebenkostenAbrechnungSetzen(daten, mittel);
+    pdf = nebenkostenAbrechnungSetzen(x.daten, { neuesPdf: aufnahme.neuesPdf, bilder: mittel.bilder }, {
+      vorlage: x.vorlage,
+      unterzeichner: x.unterzeichner,
+      weitereAnlagen: x.weitereAnlagen,
+    });
   } catch (e) {
     console.error('[mcp] Abrechnung nicht gesetzt:', e instanceof Error ? e.message : String(e));
     throw new Fachfehler('Die Abrechnung konnte nicht erzeugt werden.');
   }
-  return new Uint8Array(await pdf.arrayBuffer());
+  return { bytes: new Uint8Array(await pdf.arrayBuffer()), seiten: aufnahme.seiten().length };
 }
 
 function base64(bytes: Uint8Array): string {
@@ -208,14 +297,24 @@ const vorschau: Werkzeug = {
     'Entwirft das Schreiben der Betriebskostenabrechnung für einen Vertrag genau wie Schritt 3 der App und speichert ' +
     'nichts: Empfänger und Anschrift (nach Auszug die Nachsendeanschrift), Zeitraum, Kosten je Kostenart mit Schlüssel ' +
     'und Anteil, Vorauszahlungen, Saldo, was nach § 556 Abs. 3 BGB noch gefordert werden darf, der Zahlungsabsatz und ' +
-    'die Sperren. Dem Nutzer zeigen; dann bka_abrechnung_ablegen (PDF für den Postversand) oder ' +
+    'die Sperren, dazu das Anschreiben im Wortlaut der aktiven Vorlage (schreibvorlage_* ändert sie). zusatztext, ' +
+    'weitere_anlagen und unterzeichner_email gelten nur für dieses Schreiben und müssen beim Ablegen bzw. Versenden ' +
+    'gleich übergeben werden. Dem Nutzer zeigen; dann bka_abrechnung_ablegen (PDF für den Postversand) oder ' +
     'bka_abrechnung_versand_vorschau (per E-Mail).',
-  eingabe: EINGABE,
+  eingabe: objekt({
+    ...(EINGABE.properties as Record<string, Schema>),
+    vorlage_version: { type: 'integer', minimum: 1, maximum: 100_000, description: 'Bestimmte Version der Vorlage, etwa der Entwurf (schreibvorlagen_auflisten); ohne Angabe die aktive' },
+  }, PFLICHT),
   rollen: NUR_ADMIN,
   schreibt: false,
   async ausfuehren(e, ctx) {
-    const x = await entwerfen(e, ctx);
-    return { ...anzeige(x), gesperrt: x.sperren.length > 0, sperren: x.sperren };
+    const x = await entwerfen(e, ctx, e.vorlage_version);
+    return {
+      ...anzeige(x),
+      gesperrt: x.sperren.length > 0,
+      sperren: x.sperren,
+      ...(x.vorlageFassung.status !== 'aktiv' ? { hinweis_vorlage: `Version ${x.vorlageFassung.version} der Vorlage ist nicht aktiv; abgelegt und versendet wird nur nach der aktiven Fassung.` } : {}),
+    };
   },
 };
 
@@ -234,7 +333,7 @@ const ablegen: Werkzeug = {
   async ausfuehren(e, ctx) {
     const x = await entwerfen(e, ctx);
     if (x.sperren.length > 0) throw new Fachfehler(x.sperren.join(' '));
-    const bytes = await setzePdf(ctx, x.daten);
+    const { bytes, seiten } = await setzePdf(ctx, x);
     const ablage = await legeSchreibenAb(ctx, {
       ordner: 'betriebskostenabrechnungen',
       vertragId: x.abrechnung.mietvertragId as string,
@@ -251,6 +350,8 @@ const ablegen: Werkzeug = {
       dateiname: abrechnungDateiname(x.r.jahr, x.abrechnung.mieterNamen),
       link: await linkZu(ctx, ablage.pfad),
       saldo: cent(x.abrechnung.saldo),
+      seiten,
+      vorlage_version: x.vorlageFassung.version,
       hinweis:
         'Gespeichert, noch nicht mitgeteilt. Per Post: ausdrucken, versenden und den Zugang mit bka_zugang_bestaetigen ' +
         'erfassen. Per E-Mail: bka_abrechnung_versand_vorschau.',
@@ -267,7 +368,7 @@ const VERSAND_EINGABE = objekt({
     maxItems: MAX_EMPFAENGER,
     description: 'Adressen aus den Mieterdaten des Vertrags; ohne Angabe alle hinterlegten (alle Vertragspartner, § 556 BGB)',
   },
-}, ['immobilie_id', 'jahr', 'mietvertrag_id']);
+}, PFLICHT);
 
 async function versandEntwerfen(e: Record<string, unknown>, ctx: Kontext) {
   const x = await entwerfen(e, ctx);
@@ -289,7 +390,20 @@ async function versandEntwerfen(e: Record<string, unknown>, ctx: Kontext) {
   const text = htmlZuText(generateEmailHtml(mailDaten, ctx.stichtag));
   const anhang = abrechnungsAnhangName(x.r.jahr, mailDaten.recipientName);
   // Über alles, was rausgeht: Empfänger, Mail, Daten des Schreibens (darin Briefdatum, Beträge, Anschrift)
-  const code = await freigabeCode({ art: 'bka', tag: ctx.heute, vertrag: a.mietvertragId, empfaenger, betreff, text, anhang, daten: x.daten });
+  const code = await freigabeCode({
+    art: 'bka',
+    tag: ctx.heute,
+    vertrag: a.mietvertragId,
+    empfaenger,
+    betreff,
+    text,
+    anhang,
+    daten: x.daten,
+    // Seit 16.12.2026: Wortlaut, Unterzeichner und Anlagen des Schreibens (eine neue Vorlage ändert den Code)
+    vorlage: x.vorlageFassung,
+    unterzeichner: x.unterzeichner.email,
+    anlagen: x.weitereAnlagen,
+  });
   const bereitsPerMail = x.versand?.versandt_am ?? null;
   return {
     x,
@@ -340,7 +454,7 @@ const versenden: Werkzeug = {
     ...(VERSAND_EINGABE.properties as Record<string, Schema>),
     freigabe_code: TEXT('Code aus bka_abrechnung_versand_vorschau', 20),
     erneut_senden: { type: 'boolean', description: 'Die Abrechnung ein weiteres Mal senden (nur nach Rückfrage)' },
-  }, ['immobilie_id', 'jahr', 'mietvertrag_id', 'freigabe_code']),
+  }, [...PFLICHT, 'freigabe_code']),
   rollen: NUR_ADMIN,
   schreibt: true,
   zerstoerend: true,
@@ -353,7 +467,7 @@ const versenden: Werkzeug = {
         `Diese Abrechnung ging schon am ${briefDatum(berlinerKalendertag(new Date(v.bereitsPerMail)))} per E-Mail raus. Ein weiteres Mal nur nach Rückfrage mit erneut_senden=true.`,
       );
     }
-    const bytes = await setzePdf(ctx, v.x.daten);
+    const { bytes } = await setzePdf(ctx, v.x);
     const antwort = await rufeFunction(ctx, 'send-nebenkostenabrechnung', {
       ...v.mailDaten,
       recipientEmails: v.empfaenger,

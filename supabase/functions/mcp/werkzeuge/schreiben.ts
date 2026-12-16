@@ -260,7 +260,9 @@ export async function legeSchreibenAb(
   /** kategorie: wie im jeweiligen Dialog (Vorgabe Schriftverkehr; die Kündigungsbestätigung legt unter Kündigung ab) */
   a: {
     ordner: string;
-    vertragId: string;
+    /** Am Vertrag ablegen — oder, für ein Schreiben ohne Vertrag (eigene Vorlage, 16.12.2026), am Objekt */
+    vertragId?: string;
+    immobilieId?: string;
     name: string;
     titel: string;
     pdf: Blob;
@@ -269,8 +271,10 @@ export async function legeSchreibenAb(
     hochgeladenAm?: string;
   },
 ): Promise<Ablage> {
+  // dokumente_reference_check: genau eines von beiden
+  if (!a.vertragId === !a.immobilieId) throw new Error('legeSchreibenAb: genau eines von vertragId und immobilieId');
   await pruefeKiRecht(ctx, 'dokumente_ablegen');
-  const pfad = `${a.ordner}/${a.vertragId}/${a.name}_${ctx.heute}_${uhrzeitBerlin()}.pdf`;
+  const pfad = `${a.ordner}/${a.vertragId ?? a.immobilieId}/${a.name}_${ctx.heute}_${uhrzeitBerlin()}.pdf`;
   const bytes = new Uint8Array(await a.pdf.arrayBuffer());
   const { error: hochladeFehler } = await ctx.db.storage.from(BUCKET).upload(pfad, bytes, { contentType: 'application/pdf', upsert: false });
   if (hochladeFehler) {
@@ -283,7 +287,7 @@ export async function legeSchreibenAb(
       pfad,
       kategorie: a.kategorie ?? 'Schriftverkehr',
       dateityp: 'application/pdf',
-      mietvertrag_id: a.vertragId,
+      ...(a.vertragId ? { mietvertrag_id: a.vertragId } : { immobilie_id: a.immobilieId }),
       groesse_bytes: bytes.length,
       erstellt_von: ctx.benutzerId,
       kanal: 'claude',
