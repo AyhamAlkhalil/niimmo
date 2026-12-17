@@ -57,7 +57,7 @@ import { UebergabeZusammenfassung } from "./UebergabeZusammenfassung";
 import { UebergabeAbschluss } from "./UebergabeAbschluss";
 import { PdfSeitenVorschau } from "./PdfSeitenVorschau";
 import { UebergabeEmailDialog } from "./UebergabeEmailDialog";
-import { VersorgerBenachrichtigungDialog } from "./VersorgerBenachrichtigungDialog";
+import { VersorgerAbmeldung } from "./VersorgerAbmeldung";
 import { generateUebergabePdf, protokollMittelVorladen, UnterschriftFehler, type UebergabePdfData } from "@/utils/uebergabePdfGenerator";
 import { mailadressen } from "@/utils/uebergabeMail";
 import { blobToPdfImage, type PdfImage } from "@/utils/pdfImageUtils";
@@ -454,11 +454,10 @@ export const UebergabeDialog = ({
   const [mailOhneProtokollAn, setMailOhneProtokollAn] = useState<string[]>([]);
   // Versorger (typ), die schon benachrichtigt sind
   const [versorgerBenachrichtigt, setVersorgerBenachrichtigt] = useState<Set<string>>(() => new Set());
-  // Je Versorger der Grund des letzten gescheiterten Versuchs — bleibt im Abschluss stehen
-  const [versorgerFehler, setVersorgerFehler] = useState<Record<string, string>>({});
-
-  // Versorger confirmation dialog
-  const [showVersorgerDialog, setShowVersorgerDialog] = useState(false);
+  // Versandstand der Versorger-Mails (seit 17.12.2026 im Abschluss): läuft gerade einer, und wer hat die Mail sicher.
+  // Hier gehalten, weil der Bereich beim Wechsel zwischen Handy-Blatt und Dialog (iPad Mini drehen) neu einhängt.
+  const [versorgerSendet, setVersorgerSendet] = useState(false);
+  const [versorgerZugestellt, setVersorgerZugestellt] = useState<Record<string, string[]>>({});
 
   const [versorgerData, setVersorgerData] = useState<Array<{ typ: 'strom' | 'gas' | 'wasser'; label: string; name: string; email: string }>>([]);
   // Nur noch aus älteren Entwürfen: Dort wurden die Versorger im Formular angehakt
@@ -738,14 +737,14 @@ export const UebergabeDialog = ({
   // 30.11.2026 nur noch, wenn es nicht auf dem Gerät liegt und danach weiterlädt),
   // oder wenn der Entwurf nicht gesichert werden konnte.
   useEffect(() => {
-    if (!isOpen || !(isSubmitting || (fotosLaden && !fotoAblageOk) || (ungespeicherteEingaben && !entwurfGesichert))) return;
+    if (!isOpen || !(isSubmitting || versorgerSendet || (fotosLaden && !fotoAblageOk) || (ungespeicherteEingaben && !entwurfGesichert))) return;
     const warnen = (ereignis: BeforeUnloadEvent) => {
       ereignis.preventDefault();
       ereignis.returnValue = "";
     };
     window.addEventListener("beforeunload", warnen);
     return () => window.removeEventListener("beforeunload", warnen);
-  }, [isOpen, isSubmitting, fotosLaden, fotoAblageOk, ungespeicherteEingaben, entwurfGesichert]);
+  }, [isOpen, isSubmitting, versorgerSendet, fotosLaden, fotoAblageOk, ungespeicherteEingaben, entwurfGesichert]);
 
   // Ladefehler bei Mieter-, Versorger- und Zählerdaten. Bis zum 19.10.2026
   // wurden sie verschluckt: Mailadressen, „E-Mail senden“ und die Versorger
@@ -1835,6 +1834,11 @@ export const UebergabeDialog = ({
       melden({ art: "hinweis", titel: "Wird gespeichert", text: "Bitte warten, bis das Protokoll gespeichert ist." });
       return;
     }
+    // Wie der frühere Versorger-Dialog: Mitten im Versand geschlossen, sähe niemand mehr, ob er ankam
+    if (versorgerSendet) {
+      melden({ art: "hinweis", titel: "Versorger werden benachrichtigt", text: "Bitte warten, bis der Versand abgeschlossen ist." });
+      return;
+    }
     if (ungespeicherteEingaben) {
       setSchliessenFragen(true);
       return;
@@ -2365,6 +2369,46 @@ export const UebergabeDialog = ({
     unterschriften: schrittUnterschriften,
   };
 
+  const immobilieId = contracts[0]?.einheit?.immobilie_id || contracts[0]?.einheit?.immobilie?.id;
+  const firstZaehler = zaehlerstaendePerContract[contracts[0]?.id] || { strom: "", gas: "", wasser: "", warmwasser: "" };
+  // Stabil halten: Der Versorger-Dialog baut Betreff und Text beim ersten Öffnen
+  // aus diesen Werten — als Literal wäre es nach jedem Render neu.
+  const versorgerZaehlerstaende = useMemo(
+    () => ({ strom: zaehlerstandText(firstZaehler.strom), gas: zaehlerstandText(firstZaehler.gas), wasser: zaehlerstandText(firstZaehler.wasser) }),
+    [firstZaehler.strom, firstZaehler.gas, firstZaehler.wasser]
+  );
+
+  // Die Versorger-An- oder -Abmeldung steht seit 17.12.2026 im Abschluss selbst (utils/versorgerAbmeldung.ts):
+  // Als zweiter Dialog hinter einem Knopf wurde sie auf dem iPad nie geöffnet. Sie bleibt eingehängt, solange
+  // der Abschluss steht — bearbeitete Texte und der Versandstand gehen beim Hin- und Herschalten nicht verloren.
+  const versorgerBereich =
+    isSaved && savedPdfPath && uebergabeDatum ? (
+      immobilieId ? (
+        <VersorgerAbmeldung
+          immobilieId={immobilieId}
+          mieterName={mieterName || ""}
+          uebergabeDatum={uebergabeDatum}
+          zaehlerstaende={versorgerZaehlerstaende}
+          adresse={contracts[0]?.einheit?.immobilie?.adresse || ""}
+          einheitBezeichnung={contracts[0]?.einheit?.mietsache || contracts[0]?.einheit?.etage || undefined}
+          isEinzug={isEinzug}
+          contractIds={vertragIds}
+          initialSelected={versorgerSelected}
+          pdfPfad={savedPdfPath}
+          bereitsZugestellt={versorgerZugestellt}
+          onVersendet={(typen) => setVersorgerBenachrichtigt((vorher) => new Set([...vorher, ...typen]))}
+          onSendetAenderung={setVersorgerSendet}
+          onZugestellt={setVersorgerZugestellt}
+        />
+      ) : (
+        // Fehler nicht verschweigen: ohne Objekt keine Versorger (bis 17.12.2026 fehlte der Bereich dann still)
+        <p role="alert" className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          Zu diesem Vertrag ist kein Objekt bekannt — die Versorger lassen sich hier nicht benachrichtigen.
+        </p>
+      )
+    ) : null;
+
   // Vor dem Mailversand (Abnahmeprüfung 30.11.2026): Ein großes Protokoll wiesen Postfächer ab, die App zeigte
   // trotzdem „zugestellt“. Ab 20 MB hängt send-uebergabe-email es nicht mehr an.
   const anhangHinweis = mailAnhangHinweis(savedPdfBytes);
@@ -2391,11 +2435,8 @@ export const UebergabeDialog = ({
       mieterBeliefert={mieterBeliefert}
       ohneProtokollAn={mailOhneProtokollAn}
       onMail={() => setShowEmailDialog(true)}
-      versorger={versorgerData}
-      benachrichtigt={versorgerBenachrichtigt}
-      versorgerFehler={versorgerFehler}
-      onVersorger={() => setShowVersorgerDialog(true)}
-      ladefehler={{ mieter: ladeFehler.mieter, versorger: ladeFehler.versorger }}
+      versorgerBereich={versorgerBereich}
+      ladefehler={{ mieter: ladeFehler.mieter }}
       onNeuLaden={() => setLadeVersuch((v) => v + 1)}
     />
     </div>
@@ -2610,38 +2651,6 @@ export const UebergabeDialog = ({
     />
   );
 
-  const immobilieId = contracts[0]?.einheit?.immobilie_id || contracts[0]?.einheit?.immobilie?.id;
-  const firstZaehler = zaehlerstaendePerContract[contracts[0]?.id] || { strom: "", gas: "", wasser: "", warmwasser: "" };
-  // Stabil halten: Der Versorger-Dialog baut Betreff und Text beim ersten Öffnen
-  // aus diesen Werten — als Literal wäre es nach jedem Render neu.
-  const versorgerZaehlerstaende = useMemo(
-    () => ({ strom: zaehlerstandText(firstZaehler.strom), gas: zaehlerstandText(firstZaehler.gas), wasser: zaehlerstandText(firstZaehler.wasser) }),
-    [firstZaehler.strom, firstZaehler.gas, firstZaehler.wasser]
-  );
-
-  const versorgerDialogComponent = isSaved && savedPdfPath && uebergabeDatum && immobilieId && (
-    <VersorgerBenachrichtigungDialog
-      isOpen={showVersorgerDialog}
-      onClose={() => setShowVersorgerDialog(false)}
-      immobilieId={immobilieId}
-      mieterName={mieterName || ""}
-      uebergabeDatum={uebergabeDatum}
-      zaehlerstaende={versorgerZaehlerstaende}
-      adresse={contracts[0]?.einheit?.immobilie?.adresse || ""}
-      einheitBezeichnung={contracts[0]?.einheit?.mietsache || contracts[0]?.einheit?.etage || undefined}
-      isEinzug={isEinzug}
-      contractIds={vertragIds}
-      initialSelected={versorgerSelected}
-      pdfPfad={savedPdfPath}
-      pdfBytes={savedPdfBytes}
-      onVersendet={(typen) => {
-        setVersorgerBenachrichtigt((vorher) => new Set([...vorher, ...typen]));
-        setVersorgerFehler((vorher) => Object.fromEntries(Object.entries(vorher).filter(([typ]) => !typen.includes(typ))));
-      }}
-      onFehlgeschlagen={(gruende) => setVersorgerFehler((vorher) => ({ ...vorher, ...gruende }))}
-    />
-  );
-
   const schliessenAbfrage = (
     <AlertDialog open={schliessenFragen} onOpenChange={setSchliessenFragen}>
       <AlertDialogContent className={ABFRAGE_KLASSE} onCloseAutoFocus={fokusZurueck}>
@@ -2683,9 +2692,21 @@ export const UebergabeDialog = ({
     </AlertDialog>
   );
 
+  // „Zurück zum Versand“: dorthin rollen, wo noch etwas offen ist — im Querformat lag der Versorger-Bereich
+  // unter der Fußleiste (17.12.2026)
+  const zuOffenemVersand = useRef(false);
+  const versandZeigen = (e: Event) => {
+    fokusZurueck(e);
+    if (!zuOffenemVersand.current) return;
+    zuOffenemVersand.current = false;
+    const mieterOffen = offeneVersendungen.includes("die Mail an den Mieter");
+    const ziel = mieterOffen ? null : document.getElementById("uebergabe-versorger");
+    requestAnimationFrame(() => (ziel ? ziel.scrollIntoView({ block: "start", behavior: "smooth" }) : inhaltRef.current?.scrollTo({ top: 0, behavior: "smooth" })));
+  };
+
   const fertigAbfrage = (
     <AlertDialog open={fertigFragen} onOpenChange={setFertigFragen}>
-      <AlertDialogContent className={ABFRAGE_KLASSE} onCloseAutoFocus={fokusZurueck}>
+      <AlertDialogContent className={ABFRAGE_KLASSE} onCloseAutoFocus={versandZeigen}>
         <AlertDialogHeader>
           <AlertDialogTitle>Noch nicht versendet</AlertDialogTitle>
           <AlertDialogDescription>
@@ -2694,7 +2715,7 @@ export const UebergabeDialog = ({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Zurück</AlertDialogCancel>
+          <AlertDialogCancel onClick={() => (zuOffenemVersand.current = true)}>Zurück zum Versand</AlertDialogCancel>
           <AlertDialogAction
             onClick={() => {
               setFertigFragen(false);
@@ -2777,7 +2798,6 @@ export const UebergabeDialog = ({
   const abfragen = (
     <>
       {emailDialogComponent}
-      {versorgerDialogComponent}
       {schliessenAbfrage}
       {fertigAbfrage}
       {zuruecksetzenAbfrage}

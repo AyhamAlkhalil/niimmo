@@ -175,18 +175,22 @@ describe('anhangAusAntwort', () => {
 
 describe('Mail-Dialoge', () => {
   const mieterDialog = readFileSync('src/components/dashboard/handover/UebergabeEmailDialog.tsx', 'utf-8');
-  const versorgerDialog = readFileSync('src/components/dashboard/handover/VersorgerBenachrichtigungDialog.tsx', 'utf-8');
+  // Seit 17.12.2026 kein Dialog mehr, sondern ein Bereich im Abschluss
+  const versorgerBereich = readFileSync('src/components/dashboard/handover/VersorgerAbmeldung.tsx', 'utf-8');
+  const versorgerRegeln = readFileSync('src/utils/versorgerAbmeldung.ts', 'utf-8');
   const versand = readFileSync('src/components/dashboard/handover/UebergabeProtokollVersand.tsx', 'utf-8');
   const uebergabe = readFileSync('src/components/dashboard/handover/UebergabeDialog.tsx', 'utf-8');
 
   it('behaupten den Anhang nicht mehr fest, sondern zeigen ihn aus der Größe', () => {
-    for (const quelle of [mieterDialog, versorgerDialog]) {
-      expect(quelle).toMatch(/<AnhangHinweis bytes=\{pdfBytes\} \/>/);
-      // Seit 30.11.2026 über lib/uebergabeMailSenden.ts: die Antwort heißt dort `daten`
-      expect(quelle).toMatch(/anhangAusAntwort\((versand|ergebnis)\.daten\)/);
-    }
-    expect(versand.match(/pdfBytes=\{pdfBytes\}/g)).toHaveLength(2);
-    expect(uebergabe.match(/pdfBytes=\{savedPdfBytes\}/g)).toHaveLength(2);
+    expect(mieterDialog).toMatch(/<AnhangHinweis bytes=\{pdfBytes\} \/>/);
+    // Seit 30.11.2026 über lib/uebergabeMailSenden.ts: die Antwort heißt dort `daten`
+    expect(mieterDialog).toMatch(/anhangAusAntwort\((versand|ergebnis)\.daten\)/);
+    // Der Versorger-Bereich steht unter dem Größenhinweis des Abschlusses und meldet, was die Function tat
+    // (ausgewertet in utils/versorgerAbmeldung.ts, versorgerAusgang)
+    expect(versorgerBereich).toMatch(/versorgerAusgang\(antwort,/);
+    expect(versorgerRegeln).toMatch(/anhangAusAntwort\(ergebnis\.daten\)/);
+    expect(versand.match(/pdfBytes=\{pdfBytes\}/g)).toHaveLength(1);
+    expect(uebergabe.match(/pdfBytes=\{savedPdfBytes\}/g)).toHaveLength(1);
   });
 
   it('meldet den Mieter ohne Anhang nicht als beliefert', () => {

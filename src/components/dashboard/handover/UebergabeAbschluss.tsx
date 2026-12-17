@@ -1,14 +1,6 @@
 import { format } from "date-fns";
-import { AlertTriangle, CheckCircle2, Circle, Download, Mail, RotateCcw, Zap } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Download, Mail, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
-
-interface Versorger {
-  typ: string;
-  label: string;
-  name: string;
-  email: string;
-}
 
 interface UebergabeAbschlussProps {
   isEinzug: boolean;
@@ -32,13 +24,14 @@ interface UebergabeAbschlussProps {
   ohneProtokollAn?: string[];
   ohneProtokollAm?: Date | null;
   onMail: () => void;
-  versorger: Versorger[];
-  benachrichtigt: Set<string>;
-  /** Je Versorger (typ) der Grund des letzten gescheiterten Versuchs (seit 30.11.2026) — ein Fehler bleibt sichtbar */
-  versorgerFehler?: Record<string, string>;
-  onVersorger: () => void;
-  /** Mieter- oder Versorgerdaten ließen sich nicht laden — kein „nicht hinterlegt“ behaupten */
-  ladefehler: { mieter: boolean; versorger: boolean };
+  /**
+   * Die Versorger-An- oder -Abmeldung (VersorgerAbmeldung) — seit 17.12.2026 direkt hier statt hinter einem
+   * Knopf in einem zweiten Dialog. Davor standen hier nur leere Kreise als Status, die wie Auswahlfelder
+   * aussahen (utils/versorgerAbmeldung.ts).
+   */
+  versorgerBereich?: React.ReactNode;
+  /** Mieterdaten ließen sich nicht laden — kein „nicht hinterlegt“ behaupten */
+  ladefehler: { mieter: boolean };
   onNeuLaden: () => void;
   /**
    * Versandknöpfe sperren, solange der angezeigte Versandstand nicht gesichert ist
@@ -77,16 +70,11 @@ export const UebergabeAbschluss = ({
   ohneProtokollAn = [],
   ohneProtokollAm = null,
   onMail,
-  versorger,
-  benachrichtigt,
-  versorgerFehler = {},
-  onVersorger,
+  versorgerBereich,
   ladefehler,
   onNeuLaden,
   aktionenGesperrt = false,
 }: UebergabeAbschlussProps) => {
-  const mitAdresse = versorger.filter((v) => v.email);
-  const offen = mitAdresse.filter((v) => !benachrichtigt.has(v.typ));
   const versendetAm = mailVersendetAm ? ` am ${format(mailVersendetAm, "dd.MM.yyyy, HH:mm")} Uhr` : "";
   const ohneProtokollZeit = ohneProtokollAm ? ` am ${format(ohneProtokollAm, "dd.MM.yyyy, HH:mm")} Uhr` : "";
 
@@ -153,64 +141,7 @@ export const UebergabeAbschluss = ({
         )}
       </section>
 
-      {ladefehler.versorger && versorger.length === 0 && (
-        <section className="space-y-3 rounded-lg border p-4">
-          <div className="flex items-start gap-3">
-            <Zap className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
-            <div className="min-w-0 flex-1 space-y-2">
-              <p className="font-medium">Versorger {isEinzug ? "Anmeldung" : "Abmeldung"}</p>
-              <Ladefehler was="Versorgerdaten" onNeuLaden={onNeuLaden} />
-            </div>
-          </div>
-        </section>
-      )}
-
-      {versorger.length > 0 && (
-        <section className="space-y-3 rounded-lg border p-4">
-          <div className="flex items-start gap-3">
-            <Zap className="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
-            <div className="min-w-0 flex-1 space-y-2">
-              <p className="font-medium">Versorger {isEinzug ? "Anmeldung" : "Abmeldung"}</p>
-              <ul className="space-y-1.5">
-                {versorger.map((v) => {
-                  const erledigt = benachrichtigt.has(v.typ);
-                  const fehler = !erledigt ? versorgerFehler[v.typ] : undefined;
-                  return (
-                    <li key={v.typ} className="flex items-start gap-2 text-sm">
-                      {erledigt ? (
-                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-success" />
-                      ) : fehler ? (
-                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-                      ) : (
-                        <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-                      )}
-                      <span className="min-w-0">
-                        <span className="font-medium">{v.label}</span>
-                        {v.name && <span className="text-muted-foreground"> · {v.name}</span>}
-                        <span className={cn("block break-words text-xs", erledigt ? "text-success" : fehler ? "text-destructive" : "text-muted-foreground")}>
-                          {!v.email
-                            ? "keine Mailadresse hinterlegt"
-                            : erledigt
-                              ? "benachrichtigt"
-                              : fehler
-                                ? `nicht benachrichtigt — ${fehler}`
-                                : "noch nicht benachrichtigt"}
-                        </span>
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          </div>
-          {mitAdresse.length > 0 && (
-            <Button variant="outline" onClick={onVersorger} disabled={aktionenGesperrt} className="h-11 w-full">
-              <Zap className="h-4 w-4" />
-              {offen.length > 0 ? "Versorger benachrichtigen" : "Weitere Benachrichtigung senden"}
-            </Button>
-          )}
-        </section>
-      )}
+      {versorgerBereich}
     </div>
   );
 };

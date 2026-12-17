@@ -58,7 +58,8 @@ describe('Generatoren enthalten keine Firmendaten als Literal', () => {
     'src/utils/uebergabePdfGenerator.ts',
     // Seit 11.12.2026 in _shared (der MCP-Server setzt die Betriebskostenabrechnung mit)
     'supabase/functions/_shared/nebenkostenAbrechnungSchreiben.ts',
-    'src/components/dashboard/handover/VersorgerBenachrichtigungDialog.tsx',
+    // Seit 17.12.2026 steht der Text der Versorger-Mail hier
+    'src/utils/versorgerAbmeldung.ts',
   ];
   // Werte, die ausschliesslich aus COMPANY kommen dürfen.
   const VERBOTEN = [

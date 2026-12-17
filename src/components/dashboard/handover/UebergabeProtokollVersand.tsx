@@ -32,7 +32,7 @@ import {
 import { useUebergabeVersand, uebergabeVersandKey, type UebergabeVersandDaten } from "@/hooks/useUebergabeVersand";
 import { UebergabeAbschluss } from "./UebergabeAbschluss";
 import { UebergabeEmailDialog } from "./UebergabeEmailDialog";
-import { VersorgerBenachrichtigungDialog } from "./VersorgerBenachrichtigungDialog";
+import { VersorgerAbmeldung } from "./VersorgerAbmeldung";
 import { AnhangHinweis } from "./AnhangHinweis";
 import { mailAnhangStufe, megabyteText } from "@/utils/uebergabePdfGroesse";
 
@@ -65,6 +65,8 @@ const tagText = (iso: string) => {
  * Mail-Protokoll, an wen es schon ging, und verwendet die beiden Mail-Dialoge des
  * Übergabe-Dialogs unverändert — so gibt es Texte, Prüfungen und Versand nur einmal.
  */
+const WARTEN_HINWEIS = "Bitte warten, bis die Versorger benachrichtigt sind.";
+
 export const UebergabeProtokollVersand = ({ isOpen, onClose, mietvertragId, art = null, pfad = null, onNeuesProtokoll }: UebergabeProtokollVersandProps) => {
   const queryClient = useQueryClient();
   const { data, isLoading, isError, isFetching, refetch } = useUebergabeVersand(mietvertragId, isOpen);
@@ -73,7 +75,6 @@ export const UebergabeProtokollVersand = ({ isOpen, onClose, mietvertragId, art 
   // Art je Protokoll, wo sie im Namen fehlt (Scans) — Pflicht vor dem Versand, geraten wird nicht
   const [artWahl, setArtWahl] = useState<Record<string, UebergabeArt>>({});
   const [zeigeMail, setZeigeMail] = useState(false);
-  const [zeigeVersorger, setZeigeVersorger] = useState(false);
   const [hinweis, setHinweis] = useState<string | null>(null);
 
   const { liste, vorauswahl } = useMemo(
@@ -96,6 +97,22 @@ export const UebergabeProtokollVersand = ({ isOpen, onClose, mietvertragId, art 
   const nachVersand = () => {
     queryClient.invalidateQueries({ queryKey: uebergabeVersandKey(mietvertragId) });
     queryClient.invalidateQueries({ queryKey: ["mails"] });
+  };
+  // Versorger-Versand läuft (seit 17.12.2026 in der Hülle selbst): nicht schließen und kein anderes Protokoll wählen,
+  // sonst sähe niemand, ob er ankam. Nach jedem Versuch — auch gescheitert oder unklar — den Stand neu laden.
+  const [versorgerSendet, setVersorgerSendet] = useState(false);
+  const versorgerSendetAendern = (sendet: boolean) => {
+    setVersorgerSendet(sendet);
+    if (sendet) return;
+    nachVersand();
+    setHinweis((vorher) => (vorher === WARTEN_HINWEIS ? null : vorher));
+  };
+  const schliessen = () => {
+    if (versorgerSendet) {
+      setHinweis(WARTEN_HINWEIS);
+      return;
+    }
+    onClose();
   };
 
   let inhalt: React.ReactNode;
@@ -129,26 +146,24 @@ export const UebergabeProtokollVersand = ({ isOpen, onClose, mietvertragId, art 
         daten={data}
         liste={liste}
         protokoll={protokoll}
-        onWahl={(p) => setGewaehlt(p)}
+        onWahl={(p) => !versorgerSendet && setGewaehlt(p)}
         artWahl={artWahl}
-        onArtWahl={(p, a) => setArtWahl((vorher) => ({ ...vorher, [p]: a }))}
+        onArtWahl={(p, a) => !versorgerSendet && setArtWahl((vorher) => ({ ...vorher, [p]: a }))}
         onVorschau={vorschau}
         onMail={() => setZeigeMail(true)}
-        onVersorger={() => setZeigeVersorger(true)}
         onNeuLaden={() => refetch()}
         aktualisierungFehlgeschlagen={isError}
         laedtNeu={isFetching}
         zeigeMail={zeigeMail}
-        zeigeVersorger={zeigeVersorger}
         onMailZu={() => setZeigeMail(false)}
-        onVersorgerZu={() => setZeigeVersorger(false)}
         onVersendet={nachVersand}
+        onVersorgerSendet={versorgerSendetAendern}
       />
     );
   }
 
   return (
-    <Dialog open={isOpen} onOpenChange={(offen) => !offen && onClose()}>
+    <Dialog open={isOpen} onOpenChange={(offen) => !offen && schliessen()}>
       <DialogContent size="md" className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -175,12 +190,14 @@ export const UebergabeProtokollVersand = ({ isOpen, onClose, mietvertragId, art 
 
         <DialogFooter className="gap-2 sm:gap-2">
           {onNeuesProtokoll && (
-            <Button variant="outline" onClick={onNeuesProtokoll}>
+            <Button variant="outline" onClick={onNeuesProtokoll} disabled={versorgerSendet}>
               <FilePlus2 className="h-4 w-4" />
               Neues Protokoll erfassen
             </Button>
           )}
-          <Button onClick={onClose}>Schließen</Button>
+          <Button onClick={schliessen} disabled={versorgerSendet}>
+            Schließen
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -196,15 +213,13 @@ interface VersandInhaltProps {
   onArtWahl: (pfad: string, art: UebergabeArt) => void;
   onVorschau: (pfad: string) => void;
   onMail: () => void;
-  onVersorger: () => void;
   onNeuLaden: () => void;
   aktualisierungFehlgeschlagen: boolean;
   laedtNeu: boolean;
   zeigeMail: boolean;
-  zeigeVersorger: boolean;
   onMailZu: () => void;
-  onVersorgerZu: () => void;
   onVersendet: () => void;
+  onVersorgerSendet: (sendet: boolean) => void;
 }
 
 const VersandInhalt = ({
@@ -216,18 +231,14 @@ const VersandInhalt = ({
   onArtWahl,
   onVorschau,
   onMail,
-  onVersorger,
   onNeuLaden,
   aktualisierungFehlgeschlagen,
   laedtNeu,
   zeigeMail,
-  zeigeVersorger,
   onMailZu,
-  onVersorgerZu,
   onVersendet,
+  onVersorgerSendet,
 }: VersandInhaltProps) => {
-  // Je Versorger der Grund des letzten gescheiterten Versuchs (seit 30.11.2026); das Mail-Protokoll kennt ihn nicht
-  const [versorgerFehler, setVersorgerFehler] = useState<Record<string, string>>({});
   const { vertrag, mieter, versorger, ablesungen, mails, protokolle, ohneProtokoll } = daten;
   // Größe je Protokoll aus `dokumente.groesse_bytes` (Abnahmeprüfung 30.11.2026): Ab 15 MB warnt die Ansicht, ab 20 MB
   // geht die Mail ohne Anhang. Dieselbe Datei kann doppelt eingetragen sein — die erste bekannte Größe gilt.
@@ -252,7 +263,7 @@ const VersandInhalt = ({
   const datum = protokoll ? uebergabeDatumFuer(protokoll, ablesungen) : null;
   const datumIso = datum?.datum ?? null;
   const uebergabeDatum = useMemo(() => (datumIso ? parse(datumIso, "yyyy-MM-dd", new Date()) : null), [datumIso]);
-  // Stabil halten: Der Versorger-Dialog baut seine Texte beim ersten Öffnen aus diesen Werten
+  // Stabil halten: Der Versorger-Bereich baut seine Texte beim Laden aus diesen Werten
   const zaehlerstaende = useMemo(() => (pfad ? versorgerStaende(ablesungen, pfad, vertrag.id) : {}), [ablesungen, pfad, vertrag.id]);
   const stand = pfad ? staende.get(pfad) : undefined;
   const pdfBytes = pfad ? groesseJePfad.get(pfad) ?? null : null;
@@ -297,24 +308,39 @@ const VersandInhalt = ({
   // Gescheitertes Aktualisieren: Der angezeigte Stand kann veraltet sein — ein Versand jetzt
   // könnte doppelt gehen. Gesperrt bis „Erneut laden“ gelingt (28.10.2026).
   const gesperrt = aktualisierungFehlgeschlagen;
-  const oeffnen = (was: "mail" | "versorger") => {
+  const rueckfrageNoetig = (was: "mail" | "versorger") => !!stand && stand.unklar > 0 && !!pfad && !bestaetigt.has(`${pfad}|${was}`);
+  const mailOeffnen = () => {
     if (gesperrt) return;
-    if (stand && stand.unklar > 0 && pfad && !bestaetigt.has(`${pfad}|${was}`)) {
-      setRueckfrage(was);
-      return;
-    }
-    if (was === "mail") onMail();
-    else onVersorger();
+    if (rueckfrageNoetig("mail")) setRueckfrage("mail");
+    else onMail();
   };
+  // Die Versorger werden seit 17.12.2026 im Abschluss selbst gewählt; die Rückfrage kommt beim Senden
+  // und entscheidet, ob er weitergeht (Antwort über das Versprechen)
+  const versorgerAntwort = useRef<((weiter: boolean) => void) | null>(null);
+  const vorVersorgerVersand = () => {
+    if (gesperrt) return Promise.resolve(false);
+    if (!rueckfrageNoetig("versorger")) return Promise.resolve(true);
+    return new Promise<boolean>((aufloesen) => {
+      versorgerAntwort.current = aufloesen;
+      setRueckfrage("versorger");
+    });
+  };
+  const versorgerAntworten = (weiter: boolean) => {
+    versorgerAntwort.current?.(weiter);
+    versorgerAntwort.current = null;
+  };
+  // Ausgehängt mit offener Rückfrage (anderes Protokoll, Hülle zu): Der Versand unterbleibt
+  useEffect(() => () => versorgerAntworten(false), []);
   // Der Mail-Dialog öffnet erst, wenn die Rückfrage ganz geschlossen ist (onCloseAutoFocus).
   // Im selben Takt geöffnet, verwechselte Radix die Ebenen: „Abbrechen“ im Mail-Dialog
   // schloss im Browser-Durchlauf vom 28.10.2026 einmal auch die Hülle.
-  const nachRueckfrage = useRef<"mail" | "versorger" | null>(null);
+  const nachRueckfrage = useRef<"mail" | null>(null);
   const trotzdemSenden = () => {
     const was = rueckfrage;
     if (!was || !pfad) return;
     setBestaetigt((vorher) => new Set(vorher).add(`${pfad}|${was}`));
-    nachRueckfrage.current = was;
+    if (was === "versorger") versorgerAntworten(true);
+    else nachRueckfrage.current = was;
     setRueckfrage(null);
   };
   const rueckfrageZu = (ereignis: Event) => {
@@ -322,8 +348,7 @@ const VersandInhalt = ({
     nachRueckfrage.current = null;
     if (!was) return;
     ereignis.preventDefault();
-    if (was === "mail") onMail();
-    else onVersorger();
+    onMail();
   };
 
   return (
@@ -457,18 +482,45 @@ const VersandInhalt = ({
           mieterBeliefert={stand.mieter.beliefert}
           ohneProtokollAn={ohneProtokollStand?.adressen}
           ohneProtokollAm={ohneProtokollStand?.am}
-          onMail={() => oeffnen("mail")}
-          versorger={versorger}
-          benachrichtigt={stand.benachrichtigt}
-          versorgerFehler={versorgerFehler}
-          onVersorger={() => oeffnen("versorger")}
-          ladefehler={{ mieter: false, versorger: false }}
+          onMail={mailOeffnen}
+          versorgerBereich={
+            vertrag.immobilie.id ? (
+              // Texte und Versandstand gehören zu genau einem Protokoll und einer Art
+              <VersorgerAbmeldung
+                key={`versorger|${dialogSchluessel}`}
+                immobilieId={vertrag.immobilie.id}
+                mieterName={mieterName}
+                uebergabeDatum={uebergabeDatum!}
+                zaehlerstaende={zaehlerstaende}
+                adresse={vertrag.immobilie.adresse}
+                einheitBezeichnung={einheitBezeichnung}
+                isEinzug={art === "einzug"}
+                contractIds={[vertrag.id]}
+                pdfPfad={protokoll!.pfad}
+                bereitsZugestellt={bereitsZugestellt}
+                onVersendet={onVersendet}
+                vorVersand={vorVersorgerVersand}
+                // Auch während des Neuladens: Der angezeigte Versandstand kann veraltet sein (Review 17.12.2026)
+                gesperrt={gesperrt || laedtNeu}
+                onSendetAenderung={onVersorgerSendet}
+              />
+            ) : null
+          }
+          ladefehler={{ mieter: false }}
           onNeuLaden={onNeuLaden}
           aktionenGesperrt={gesperrt}
         />
       )}
 
-      <AlertDialog open={!!rueckfrage} onOpenChange={(offen) => !offen && setRueckfrage(null)}>
+      <AlertDialog
+        open={!!rueckfrage}
+        onOpenChange={(offen) => {
+          if (offen) return;
+          // Abbrechen, Escape oder daneben: Der Versorger-Versand unterbleibt
+          versorgerAntworten(false);
+          setRueckfrage(null);
+        }}
+      >
         <AlertDialogContent onCloseAutoFocus={rueckfrageZu}>
           <AlertDialogHeader>
             <AlertDialogTitle>Früherer Versand unklar</AlertDialogTitle>
@@ -499,29 +551,6 @@ const VersandInhalt = ({
           pdfBytes={pdfBytes}
           bereitsVersendet={bereitsVersendet}
           onVersendet={onVersendet}
-        />
-      )}
-      {versandBereit && vertrag.immobilie.id && (
-        <VersorgerBenachrichtigungDialog
-          key={`versorger|${dialogSchluessel}`}
-          isOpen={zeigeVersorger}
-          onClose={onVersorgerZu}
-          immobilieId={vertrag.immobilie.id}
-          mieterName={mieterName}
-          uebergabeDatum={uebergabeDatum!}
-          zaehlerstaende={zaehlerstaende}
-          adresse={vertrag.immobilie.adresse}
-          einheitBezeichnung={einheitBezeichnung}
-          isEinzug={art === "einzug"}
-          contractIds={[vertrag.id]}
-          pdfPfad={protokoll!.pfad}
-          pdfBytes={pdfBytes}
-          bereitsZugestellt={bereitsZugestellt}
-          onVersendet={(typen) => {
-            setVersorgerFehler((vorher) => Object.fromEntries(Object.entries(vorher).filter(([typ]) => !typen.includes(typ))));
-            onVersendet();
-          }}
-          onFehlgeschlagen={(gruende) => setVersorgerFehler((vorher) => ({ ...vorher, ...gruende }))}
         />
       )}
     </div>
