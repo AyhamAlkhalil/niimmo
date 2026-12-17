@@ -1,4 +1,4 @@
-import { Building2, Copy, Edit2, Home, User, X } from "lucide-react";
+import { Building2, Copy, Edit2, Home, Split, User, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -11,13 +11,15 @@ import { ZahlungZeile, brauchtZuordnung, formatEuro, istZugeordnet, monatsLabel 
 /**
  * Die schmale Detailspalte rechts neben der Buchungstabelle. Sie zeigt, was
  * in der Zeile keinen Platz hat — vollständiger Verwendungszweck, IBAN,
- * Verrechnungsmonat — und trägt die beiden Aktionen: Kategorie ändern und
- * Zuordnung setzen.
+ * Verrechnungsmonat — und trägt die Aktionen: Kategorie ändern, Zuordnung
+ * setzen und die Zahlung aufteilen (seit 17.12.2026, ohne vorherige Zuordnung).
  */
 
 interface ZahlungInspectorProps {
   zahlung: ZahlungZeile | undefined;
   onZuordnen: (zahlung: ZahlungZeile) => void;
+  /** Aufteilen auf Verträge, Objekte und Kostenarten bzw. die Aufteilung bearbeiten */
+  onAufteilen?: (zahlung: ZahlungZeile) => void;
   /** Nur in der Überlagerung auf schmalen Bildschirmen. */
   onSchliessen?: () => void;
 }
@@ -31,7 +33,7 @@ function Eintrag({ label, children, className }: { label: string; children: Reac
   );
 }
 
-export function ZahlungInspector({ zahlung, onZuordnen, onSchliessen }: ZahlungInspectorProps) {
+export function ZahlungInspector({ zahlung, onZuordnen, onAufteilen, onSchliessen }: ZahlungInspectorProps) {
   const { toast } = useToast();
 
   if (!zahlung) {
@@ -96,12 +98,19 @@ export function ZahlungInspector({ zahlung, onZuordnen, onSchliessen }: ZahlungI
           >
             {zugeordnet ? "Zugeordnet" : offen ? "Zuordnung offen" : "Ohne Zuordnung"}
           </span>
+          {zahlung.aufteilung_id && (
+            <span className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-1.5 py-0.5 text-xs font-medium leading-4 text-primary">
+              <Split className="h-3 w-3" aria-hidden="true" />
+              Teil einer Aufteilung
+            </span>
+          )}
         </div>
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-4 px-4 py-3">
           <dl className="space-y-3">
+            {zahlung.notiz && <Eintrag label="Notiz">{zahlung.notiz}</Eintrag>}
             <Eintrag label="Verwendungszweck">
               {zahlung.verwendungszweck ? (
                 <p className="whitespace-pre-wrap break-words rounded-md border bg-muted/40 px-2 py-1.5 text-sm leading-snug">
@@ -189,6 +198,17 @@ export function ZahlungInspector({ zahlung, onZuordnen, onSchliessen }: ZahlungI
               <Edit2 className="h-4 w-4" />
               {zugeordnet ? "Zuordnung ändern" : "Zuordnen"}
             </Button>
+            {onAufteilen && (
+              <Button className="w-full" variant="outline" onClick={() => onAufteilen(zahlung)}>
+                <Split className="h-4 w-4" />
+                {zahlung.aufteilung_id ? "Aufteilung bearbeiten" : "Zahlung aufteilen"}
+              </Button>
+            )}
+            {onAufteilen && !zahlung.aufteilung_id && (
+              <p className="text-xs text-muted-foreground">
+                Auf mehrere Verträge, Objekte oder Kostenarten — auch ohne vorherige Zuordnung.
+              </p>
+            )}
           </section>
         </div>
       </ScrollArea>

@@ -30,7 +30,7 @@ import {
   ChevronLeft,
   ChevronRight
 } from "lucide-react";
-import { PaymentSplitModal } from "../PaymentSplitModal";
+import { ZahlungAufteilenDialog } from "../zahlung-aufteilen/ZahlungAufteilenDialog";
 
 
 interface MietvertragTimelineViewProps {
@@ -73,9 +73,8 @@ export function MietvertragTimelineView({
   const [editingForderung, setEditingForderung] = useState<{ forderungId: string, field: 'betrag' | 'monat' } | null>(null);
   const [editForderungValue, setEditForderungValue] = useState<string>("");
   const [draggedPayment, setDraggedPayment] = useState<string | null>(null);
-  const [splittingPayment, setSplittingPayment] = useState<any | null>(null);
-  const [splitEditMode, setSplitEditMode] = useState(false);
-  const [splitEditPayments, setSplitEditPayments] = useState<any[]>([]);
+  // Zahlung aufteilen (17.12.2026): ein Dialog für App und Claude, ersetzt PaymentSplitModal
+  const [aufteilenId, setAufteilenId] = useState<string | null>(null);
   const [showIgnoredPayments, setShowIgnoredPayments] = useState(false);
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
   const [erledigtFrage, setErledigtFrage] = useState(false);
@@ -375,26 +374,8 @@ export function MietvertragTimelineView({
     setMietvertragSearchTerm('');
   };
 
-  // Helper function to check if payment is from a split
-  const isSplitPayment = (zahlung: any) => {
-    const verwendungszweck = zahlung.verwendungszweck || '';
-    return verwendungszweck.includes('SPLIT_GROUP_');
-  };
-
-  // Helper function to get split group payments
-  const getSplitGroupPayments = (zahlung: any) => {
-    if (!isSplitPayment(zahlung)) return [];
-    
-    const verwendungszweck = zahlung.verwendungszweck || '';
-    const splitMatch = verwendungszweck.match(/SPLIT_GROUP_(\d+)_/);
-    if (!splitMatch) return [];
-    
-    const splitTimestamp = splitMatch[1];
-    return zahlungen.filter(z => {
-      const zVerwendungszweck = z.verwendungszweck || '';
-      return zVerwendungszweck.includes(`SPLIT_GROUP_${splitTimestamp}_`);
-    });
-  };
+  // Teil einer Aufteilung: seit 17.12.2026 über zahlungen.aufteilung_id (die SPLIT_GROUP-Markierung ist aufgelöst)
+  const isSplitPayment = (zahlung: { aufteilung_id?: string | null }) => Boolean(zahlung.aufteilung_id);
   // Lastschrift pending is no longer used - all payments count immediately
 
   // Group data by months for timeline display
@@ -439,16 +420,6 @@ export function MietvertragTimelineView({
     });
     return Array.from(years).sort().reverse();
   }, [allSortedMonths]);
-
-  const availableMonthsForSplit = useMemo(() => {
-    const months = new Set<string>();
-    forderungen?.forEach(f => { if (f.sollmonat) months.add(f.sollmonat.slice(0, 7)); });
-    zahlungen.forEach(z => {
-      if (z.zugeordneter_monat) months.add(z.zugeordneter_monat.slice(0, 7));
-      if (z.buchungsdatum) months.add(z.buchungsdatum.slice(0, 7));
-    });
-    return Array.from(months).sort().reverse();
-  }, [forderungen, zahlungen]);
 
   // Filter months by selected year (or show all if no year selected)
   const sortedMonths = useMemo(() => {
@@ -640,11 +611,10 @@ export function MietvertragTimelineView({
           </p>
         )}
 
-        {/* Verwendungszweck */}
-        {zahlung.verwendungszweck && !zahlung.verwendungszweck.startsWith('SPLIT_GROUP_') && (
-          <p className="text-xs text-muted-foreground mb-2 line-clamp-2">
-            {zahlung.verwendungszweck.split(' | SPLIT_GROUP_')[0]}
-          </p>
+        {/* Notiz des Teils und Verwendungszweck */}
+        {zahlung.notiz && <p className="text-xs font-medium mb-0.5">{zahlung.notiz}</p>}
+        {zahlung.verwendungszweck && (
+          <p className="text-xs text-muted-foreground mb-2 line-clamp-2">{zahlung.verwendungszweck}</p>
         )}
 
         {/* Action Badges */}
@@ -690,32 +660,16 @@ export function MietvertragTimelineView({
               >
                 <Edit2 className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
               </Button>
-              {!isSplitPayment(zahlung) ? (
-                <Button
-                  onClick={() => { setSplitEditMode(false); setSplitEditPayments([]); setSplittingPayment(zahlung); }}
-                  size="sm"
-                  variant="ghost"
-                  className="h-5 w-5 sm:h-6 sm:w-6 p-0 opacity-60 hover:opacity-100 text-blue-600 hover:text-blue-800"
-                  title="Zahlung aufteilen"
-                >
-                  <Split className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                </Button>
-              ) : (
-                <Button
-                  onClick={() => {
-                    const groupPayments = getSplitGroupPayments(zahlung);
-                    setSplitEditMode(true);
-                    setSplitEditPayments(groupPayments);
-                    setSplittingPayment(zahlung);
-                  }}
-                  size="sm"
-                  variant="ghost"
-                  className="h-5 w-5 sm:h-6 sm:w-6 p-0 opacity-60 hover:opacity-100 text-amber-600 hover:text-amber-800"
-                  title="Aufteilung bearbeiten"
-                >
-                  <Split className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
-                </Button>
-              )}
+              <Button
+                onClick={() => setAufteilenId(zahlung.id)}
+                size="sm"
+                variant="ghost"
+                className={`h-5 w-5 sm:h-6 sm:w-6 p-0 opacity-60 hover:opacity-100 ${isSplitPayment(zahlung) ? 'text-warning' : 'text-primary'}`}
+                title={isSplitPayment(zahlung) ? 'Aufteilung bearbeiten' : 'Zahlung aufteilen'}
+                aria-label={isSplitPayment(zahlung) ? 'Aufteilung bearbeiten' : 'Zahlung aufteilen'}
+              >
+                <Split className="h-2.5 w-2.5 sm:h-3 sm:w-3" />
+              </Button>
             </div>
           )}
         </div>
@@ -1049,15 +1003,10 @@ export function MietvertragTimelineView({
         })}
       </div>
       
-      <PaymentSplitModal
-        isOpen={!!splittingPayment}
-        onClose={() => { setSplittingPayment(null); setSplitEditMode(false); setSplitEditPayments([]); }}
-        payment={splittingPayment}
-        vertragId={vertragId}
-        formatBetrag={formatBetrag}
-        availableMonths={availableMonthsForSplit}
-        editMode={splitEditMode}
-        existingSplitPayments={splitEditPayments}
+      <ZahlungAufteilenDialog
+        open={aufteilenId !== null}
+        onOpenChange={(offen) => !offen && setAufteilenId(null)}
+        zahlungId={aufteilenId}
       />
     </div>
   );

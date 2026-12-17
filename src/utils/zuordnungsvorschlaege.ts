@@ -43,6 +43,8 @@ export interface VertragOption {
   /** Über getVertragsende() ermittelt, nie ende_datum direkt. */
   ende?: string | null;
   status?: string;
+  /** Objekt des Vertrags (seit 17.12.2026 für „Zahlung aufteilen“: Nebenkosten am Vertrag gehören an sein Objekt) */
+  objektId?: string | null;
 }
 
 export interface ImmobilieOption {

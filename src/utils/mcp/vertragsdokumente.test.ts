@@ -476,13 +476,13 @@ describe('Katalog und Rechte', () => {
   });
 
   it('nennt in Datenbank und Server wortgleich, welches Recht fehlt und wo man es erteilt', () => {
-    // Die jüngste Fassung von ki_recht_meldung steht seit 06.12.2026 in der Migration des fünften Rechts
-    const neueste = readFileSync('supabase/migrations/20261206120000_ki_recht_schreiben_versenden.sql', 'utf-8');
+    // Die jüngste Fassung von ki_recht_meldung steht seit 17.12.2026 in der Migration des sechsten Rechts
+    const neueste = readFileSync('supabase/migrations/20261217100000_zahlung_aufteilen.sql', 'utf-8');
     for (const recht of KI_RECHTE) {
       const meldung = ohneKiRechtMeldung(recht);
       const kern = meldung.slice('Dieses Konto hat für Claude kein Recht, '.length, meldung.indexOf('. Ein Admin'));
       expect(neueste, recht).toContain(`when '${recht}' then '${kern}'`);
-      if (recht !== 'schreiben_versenden') expect(MIGRATION, recht).toContain(`when '${recht}' then '${kern}'`);
+      if (recht !== 'schreiben_versenden' && recht !== 'zahlungen_aufteilen') expect(MIGRATION, recht).toContain(`when '${recht}' then '${kern}'`);
     }
     for (const m of [MIGRATION, neueste]) expect(m).toContain("'. Ein Admin kann es in der App unter System → Claude-Zugang erteilen.'");
     expect(() => { throw new Fachfehler(ohneKiRechtMeldung('vorlagen_pflegen')); }).toThrow(/Mietvertragsvorlagen zu pflegen/);

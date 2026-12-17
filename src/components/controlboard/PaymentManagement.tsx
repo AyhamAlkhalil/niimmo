@@ -10,6 +10,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { format } from "date-fns";
 import { AssignPaymentDialog } from "./AssignPaymentDialog";
+import { ZahlungAufteilenDialog } from "@/components/dashboard/zahlung-aufteilen/ZahlungAufteilenDialog";
 import { PaymentAssignmentResultsModal } from "./PaymentAssignmentResultsModal";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -128,6 +129,8 @@ interface ZahlungRoh {
   kategorie: string | null;
   mietvertrag_id: string | null;
   immobilie_id: string | null;
+  aufteilung_id: string | null;
+  notiz: string | null;
   immobilien: { name: string | null; adresse: string | null } | null;
   mietvertrag: {
     einheiten: {
@@ -259,6 +262,7 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
           .select(
             `
             id, betrag, buchungsdatum, verwendungszweck, empfaengername, iban, zugeordneter_monat, kategorie, mietvertrag_id, immobilie_id,
+            aufteilung_id, notiz,
             immobilien:immobilie_id (name, adresse),
             mietvertrag:mietvertrag_id (
               einheiten:einheit_id (id, einheitentyp, etage, immobilien:immobilie_id (name, adresse)),
@@ -301,6 +305,8 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
           einheit_typ: einheit?.einheitentyp || null,
           einheit_etage: einheit?.etage || null,
           mieter_name: mieterName,
+          aufteilung_id: zahlung.aufteilung_id,
+          notiz: zahlung.notiz,
         };
       });
     },
@@ -789,6 +795,10 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
     setAssignDialogOpen(true);
   }, []);
 
+  // Zahlung aufteilen (17.12.2026): direkt aus Übersicht, Detailspalte und „Nicht zugeordnet“
+  const [aufteilenId, setAufteilenId] = useState<string | null>(null);
+  const oeffneAufteilen = useCallback((zahlung: { id: string }) => setAufteilenId(zahlung.id), []);
+
   const tabKlasse = "flex items-center gap-1.5 px-2.5 text-xs sm:text-sm";
 
   return (
@@ -980,6 +990,7 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
           laedt={allPaymentsLoading}
           fehler={allPaymentsError}
           onZuordnen={oeffneZuordnung}
+          onAufteilen={oeffneAufteilen}
           sprungZiel={sprungZiel}
         />
       </TabsContent>
@@ -1058,7 +1069,16 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
                             compact
                           />
                         </TableCell>
-                        <TableCell className="py-2 text-right">
+                        <TableCell className="space-x-1.5 whitespace-nowrap py-2 text-right">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-8"
+                            title="Auf mehrere Verträge, Objekte oder Kostenarten aufteilen"
+                            onClick={() => oeffneAufteilen(payment)}
+                          >
+                            Aufteilen
+                          </Button>
                           <Button
                             size="sm"
                             variant="outline"
@@ -1104,6 +1124,12 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
           }
         }}
         payment={selectedPayment}
+      />
+
+      <ZahlungAufteilenDialog
+        open={aufteilenId !== null}
+        onOpenChange={(offen) => !offen && setAufteilenId(null)}
+        zahlungId={aufteilenId}
       />
 
       {/* AI Assignment Results Modal */}

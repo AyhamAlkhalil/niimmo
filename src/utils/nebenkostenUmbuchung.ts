@@ -84,7 +84,8 @@ export function umbuchungSperrgrund(
 /**
  * Grund, warum Zahlungen nicht gelöscht werden dürfen, sonst null.
  *
- * Aufteilen und Aufheben (PaymentSplitModal) legen neue Zeilen an und löschen die
+ * Aufteilen und Aufheben (bis 17.12.2026 PaymentSplitModal, seither die DB-Funktionen
+ * zahlung_aufteilung_*, die Kostenpositionen selbst mitführen) legen neue Zeilen an und löschen die
  * alte. Bis zum 28.10.2026 setzte das Löschen kostenpositionen.zahlung_id per
  * ON DELETE SET NULL auf NULL: Die Umlage blieb ohne Zahlung stehen, die neuen
  * Teilzahlungen erschienen in Schritt 1 als unverteilt. Die Datenbank sperrt das

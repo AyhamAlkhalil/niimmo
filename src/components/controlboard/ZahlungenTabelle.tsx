@@ -164,8 +164,14 @@ const Zeile = memo(function Zeile({ z, aktiv, hinweis, onAuswahl, onOeffnen }: Z
       <td className="truncate px-3" title={z.empfaengername ?? undefined}>
         {z.empfaengername || <span className="text-muted-foreground">–</span>}
       </td>
-      <td className="truncate px-3 text-muted-foreground" title={z.verwendungszweck ?? undefined}>
-        {z.verwendungszweck || "–"}
+      <td className="truncate px-3 text-muted-foreground" title={[z.notiz, z.verwendungszweck].filter(Boolean).join(" · ") || undefined}>
+        {z.aufteilung_id && (
+          <span className="mr-1.5 inline-flex items-center rounded border border-primary/30 bg-primary/5 px-1 text-[11px] font-medium leading-4 text-primary">
+            Teil
+          </span>
+        )}
+        {z.notiz && <span className="mr-1.5 text-foreground">{z.notiz}</span>}
+        {z.verwendungszweck || (z.notiz ? "" : "–")}
       </td>
       <td className="px-3">
         <KategorieBadge kategorie={z.kategorie} />

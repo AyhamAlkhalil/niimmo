@@ -34,6 +34,10 @@ export interface ZahlungZeile {
   einheit_typ: string | null;
   einheit_etage: string | null;
   mieter_name: string | null;
+  /** Teil einer Aufteilung (17.12.2026); Betrag ändert sich nur über „Aufteilung bearbeiten“ */
+  aufteilung_id?: string | null;
+  /** Eigene Bezeichnung des Teils oder der Zuordnung */
+  notiz?: string | null;
 }
 
 export type ZuordnungsSicht = 'alle' | 'zugeordnet' | 'nicht-zugeordnet';
@@ -135,6 +139,7 @@ function textPasst(z: ZahlungZeile, suche: string): boolean {
     z.immobilie_adresse,
     z.kategorie,
     z.zugeordneter_monat,
+    z.notiz,
   ];
   return felder.some((f) => f && f.toLowerCase().includes(suche));
 }

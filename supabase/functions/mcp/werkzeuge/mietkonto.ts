@@ -306,7 +306,8 @@ const rueckstaendeAuflisten: Werkzeug = {
   beschreibung:
     'Rückstandsliste wie in der App: alle Verträge mit Rückstand (oder Guthaben) heute, größter Betrag zuerst, mit Mahnstufe, ' +
     'seit wann und in Monatsmieten. verbundener_gegenbetrag weist auf eine Sammelzahlung über mehrere Verträge desselben ' +
-    'Mieters hin; die Software teilt so etwas nie selbst auf.',
+    'Mieters hin; die Software teilt so etwas nie von selbst auf — auf Wunsch des Nutzers mit zahlung_aufteilen_vorschau ' +
+    'und nach seiner Freigabe zahlung_aufteilen.',
   eingabe: objekt({
     art: { type: 'string', enum: ['rueckstand', 'guthaben', 'beide'], description: 'Standard: rueckstand' },
     objekt_id: ID('Nur Verträge dieses Objekts'),

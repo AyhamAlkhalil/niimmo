@@ -172,7 +172,8 @@ const zahlungVertragZuordnen: Werkzeug = {
   beschreibung:
     'Ordnet eine Zahlung einem Mietvertrag zu (der Objektbezug fällt weg). Kategorie wie in der App: Mietkaution, ' +
     'Rücklastschrift und Betriebskostenabrechnung bleiben, alles andere wird Miete. Optional den Monat setzen, für den die ' +
-    'Zahlung gilt. Sammelzahlungen für mehrere Verträge nie selbst aufteilen — das entscheidet der Nutzer in der App.',
+    'Zahlung gilt. Eine Sammelzahlung für mehrere Verträge oder Objekte nicht hier, sondern über zahlung_aufteilen_vorschau ' +
+    'und nach Freigabe des Nutzers zahlung_aufteilen aufteilen.',
   eingabe: objekt({
     zahlung_id: ID('ID der Zahlung'),
     mietvertrag_id: ID('ID des Mietvertrags'),

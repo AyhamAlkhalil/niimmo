@@ -12,6 +12,7 @@ export const KI_RECHTE = [
   'unterschriebene_vertraege_ablegen',
   'vorlagen_pflegen',
   'schreiben_versenden',
+  'zahlungen_aufteilen',
 ] as const;
 export type KiRecht = (typeof KI_RECHTE)[number];
 
@@ -42,6 +43,12 @@ export const KI_RECHT_TEXT: Record<KiRecht, { titel: string; beschreibung: strin
     titel: 'Schreiben versenden',
     beschreibung: 'Mahnungen und Kündigungsbestätigungen per E-Mail an Mieter senden und den Postversand einer Mahnung buchen (erhöht die Mahnstufe).',
     tun: 'Schreiben an Mieter zu versenden oder als per Post versandt zu buchen',
+  },
+  // Seit 17.12.2026 (Migration 20261217100000): zahlung_aufteilung_speichern und _aufheben prüfen es selbst.
+  zahlungen_aufteilen: {
+    titel: 'Zahlungen aufteilen',
+    beschreibung: 'Bankumsätze nach Freigabe im Chat auf Verträge, Objekte und Kostenarten aufteilen oder zuordnen, Aufteilungen ändern und aufheben.',
+    tun: 'Zahlungen aufzuteilen, zuzuordnen oder eine Aufteilung aufzuheben',
   },
 };
 

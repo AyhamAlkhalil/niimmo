@@ -19,8 +19,6 @@ const BEWUSST_NICHT_EINGEBUNDEN = new Set([
   // Pflegeoberfläche für nichtmiete_regeln; ohne sie sind die Regeln der
   // Zahlungszuordnung nur per SQL änderbar.
   'src/components/controlboard/NichtmieteRegelnManager.tsx',
-  // Aufteilung einer Zahlung rückgängig machen.
-  'src/components/dashboard/PaymentUndoSplitModal.tsx',
   // Objektübergreifende Zahlungssicht.
   'src/components/dashboard/ZahlungenUebersicht.tsx',
   // WhatsApp-Posteingang; die Tabelle wird von außen befüllt.

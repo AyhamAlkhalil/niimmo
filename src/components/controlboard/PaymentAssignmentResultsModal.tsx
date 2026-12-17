@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, ChevronLeft, ChevronRight, Edit2, Loader2, MinusCircle, Search, SkipForward, X } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -9,10 +8,8 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
-import { getVertragsende } from "@/utils/contractUtils";
 import { ZAHLUNG_KATEGORIEN, kategorieLabel } from "@/utils/zahlungKategorie";
 import { formatEuro, formatIsoDatum } from "@/utils/zahlungenAnsicht";
 import {
@@ -36,6 +33,7 @@ import {
   zaehleStatus,
 } from "@/utils/zuordnungsvorschlaege";
 import { KategorieBadge } from "./KategorieBadge";
+import { useZuordnungsZiele } from "@/hooks/useZuordnungsZiele";
 import { ZuordnungsAuswahl } from "./ZuordnungsAuswahl";
 
 /**
@@ -112,17 +110,6 @@ interface PaymentAssignmentResultsModalProps {
 }
 
 /** Rohform der Vertragsabfrage — nur die Felder, die die Auswahl braucht. */
-interface VertragRoh {
-  id: string;
-  kaltmiete: number | null;
-  betriebskosten: number | null;
-  status: string | null;
-  start_datum: string | null;
-  ende_datum: string | null;
-  kuendigungsdatum: string | null;
-  einheiten: { etage: string | null; einheitentyp: string | null; immobilien: { name: string | null; adresse: string | null } | null } | null;
-  mietvertrag_mieter: Array<{ mieter: { vorname: string | null; nachname: string | null } | null }> | null;
-}
 
 const STATUS_ANZEIGE: Record<VorschlagStatus, { label: string; Icon: typeof CheckCircle2; klasse: string; zeile: string }> = {
   zugeordnet: { label: "Zugeordnet", Icon: CheckCircle2, klasse: "text-success", zeile: "" },
@@ -227,54 +214,10 @@ export function PaymentAssignmentResultsModal({ open, onOpenChange, results, dup
   const [isApplying, setIsApplying] = useState(false);
   const tabelleRef = useRef<HTMLDivElement>(null);
 
-  // Eigener Query-Key: AssignPaymentDialog führt unter 'contracts-for-assignment'
-  // eine andere Datenform. Bis zum 07.09.2026 teilten sich beide den Key, und
-  // welche Liste erschien, hing davon ab, wer zuerst geladen hatte.
-  const { data: vertraege = [], isLoading: vertraegeLaden, isError: vertraegeFehler } = useQuery({
-    queryKey: ["zuordnung-vertraege-auswahl"],
-    queryFn: async (): Promise<VertragOption[]> => {
-      const { data, error } = await supabase
-        .from("mietvertrag")
-        .select(
-          `id, kaltmiete, betriebskosten, status, start_datum, ende_datum, kuendigungsdatum,
-           einheiten!inner (etage, einheitentyp, immobilien!inner (name, adresse)),
-           mietvertrag_mieter (mieter (vorname, nachname))`
-        )
-        .in("status", ["aktiv", "gekuendigt", "beendet"]);
-      if (error) throw error;
-      return ((data ?? []) as unknown as VertragRoh[]).map((c) => {
-        const mieter =
-          c.mietvertrag_mieter
-            ?.map((mm) => `${mm.mieter?.vorname ?? ""} ${mm.mieter?.nachname ?? ""}`.trim())
-            .filter(Boolean)
-            .join(", ") || "Unbekannt";
-        const immobilie = c.einheiten?.immobilien;
-        return {
-          id: c.id,
-          mieter,
-          objekt: [immobilie?.name, c.einheiten?.etage].filter(Boolean).join(" · ") || "Unbekannt",
-          adresse: immobilie?.adresse ?? "",
-          gesamtmiete: (c.kaltmiete ?? 0) + (c.betriebskosten ?? 0),
-          beginn: c.start_datum,
-          ende: getVertragsende(c),
-          status: c.status ?? undefined,
-        };
-      });
-    },
-    enabled: open,
-    staleTime: 60 * 1000,
-  });
-
-  const { data: immobilien = [], isLoading: immobilienLaden, isError: immobilienFehler } = useQuery({
-    queryKey: ["immobilien-for-assignment"],
-    queryFn: async (): Promise<ImmobilieOption[]> => {
-      const { data, error } = await supabase.from("immobilien").select("id, name, adresse").order("name");
-      if (error) throw error;
-      return (data ?? []).map((i) => ({ id: i.id, name: i.name ?? "", adresse: i.adresse ?? "" }));
-    },
-    enabled: open,
-    staleTime: 60 * 1000,
-  });
+  // Ziele gemeinsam mit „Zahlung aufteilen“ (useZuordnungsZiele, 17.12.2026)
+  const ziele = useZuordnungsZiele(open);
+  const { data: vertraege = [], isLoading: vertraegeLaden, isError: vertraegeFehler } = ziele.vertraege;
+  const { data: immobilien = [], isLoading: immobilienLaden, isError: immobilienFehler } = ziele.immobilien;
 
   const [korrekturen, setKorrekturen] = useState<Korrekturen>(KEINE_KORREKTUREN);
   const [auswahl, setAuswahl] = useState<Set<number>>(() => standardAuswahl(results));

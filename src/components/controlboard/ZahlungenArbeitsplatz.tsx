@@ -52,6 +52,8 @@ interface ZahlungenArbeitsplatzProps {
   laedt: boolean;
   fehler: boolean;
   onZuordnen: (zahlung: ZahlungZeile) => void;
+  /** „Zahlung aufteilen“ bzw. „Aufteilung bearbeiten“ (17.12.2026) */
+  onAufteilen?: (zahlung: ZahlungZeile) => void;
   sprungZiel: SprungZiel | null;
 }
 
@@ -63,7 +65,7 @@ const STANDARD_RICHTUNG: Record<SortierFeld, Sortierung["richtung"]> = {
   zuordnung: "asc",
 };
 
-export function ZahlungenArbeitsplatz({ zahlungen, laedt, fehler, onZuordnen, sprungZiel }: ZahlungenArbeitsplatzProps) {
+export function ZahlungenArbeitsplatz({ zahlungen, laedt, fehler, onZuordnen, onAufteilen, sprungZiel }: ZahlungenArbeitsplatzProps) {
   const { toast } = useToast();
   const istDesktop = useMediaQuery("(min-width: 1024px)");
 
@@ -327,7 +329,7 @@ export function ZahlungenArbeitsplatz({ zahlungen, laedt, fehler, onZuordnen, sp
         <div className="min-w-0 flex-1">{inhalt}</div>
         {istDesktop && detailsOffen && (
           <aside className="w-[22rem] shrink-0 border-l bg-card xl:w-[24rem]" aria-label="Details zur gewählten Buchung">
-            <ZahlungInspector zahlung={ausgewaehlt} onZuordnen={onZuordnen} />
+            <ZahlungInspector zahlung={ausgewaehlt} onZuordnen={onZuordnen} onAufteilen={onAufteilen} />
           </aside>
         )}
       </div>
@@ -337,7 +339,7 @@ export function ZahlungenArbeitsplatz({ zahlungen, laedt, fehler, onZuordnen, sp
           <SheetContent side="right" className="w-full p-0 sm:max-w-md" aria-describedby={undefined}>
             <SheetTitle className="sr-only">Details zur Buchung</SheetTitle>
             {/* Das Schließen-Kreuz bringt SheetContent selbst mit. */}
-            <ZahlungInspector zahlung={ausgewaehlt} onZuordnen={onZuordnen} />
+            <ZahlungInspector zahlung={ausgewaehlt} onZuordnen={onZuordnen} onAufteilen={onAufteilen} />
           </SheetContent>
         </Sheet>
       )}

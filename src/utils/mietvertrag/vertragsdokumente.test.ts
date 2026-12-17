@@ -216,12 +216,14 @@ describe('Rechte für Claude', () => {
     expect(matrix.map((m) => m.name)).toEqual(['Konto b0000000', 'Zora']);
     expect(matrix[1].rechte).toEqual({
       dokumente_ablegen: false, vertragsentwuerfe_ablegen: false, unterschriebene_vertraege_ablegen: false, vorlagen_pflegen: true, schreiben_versenden: false,
+      zahlungen_aufteilen: false,
     });
   });
 
   it('erteilt heutigen Admins einmalig und neuen Admins von selbst alle Rechte', () => {
-    // Die ersten vier vergab die Migration vom 30.11.2026, das fünfte (schreiben_versenden) die vom 06.12.2026
-    const ersteVier = KI_RECHTE.filter((r) => r !== 'schreiben_versenden');
+    // Die ersten vier vergab die Migration vom 30.11.2026, das fünfte (schreiben_versenden) die vom 06.12.2026, das
+    // sechste (zahlungen_aufteilen) die vom 17.12.2026
+    const ersteVier = KI_RECHTE.filter((r) => r !== 'schreiben_versenden' && r !== 'zahlungen_aufteilen');
     const vergabe = MIGRATION.slice(MIGRATION.indexOf('insert into public.ki_rechte'));
     for (const recht of ersteVier) expect(vergabe.slice(0, 600)).toContain(`('${recht}')`);
     expect(vergabe.slice(0, 600)).toContain("where ur.role = 'admin'");
@@ -232,7 +234,12 @@ describe('Rechte für Claude', () => {
     // Seit 06.12.2026: neuer Trigger mit allen fünf, bestehende Admins bekommen das neue Recht einmalig dazu
     const versand = readFileSync('supabase/migrations/20261206120000_ki_recht_schreiben_versenden.sql', 'utf-8');
     const neuerTrigger = versand.slice(versand.indexOf('function public.ki_rechte_fuer_neuen_admin'));
-    for (const recht of KI_RECHTE) expect(neuerTrigger.slice(0, 900)).toContain(`('${recht}')`);
+    for (const recht of KI_RECHTE.filter((r) => r !== 'zahlungen_aufteilen')) expect(neuerTrigger.slice(0, 900)).toContain(`('${recht}')`);
+    // Seit 17.12.2026: Trigger mit allen sechs (Zahlung aufteilen)
+    const aufteilen = readFileSync('supabase/migrations/20261217100000_zahlung_aufteilen.sql', 'utf-8');
+    const juengsterTrigger = aufteilen.slice(aufteilen.indexOf('function public.ki_rechte_fuer_neuen_admin'));
+    for (const recht of KI_RECHTE) expect(juengsterTrigger.slice(0, 1000)).toContain(`('${recht}')`);
+    expect(aufteilen).toContain("where not exists (select 1 from public.ki_rechte x where x.recht = 'zahlungen_aufteilen')");
     expect(versand).toContain("'schreiben_versenden'))");
     expect(versand).toContain("where not exists (select 1 from public.ki_rechte x where x.recht = 'schreiben_versenden')");
     expect(MIGRATION).toContain('create trigger ki_rechte_fuer_neuen_admin after insert or update of role on public.user_roles');

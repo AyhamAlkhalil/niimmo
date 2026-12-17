@@ -50,7 +50,7 @@ describe('zahlungenInvalidieren (Abnahmeprüfung 30.11.2026, 3.8)', () => {
       'src/components/controlboard/AssignPaymentDialog.tsx',
       'src/components/controlboard/PaymentKategorieEditor.tsx',
       'src/components/controlboard/PaymentManagement.tsx',
-      'src/components/dashboard/PaymentSplitModal.tsx',
+      'src/components/dashboard/zahlung-aufteilen/ZahlungAufteilenDialog.tsx',
     ]) {
       const quelle = readFileSync(datei, 'utf-8');
       expect(quelle, datei).toMatch(/zahlungenInvalidieren\(queryClient\)/);

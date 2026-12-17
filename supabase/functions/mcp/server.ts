@@ -21,11 +21,13 @@ import { VERTRAGSDOKUMENT_WERKZEUGE } from './werkzeuge/vertragsdokumente.ts';
 import { VERTRAGSGERUEST_WERKZEUGE } from './werkzeuge/vertragsgeruest.ts';
 import { VERWALTUNGS_WERKZEUGE } from './werkzeuge/verwaltung.ts';
 import { ZAHLUNGS_WERKZEUGE } from './werkzeuge/zahlungen.ts';
+import { ZAHLUNG_AUFTEILEN_WERKZEUGE } from './werkzeuge/zahlungAufteilen.ts';
 
 export const WERKZEUGE: readonly Werkzeug[] = [
   ...BESTAND_WERKZEUGE,
   ...MIETKONTO_WERKZEUGE,
   ...ZAHLUNGS_WERKZEUGE,
+  ...ZAHLUNG_AUFTEILEN_WERKZEUGE,
   ...VERTRAGS_WERKZEUGE,
   ...PFLEGE_WERKZEUGE,
   ...ANSCHRIFTEN_WERKZEUGE,
@@ -62,7 +64,9 @@ export const SERVER: ServerBeschreibung = {
   // Vermieterbescheinigung) als Entwurf bearbeiten und aktivieren; eigene Schreiben erstellen und ablegen
   // 1.10.0 am 17.12.2026: Korrespondenzanschriften (Post an ausgezogene Mieter, In- und Ausland) anzeigen, hinterlegen,
   // korrigieren, entfernen; alle Schreiben wählen die Anschrift danach
-  version: '1.10.0',
+  // 1.11.0 am 17.12.2026: Zahlungen aufteilen und zuordnen (mehrere Verträge, Objekte, Kostenarten, Belege) nach
+  // Freigabe-Code, Aufteilung ändern und aufheben — dieselben DB-Funktionen wie die App; Recht zahlungen_aufteilen
+  version: '1.11.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -74,7 +78,10 @@ export const SERVER: ServerBeschreibung = {
     '- Beträge in Euro, Tage als JJJJ-MM-TT, Monate als JJJJ-MM. „Heute“ ist der Kalendertag in Deutschland.',
     '- Rückstand = fällige Forderungen minus Zahlungen; die Monatsmiete ist am 8. fällig. Rückstand und Guthaben nur aus',
     '  mietkonto_anzeigen bzw. rueckstaende_auflisten übernehmen, nie selbst aus Einzelbuchungen summieren.',
-    '- Sammelzahlungen (eine Überweisung für mehrere Verträge) nie selbst aufteilen — den Nutzer entscheiden lassen.',
+    '- Sammelzahlungen und Rechnungen über mehrere Verträge, Objekte oder Kostenarten: zahlung_aufteilung_anzeigen, Teilbeträge',
+    '  aus dem Beleg (Rechnung, Zahlungsavis) oder der Angabe des Nutzers bilden — nie schätzen —, zahlung_aufteilen_vorschau',
+    '  zeigen (Teile, Folgen für erstellte Abrechnungen) und erst nach seinem ausdrücklichen Ja zahlung_aufteilen mit dem',
+    '  freigabe_code. Ohne Freigabe nie aufteilen. Zurück geht es mit zahlung_aufteilung_aufheben (ebenfalls mit Vorschau).',
     '- Die Mahnstufe steigt nur durch den Versand einer Mahnung (mahnung_versenden) — von Hand lässt sie sich nur senken.',
     '- Dateien hochladen geht über dokument_upload_vorbereiten und dokument_upload_abschliessen: dazwischen die Datei',
     '  aus der Arbeitsumgebung per HTTP-PUT an die upload_url schicken (curl-Befehl steht in der Antwort).',

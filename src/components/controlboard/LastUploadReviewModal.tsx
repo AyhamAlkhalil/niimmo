@@ -8,7 +8,9 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { CheckCircle2, AlertTriangle, FileText, Loader2 } from "lucide-react";
+import { CheckCircle2, AlertTriangle, FileText, Loader2, Split } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ZahlungAufteilenDialog } from "@/components/dashboard/zahlung-aufteilen/ZahlungAufteilenDialog";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { alleSeiten } from "@/utils/supabaseSeiten";
@@ -47,6 +49,8 @@ function protokollHinweise(protokoll: unknown): ProtokollEintrag[] {
 }
 
 export function LastUploadReviewModal({ open, onOpenChange, upload }: LastUploadReviewModalProps) {
+  // Direkt nach dem Import aufteilen, ohne vorherige Zuordnung (17.12.2026)
+  const [aufteilenId, setAufteilenId] = useState<string | null>(null);
   // Fetch payments imported around the upload time
   const { data: payments, isLoading } = useQuery({
     queryKey: ['last-upload-payments', upload.id],
@@ -202,6 +206,7 @@ export function LastUploadReviewModal({ open, onOpenChange, upload }: LastUpload
                     <TableHead className="w-[100px]">Kategorie</TableHead>
                     <TableHead className="w-[180px]">Mieter</TableHead>
                     <TableHead className="w-[150px]">Immobilie</TableHead>
+                    <TableHead className="w-[44px]"><span className="sr-only">Aktion</span></TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -226,7 +231,9 @@ export function LastUploadReviewModal({ open, onOpenChange, upload }: LastUpload
                       <TableCell className="py-2 text-sm truncate max-w-[150px]">
                         {payment.empfaengername || '–'}
                       </TableCell>
-                      <TableCell className="py-2 text-sm truncate max-w-[200px]" title={payment.verwendungszweck || ''}>
+                      <TableCell className="py-2 text-sm truncate max-w-[200px]" title={[payment.notiz, payment.verwendungszweck].filter(Boolean).join(' · ')}>
+                        {payment.aufteilung_id && <Badge variant="outline" className="mr-1 px-1 py-0 text-[11px]">Teil</Badge>}
+                        {payment.notiz ? `${payment.notiz} · ` : ''}
                         {payment.verwendungszweck || '–'}
                       </TableCell>
                       <TableCell className="py-2">
@@ -237,6 +244,18 @@ export function LastUploadReviewModal({ open, onOpenChange, upload }: LastUpload
                       </TableCell>
                       <TableCell className="py-2 text-sm truncate max-w-[150px]">
                         {payment.immobilie_name || '–'}
+                      </TableCell>
+                      <TableCell className="py-1">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          title={payment.aufteilung_id ? 'Aufteilung bearbeiten' : 'Zahlung aufteilen'}
+                          aria-label={payment.aufteilung_id ? 'Aufteilung bearbeiten' : 'Zahlung aufteilen'}
+                          onClick={() => setAufteilenId(payment.id)}
+                        >
+                          <Split className="h-3.5 w-3.5" />
+                        </Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -250,6 +269,11 @@ export function LastUploadReviewModal({ open, onOpenChange, upload }: LastUpload
           )}
         </div>
       </DialogContent>
+      <ZahlungAufteilenDialog
+        open={aufteilenId !== null}
+        onOpenChange={(offen) => !offen && setAufteilenId(null)}
+        zahlungId={aufteilenId}
+      />
     </Dialog>
   );
 }

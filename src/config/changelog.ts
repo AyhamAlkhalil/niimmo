@@ -37,6 +37,14 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.33.0",
+    datum: "2026-12-17",
+    aenderungen: [
+      { art: "neu", titel: "Zahlung aufteilen: einen Bankumsatz auf Verträge, Objekte, Kostenarten und Belege verteilen, ändern und wieder aufheben" },
+      { art: "neu", titel: "Claude teilt Zahlungen nach Freigabe im Chat selbst auf (eigenes Recht unter Claude-Zugang)" },
+    ],
+  },
+  {
     version: "1.32.0",
     datum: "2026-12-17",
     aenderungen: [
