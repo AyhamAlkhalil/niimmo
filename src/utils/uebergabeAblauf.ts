@@ -182,6 +182,11 @@ export interface AblaufEingaben {
   unterschriftMieter: boolean;
   /** yyyy-MM-dd — Bezug für „liegt in der Zukunft"; ohne Angabe wird das nicht geprüft */
   heute?: string;
+  /**
+   * Beim Auszug: Prüfmeldungen zur angegebenen neuen Anschrift der Mieter (pruefeAnschrift, seit 17.12.2026).
+   * Eine begonnene, aber unvollständige Anschrift sperrt das Speichern — sonst ginge sie still verloren.
+   */
+  neueAnschriftFehler?: readonly string[];
 }
 
 export interface Pruefpunkt {
@@ -204,6 +209,9 @@ export function pruefpunkte(e: AblaufEingaben, vertragIds: string[]): Pruefpunkt
   else if (e.heute && e.uebergabeDatum > e.heute) {
     const [j, m, t] = e.uebergabeDatum.split("-");
     punkte.push({ schritt: "allgemein", art: "hinweis", text: `Das Übergabedatum ${t}.${m}.${j} liegt in der Zukunft.` });
+  }
+  if (e.neueAnschriftFehler && e.neueAnschriftFehler.length > 0) {
+    punkte.push({ schritt: "allgemein", art: "fehler", text: `Neue Anschrift der Mieter: ${e.neueAnschriftFehler.join(" ")}` });
   }
 
   let erfasst = 0;

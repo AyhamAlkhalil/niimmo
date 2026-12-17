@@ -46,6 +46,7 @@ import {
   WifiOff,
   X,
   XCircle,
+  MapPin,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SignatureCanvas } from "./SignatureCanvas";
@@ -100,6 +101,16 @@ import {
   hatEingaben,
   type UebergabeEingaben,
 } from "@/utils/uebergabeEntwurf";
+import {
+  AnschriftFormular,
+  LEERE_ANSCHRIFT,
+  alsPostanschrift,
+  anschriftBegonnen,
+  ausPostanschrift,
+  type AnschriftWerte,
+} from "@/components/dashboard/korrespondenz/AnschriftFormular";
+import { anschriftZeilen, pruefeAnschrift } from "@/utils/korrespondenzanschrift";
+import { hinterlegeNachsendeanschrift } from "@/services/korrespondenzanschriftService";
 import {
   UEBERGABE_SCHRITTE,
   SCHRITT_TITEL,
@@ -467,6 +478,12 @@ export const UebergabeDialog = ({
   const [mieterData, setMieterData] = useState<MieterData[]>([]);
   // Nur noch aus älteren Entwürfen: Adressen aus dem früheren Formularfeld beim Auszug
   const [mieterEmails, setMieterEmails] = useState<{ [mieterId: string]: string }>(geladenerEntwurf?.mieterEmails ?? {});
+  // Beim Auszug: neue Anschrift der Mieter (17.12.2026) — steht im Protokoll und wird nach dem Speichern als
+  // Korrespondenzanschrift ab dem Übergabetag hinterlegt
+  const [neueAnschrift, setNeueAnschrift] = useState<AnschriftWerte>(
+    geladenerEntwurf?.neueAnschrift ? ausPostanschrift(geladenerEntwurf.neueAnschrift) : LEERE_ANSCHRIFT
+  );
+  const nachsendeLaufRef = useRef<Promise<string | null> | null>(null);
 
   // Zählernummern, Einzugsstände und Ablesungen für den Vergleich
   const [vertragsZaehler, setVertragsZaehler] = useState<Record<string, VertragsZaehler>>({});
@@ -544,10 +561,11 @@ export const UebergabeDialog = ({
         mieterSignature,
         vertragsZaehler,
         zaehlernummernPerContract,
+        !isEinzug && anschriftBegonnen(neueAnschrift) ? neueAnschrift : null,
       ]),
     [uebergabeDatum, schluesselHaustuer, schluesselWohnung, schluesselBriefkasten, schluesselKeller,
       zaehlerstaendePerContract, meterPhotosPerContract, protokollNotizen, notizenPhotos, vermieterSignature, mieterSignature, vertragsZaehler,
-      zaehlernummernPerContract]
+      zaehlernummernPerContract, isEinzug, neueAnschrift]
   );
 
   const eingaben = useMemo<UebergabeEingaben>(
@@ -563,12 +581,13 @@ export const UebergabeDialog = ({
       unterschriftMieter: mieterSignature,
       versorgerAuswahl: [...versorgerSelected].sort(),
       mieterEmails,
+      ...(!isEinzug && anschriftBegonnen(neueAnschrift) ? { neueAnschrift } : {}),
       schritt,
       ...(offenerRueckbau ? { offenerRueckbau } : {}),
     }),
     [uebergabeDatum, schluesselHaustuer, schluesselWohnung, schluesselBriefkasten, schluesselKeller, zaehlerstaendePerContract,
       meterPhotosPerContract, zaehlernummernPerContract, protokollNotizen, notizenPhotos, vermieterSignature, mieterSignature, versorgerSelected,
-      mieterEmails, schritt, offenerRueckbau]
+      mieterEmails, neueAnschrift, isEinzug, schritt, offenerRueckbau]
   );
   const ungespeicherteEingaben = !isSaved && (hatEingaben(eingaben) || fotosLaden);
 
@@ -640,9 +659,11 @@ export const UebergabeDialog = ({
         zaehlerstaendePerContract,
         protokollNotizen,
         zaehlernummernPerContract,
+        // Die neue Anschrift steht im unterschriebenen Protokoll (17.12.2026) — so gedruckt, wie sie erscheint
+        !isEinzug && anschriftBegonnen(neueAnschrift) ? anschriftZeilen(alsPostanschrift(neueAnschrift)) : null,
       ]),
     [uebergabeDatum, schluesselHaustuer, schluesselWohnung, schluesselBriefkasten, schluesselKeller, zaehlerstaendePerContract, protokollNotizen,
-      zaehlernummernPerContract]
+      zaehlernummernPerContract, isEinzug, neueAnschrift]
   );
   const alleFotos = useMemo(
     () => [...notizenPhotos, ...Object.values(meterPhotosPerContract).flatMap((je) => Object.values(je ?? {}).flat())],
@@ -990,6 +1011,8 @@ export const UebergabeDialog = ({
     // Sonst blieb der Entwurf mit nur der Versorger-Auswahl gleich wieder stehen
     setVersorgerSelected(new Set());
     setMieterEmails({});
+    setNeueAnschrift(LEERE_ANSCHRIFT);
+    nachsendeLaufRef.current = null;
     setPdfBlobUrl(null);
     setPdfBlob(null);
     setVorschauFehler(false);
@@ -1112,6 +1135,7 @@ export const UebergabeDialog = ({
         keller: schluesselKeller,
       },
       einheiten: einheitenWithPhotos,
+      neueAnschrift: !isEinzug && anschriftBegonnen(neueAnschrift) ? anschriftZeilen(alsPostanschrift(neueAnschrift)) : undefined,
       protokollNotizen,
       notizenFotos,
       vermieterSignature,
@@ -1586,8 +1610,10 @@ export const UebergabeDialog = ({
         if (dokError) throw Object.assign(dokError, { status: dokStatus });
       }
 
-      alsGespeichertUebernehmen(filePath, aktuellesPdf.size);
+      alsGespeichertUebernehmen(filePath, aktuellesPdf.size, false);
+      const anschriftHinweis = await nachsendeLaufRef.current;
       const nachSpeichern = [
+        anschriftHinweis,
         fehlendeFotos > 0 &&
           `${fehlendeFotos === 1 ? "1 Foto fehlt" : `${fehlendeFotos} Fotos fehlen`} im Protokoll-PDF. Die Fotos selbst sind beim Vertrag unter Dokumente eingetragen.`,
         nummernNurImProtokoll.length > 0 &&
@@ -1735,8 +1761,50 @@ export const UebergabeDialog = ({
     return (data?.length ?? 0) > 0;
   };
 
+  /**
+   * Nach dem Speichern beim Auszug: die neue Anschrift für alle Mieter als Korrespondenzanschrift ab dem Übergabetag.
+   * Nicht kritisch — das Protokoll ist gespeichert; scheitert es, sagt ein Hinweis, wo nachtragen. Liefert den Hinweis.
+   */
+  const nachsendeanschriftHinterlegen = async (): Promise<string | null> => {
+    if (isEinzug || !anschriftBegonnen(neueAnschrift) || !uebergabeDatum) return null;
+    const nachtragen = "Bitte in der Vertragsansicht beim Mieter unter „Post an“ nachtragen.";
+    const eingabe = { ...alsPostanschrift(neueAnschrift), gueltig_ab: format(uebergabeDatum, "yyyy-MM-dd") };
+    try {
+      // Mit Zeitlimit wie jeder Netzaufruf hier: sonst hinge „Wird gespeichert …“ nach dem schon gespeicherten Protokoll
+      return await mitZeitlimit(
+        (async () => {
+          // Mieter frisch aus den Verträgen, nicht aus dem State: Der Rückbau-Pfad beim Öffnen ruft dies mit dem
+          // ersten Render auf, da ist mieterData noch leer (Review 17.12.2026)
+          const { data, error } = await supabase.from("mietvertrag_mieter").select("mieter_id").in("mietvertrag_id", vertragIds);
+          if (error) throw error;
+          const mieterIds = [...new Set((data ?? []).map((z) => z.mieter_id).filter(Boolean))];
+          if (mieterIds.length === 0) return `Die neue Anschrift ließ sich keinem Mieter zuordnen. ${nachtragen}`;
+          const r = await hinterlegeNachsendeanschrift(mieterIds, eingabe, contracts[0]?.id ?? vertragIds[0] ?? null);
+          return r.vorhanden.length > 0
+            ? "Für den Übergabetag war schon eine andere Anschrift hinterlegt; sie bleibt stehen. Bitte in der Vertragsansicht prüfen."
+            : null;
+        })(),
+        15_000,
+        "Neue Anschrift hinterlegen"
+      );
+    } catch (fehler) {
+      console.error("Neue Anschrift nicht hinterlegt:", fehler instanceof Error ? fehler.message : fehler);
+      return `Die neue Anschrift wurde nicht hinterlegt. ${nachtragen}`;
+    }
+  };
+
   /** Gespeichert — auch, wenn sich das erst beim Rückbau eines scheinbar gescheiterten Laufs zeigt */
-  const alsGespeichertUebernehmen = (pfad: string, bytes: number | null = null) => {
+  const alsGespeichertUebernehmen = (pfad: string, bytes: number | null = null, anschriftHinweisSelbstMelden = true) => {
+    // Einmal je Übergabe; der normale Weg wartet darauf und nimmt den Hinweis in seine Meldung auf
+    if (!nachsendeLaufRef.current) {
+      nachsendeLaufRef.current = nachsendeanschriftHinterlegen();
+      if (anschriftHinweisSelbstMelden) {
+        // Die Wege hierher melden „gespeichert“ — der Hinweis ersetzt diese Meldung, sagt es also mit
+        void nachsendeLaufRef.current.then((hinweis) => {
+          if (hinweis) melden({ art: "hinweis", titel: "Gespeichert", text: `Die Übergabe ist gespeichert. ${hinweis}` });
+        });
+      }
+    }
     gespeichertRef.current = true;
     rueckbauRef.current = null;
     setOffenerRueckbau(null);
@@ -1917,10 +1985,11 @@ export const UebergabeDialog = ({
           unterschriftVermieter: !!vermieterSignature,
           unterschriftMieter: !!mieterSignature,
           heute: format(new Date(), "yyyy-MM-dd"),
+          neueAnschriftFehler: !isEinzug && anschriftBegonnen(neueAnschrift) ? pruefeAnschrift(alsPostanschrift(neueAnschrift)) : [],
         },
         contracts.map((c) => c.id)
       ),
-    [datumText, zaehlerstaendePerContract, fotoAnzahl, referenzen, zaehlerTypenJeVertrag, vermieterSignature, mieterSignature, contracts]
+    [datumText, zaehlerstaendePerContract, fotoAnzahl, referenzen, zaehlerTypenJeVertrag, vermieterSignature, mieterSignature, contracts, isEinzug, neueAnschrift]
   );
   const zustaende = schrittZustaende(punkte);
   const speichernGesperrt = punkte.some((p) => p.art === "fehler");
@@ -2048,6 +2117,25 @@ export const UebergabeDialog = ({
           )}
         </div>
       </section>
+
+      {!isEinzug && (
+        <section className="space-y-2">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-medium">
+              <MapPin className="h-4 w-4 text-muted-foreground" />
+              Neue Anschrift der Mieter
+            </h3>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Optional. Steht im Protokoll und gilt ab dem Übergabetag für Betriebskostenabrechnung, Kaution und weitere
+              Post. Lässt sich auch später in der Vertragsansicht beim Mieter eintragen.
+            </p>
+          </div>
+          <AnschriftFormular id="uebergabe-anschrift" wert={neueAnschrift} onChange={setNeueAnschrift} gross />
+          {anschriftBegonnen(neueAnschrift) && pruefeAnschrift(alsPostanschrift(neueAnschrift)).length > 0 && (
+            <p className="text-xs text-destructive">{pruefeAnschrift(alsPostanschrift(neueAnschrift)).join(" ")}</p>
+          )}
+        </section>
+      )}
 
       <section className="space-y-2">
         <div>

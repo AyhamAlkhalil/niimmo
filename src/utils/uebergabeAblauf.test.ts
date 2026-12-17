@@ -252,6 +252,17 @@ describe("vorschlagDatum", () => {
   });
 });
 
+describe("pruefpunkte: neue Anschrift beim Auszug (17.12.2026)", () => {
+  it("eine unvollständige Anschrift sperrt das Speichern im Schritt „allgemein“", () => {
+    const punkte = pruefpunkte(eingaben({ neueAnschriftFehler: ["Der Ort fehlt."] }), [V]);
+    expect(punkte).toContainEqual({ schritt: "allgemein", art: "fehler", text: "Neue Anschrift der Mieter: Der Ort fehlt." });
+  });
+
+  it("ohne Fehler kein Punkt", () => {
+    expect(pruefpunkte(eingaben({ neueAnschriftFehler: [] }), [V]).some((p) => p.text.includes("Anschrift"))).toBe(false);
+  });
+});
+
 describe("pruefpunkte: Datum in der Zukunft", () => {
   it("weist darauf hin, sperrt aber nicht", () => {
     const punkte = pruefpunkte(eingaben({ uebergabeDatum: "2026-10-31", heute: "2026-10-23" }), [V]);

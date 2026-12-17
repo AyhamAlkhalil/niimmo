@@ -224,7 +224,7 @@ export async function hinterlegeNachsendeanschrift(
   if (ids.length === 0) return { hinterlegt: 0, vorhanden: [] };
 
   const { data: bestand, error: lesefehler } = await tabelle()
-    .select('id, mieter_id, anlass, mietvertrag_id, kanal')
+    .select('id, mieter_id, anlass, mietvertrag_id, kanal, zusatz, strasse, plz, ort, region, land')
     .in('mieter_id', ids)
     .eq('gueltig_ab', e.gueltig_ab);
   if (lesefehler) throw new AnschriftFehler(anschriftFehlerText(lesefehler));
@@ -240,7 +240,14 @@ export async function hinterlegeNachsendeanschrift(
     if ((data?.length ?? 0) !== neue.length) throw new AnschriftFehler(anschriftFehlerText({ code: '42501' }));
     ergebnis.hinterlegt += neue.length;
   }
+  const gewuenscht = zeile(e);
   for (const [mieterId, z] of vorhandene) {
+    // Steht dieselbe Anschrift schon da (Wohnung und Garage am selben Tag übergeben), ist nichts zu tun
+    const gleich = (['zusatz', 'strasse', 'plz', 'ort', 'region', 'land'] as const).every((k) => (z[k] ?? null) === (gewuenscht[k] ?? null));
+    if (gleich) {
+      ergebnis.hinterlegt += 1;
+      continue;
+    }
     // Nur die eigene Zeile aus einem früheren Speichern dieser Übergabe wird aktualisiert
     if (z.anlass !== 'auszug' || z.kanal !== 'app' || (z.mietvertrag_id ?? null) !== (mietvertragId ?? null)) {
       ergebnis.vorhanden.push(mieterId);
