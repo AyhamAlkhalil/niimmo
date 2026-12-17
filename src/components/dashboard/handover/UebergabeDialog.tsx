@@ -466,7 +466,7 @@ export const UebergabeDialog = ({
   // Versorger (typ), die schon benachrichtigt sind
   const [versorgerBenachrichtigt, setVersorgerBenachrichtigt] = useState<Set<string>>(() => new Set());
   // Versandstand der Versorger-Mails (seit 17.12.2026 im Abschluss): läuft gerade einer, und wer hat die Mail sicher.
-  // Hier gehalten, weil der Bereich beim Wechsel zwischen Handy-Blatt und Dialog (iPad Mini drehen) neu einhängt.
+  // Hier gehalten, damit ein neu eingehängter Bereich schon Benachrichtigte nicht wieder anwählt.
   const [versorgerSendet, setVersorgerSendet] = useState(false);
   const [versorgerZugestellt, setVersorgerZugestellt] = useState<Record<string, string[]>>({});
 

@@ -278,4 +278,10 @@ describe("Versorger-Auswahl im Abschluss (Regression 17.12.2026)", () => {
     expect(bereich).toMatch(/zustellungenZusammenfuehren\(vorher, bereitsZugestellt\)/);
     expect(uebergabe).toMatch(/bereitsZugestellt=\{versorgerZugestellt\}/);
   });
+
+  it("nach der Rückfrage wird mit dem aktuellen Stand gesendet, und ein Abbruch meldet kein Versandende (zweites Review 17.12.2026)", () => {
+    expect(bereich).toMatch(/const auswahlJetzt = zeilenJetzt\.current\.filter/);
+    expect(bereich).toMatch(/versandAdressen\(v, zugestelltJetzt\.current\[v\.typ\]\)/);
+    expect(bereich).toMatch(/if \(gemeldet\) rueckmeldung\.current\.onSendetAenderung\?\.\(false\)/);
+  });
 });

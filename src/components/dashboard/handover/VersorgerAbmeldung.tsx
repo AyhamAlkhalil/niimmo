@@ -105,7 +105,12 @@ export const VersorgerZeilenListe = ({ zeilen, gesperrt, onUmschalten, textOffen
                 Text
               </button>
             ) : (
-              <span aria-hidden="true" className="w-14 shrink-0" />
+              // Der freigehaltene Rand gehört zur Zeile: Ein Tipp dort wählt an wie die Zeile selbst (Review 17.12.2026)
+              <span
+                aria-hidden="true"
+                onClick={() => waehlbar && onUmschalten(z)}
+                className={cn("w-14 shrink-0 touch-manipulation rounded-r-lg", waehlbar && "cursor-pointer active:bg-muted/60")}
+              />
             )}
           </div>
           {z.fehler && (
@@ -205,6 +210,14 @@ export const VersorgerAbmeldung = ({
   const angaben = useRef({ isEinzug, datum, adresse, einheitBezeichnung, mieterName, zaehlerstaende, bereitsZugestellt, initialSelected });
   angaben.current = { isEinzug, datum, adresse, einheitBezeichnung, mieterName, zaehlerstaende, bereitsZugestellt, initialSelected };
 
+  // Aktueller Stand für Effekte und das Senden nach der Rückfrage (dort wäre der Stand des letzten Renderns veraltet)
+  const zugestelltJetzt = useRef(zugestellt);
+  zugestelltJetzt.current = zugestellt;
+  const unklarJetzt = useRef(unklar);
+  unklarJetzt.current = unklar;
+  const gesperrtJetzt = useRef(gesperrt);
+  gesperrtJetzt.current = gesperrt;
+
   // Geladen wird beim Einhängen und nach „Erneut laden“
   useEffect(() => {
     if (!immobilieId) return;
@@ -226,7 +239,13 @@ export const VersorgerAbmeldung = ({
       const a = angaben.current;
       const liste = versorgerAusObjekt(data);
       setVersorger(liste);
-      setAuswahl(versorgerVorauswahl(liste, a.bereitsZugestellt ?? {}, a.initialSelected));
+      // Aus dem zusammengeführten Stand, nicht aus dem Prop: „Erneut laden“ wählte sonst gerade Benachrichtigte oder
+      // als unklar Abgewählte wieder an — und eine Auswahl aus einem alten Entwurf kennt den Versandstand gar nicht
+      const schon = zugestelltJetzt.current;
+      const vorauswahl = versorgerVorauswahl(liste, schon, a.initialSelected);
+      setAuswahl(
+        new Set(liste.filter((v) => vorauswahl.has(v.typ) && !vollZugestellt(v, schon[v.typ]) && !unklarJetzt.current.has(v.typ)).map((v): string => v.typ))
+      );
       const neueTexte: Record<string, string> = {};
       const neueBetreffe: Record<string, string> = {};
       for (const v of liste) {
@@ -258,8 +277,6 @@ export const VersorgerAbmeldung = ({
 
   // Neuer Versandstand von außen: Zustellungen übernehmen; wer dadurch alles hat, wird abgewählt.
   // Bis zum Review vom 17.12.2026 galt nur der Stand beim Einhängen — ein veralteter Stand ließ doppelt senden.
-  const zugestelltJetzt = useRef(zugestellt);
-  zugestelltJetzt.current = zugestellt;
   const versorgerJetzt = useRef(versorger);
   versorgerJetzt.current = versorger;
   useEffect(() => {
@@ -272,6 +289,8 @@ export const VersorgerAbmeldung = ({
   }, [bereitsZugestellt]);
 
   const zeilen = useMemo(() => versorgerZeilen(versorger, auswahl, zugestellt, fehler, unklar), [versorger, auswahl, zugestellt, fehler, unklar]);
+  const zeilenJetzt = useRef(zeilen);
+  zeilenJetzt.current = zeilen;
   const gewaehlt = zeilen.filter((z) => z.ausgewaehlt);
 
   const textUmschalten = (typ: string) =>
@@ -295,10 +314,15 @@ export const VersorgerAbmeldung = ({
   const senden = async () => {
     if (gewaehlt.length === 0 || sendet || gesperrt || laeuft.current) return;
     laeuft.current = true;
+    let gemeldet = false;
     try {
       if (vorVersand && !(await vorVersand())) return;
+      // Während der Rückfrage kann ein neuer Versandstand gekommen sein (Neuladen beim Fensterfokus): neu lesen
+      const auswahlJetzt = zeilenJetzt.current.filter((z) => z.ausgewaehlt);
+      if (auswahlJetzt.length === 0 || gesperrtJetzt.current) return;
       setSendet(true);
       rueckmeldung.current.onSendetAenderung?.(true);
+      gemeldet = true;
       setErgebnis(null);
       const gesendetLabels: string[] = [];
       const gesendetTypen: string[] = [];
@@ -306,9 +330,9 @@ export const VersorgerAbmeldung = ({
       const gruende: Record<string, string> = {};
       let ohneAnhang = false;
       let anhangHinweis: string | null = null;
-      for (const v of gewaehlt) {
+      for (const v of auswahlJetzt) {
         // Ein Feld kann mehrere Adressen tragen („a@x.de, b@y.de“); wer sie schon hat, bekommt sie nicht noch einmal
-        const adressen = versandAdressen(v, zugestellt[v.typ]);
+        const adressen = versandAdressen(v, zugestelltJetzt.current[v.typ]);
         let ausgang: ReturnType<typeof versorgerAusgang>;
         try {
           const antwort = await uebergabeMailSenden({
@@ -358,7 +382,8 @@ export const VersorgerAbmeldung = ({
     } finally {
       laeuft.current = false;
       setSendet(false);
-      rueckmeldung.current.onSendetAenderung?.(false);
+      // Nur ein gemeldeter Beginn bekommt ein Ende: Ein Abbruch in der Rückfrage löste sonst ein Neuladen aus
+      if (gemeldet) rueckmeldung.current.onSendetAenderung?.(false);
     }
   };
 
@@ -461,7 +486,7 @@ export const VersorgerAbmeldung = ({
             Nicht alle Versorger wurden benachrichtigt. Der Grund steht an der Zeile; zum neuen Versuch angehakt lassen und erneut senden.
           </p>
         )}
-        {ergebnis && zeilen.some((z) => z.unklar) && (
+        {ergebnis && zeilen.some((z) => z.unklar && !z.ausgewaehlt) && (
           <p role="alert" className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
             Bei mindestens einem Versorger ist unklar, ob die Mail ankam. Er ist abgewählt: erst im Mail-Protokoll nachsehen, dann bei Bedarf wieder anhaken und senden.
