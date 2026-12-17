@@ -26,6 +26,10 @@ export interface Zuordnungsvorschlag {
   immobilie_name?: string;
   /** false = das Backend rät ausdrücklich zur Prüfung (reiner Betrags-Match). */
   selected?: boolean;
+  /** Aus der CSV durchgereicht (17.12.2026): Wertstellung, eigenes Konto und Position in der Datei. */
+  wertstellungsdatum?: string;
+  auftragskonto?: string;
+  zeile?: number;
 }
 
 export interface VertragOption {

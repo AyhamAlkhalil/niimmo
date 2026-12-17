@@ -62,6 +62,20 @@ interface DuplicatePayment {
   verwendungszweck: string;
   empfaengername?: string;
   existingId: string;
+  abgleich?: "vorhanden" | "vorhanden_abweichend";
+}
+
+/** Feste Vorgabe: ein neues [] je Render setzte die Auswahl im Effekt endlos zurück. */
+const KEINE_UNSICHEREN: UnsicherePayment[] = [];
+
+/** Zeile, die vielleicht schon im Bestand steht (process-payments, Bankabgleich 17.12.2026). */
+interface UnsicherePayment {
+  buchungsdatum: string;
+  betrag: number;
+  iban?: string;
+  verwendungszweck?: string;
+  empfaengername?: string;
+  grund: string;
 }
 
 interface Stats {
@@ -90,8 +104,10 @@ interface PaymentAssignmentResultsModalProps {
   /** Liefert zurueck, wie viele Zeilen tatsaechlich gespeichert wurden. */
   /** auswahl: Positionen der gewählten Zeilen in `results` — die übrigen werden ohne Vertrag gespeichert. */
   /** hinweise: gespeichert, aber zu prüfen (z. B. ohne Vertrag gespeichert, Upload nicht protokolliert). */
-  onApply: (selectedResults: Zuordnungsvorschlag[], auswahl: ReadonlySet<number>) => Promise<
-    { gesamt: number; gespeichert: number; fehler: Array<{ zeile: string; grund: string }>; hinweise?: string[] } | void
+  /** Vielleicht schon vorhanden: übernommen wird nur, was hier ausdrücklich gewählt ist (Vorgabe: nichts). */
+  unsicher?: UnsicherePayment[];
+  onApply: (selectedResults: Zuordnungsvorschlag[], auswahl: ReadonlySet<number>, unsicherUebernehmen: ReadonlySet<number>) => Promise<
+    { gesamt: number; gespeichert: number; fehler: Array<{ zeile: string; grund: string }>; hinweise?: string[]; abgebrochen?: boolean } | void
   >;
 }
 
@@ -206,7 +222,7 @@ const VorschlagZeile = memo(function VorschlagZeile({ idx, v, status, kategorie,
   );
 });
 
-export function PaymentAssignmentResultsModal({ open, onOpenChange, results, duplicates, stats, dateiname, onApply }: PaymentAssignmentResultsModalProps) {
+export function PaymentAssignmentResultsModal({ open, onOpenChange, results, duplicates, stats, dateiname, unsicher = KEINE_UNSICHEREN, onApply }: PaymentAssignmentResultsModalProps) {
   const { toast } = useToast();
   const [isApplying, setIsApplying] = useState(false);
   const tabelleRef = useRef<HTMLDivElement>(null);
@@ -265,6 +281,9 @@ export function PaymentAssignmentResultsModal({ open, onOpenChange, results, dup
   const [inspiziert, setInspiziert] = useState<number | null>(null);
   const [sicht, setSicht] = useState<VorschlagSicht>("alle");
   const [suche, setSuche] = useState("");
+  const [unsicherWahl, setUnsicherWahl] = useState<Set<number>>(() => new Set());
+  useEffect(() => setUnsicherWahl(new Set()), [unsicher]);
+  const abweichend = duplicates.filter((d) => d.abgleich === "vorhanden_abweichend").length;
 
   useEffect(() => {
     setKorrekturen(KEINE_KORREKTUREN);
@@ -284,7 +303,8 @@ export function PaymentAssignmentResultsModal({ open, onOpenChange, results, dup
     [results, korrekturen, auswahl, vertraege, immobilien]
   );
   const mitZuordnung = finale.filter((r) => r.mietvertrag_id || r.immobilie_id).length;
-  const kannUebernehmen = auswahl.size > 0;
+  // Ohne neue Buchungen wird nur das Ergebnis protokolliert (17.12.2026: auch dieser Import steht in der Historie)
+  const kannUebernehmen = auswahl.size > 0 || results.length === 0 || unsicherWahl.size > 0;
   const alleSichtbarenGewaehlt = sichtbar.length > 0 && sichtbar.every((idx) => auswahl.has(idx));
   const einigeSichtbareGewaehlt = sichtbar.some((idx) => auswahl.has(idx));
 
@@ -397,7 +417,9 @@ export function PaymentAssignmentResultsModal({ open, onOpenChange, results, dup
   const handleApply = async () => {
     setIsApplying(true);
     try {
-      const ergebnis = (await onApply(finale, auswahl)) || undefined;
+      const ergebnis = (await onApply(finale, auswahl, unsicherWahl)) || undefined;
+      // Nichts geschrieben (Importprotokoll nicht angelegt): offen lassen, die Durchsicht bleibt erhalten
+      if (ergebnis && "abgebrochen" in ergebnis && ergebnis.abgebrochen) return;
       // onApply meldet Fehlschlaege bereits selbst. Hier darf deshalb nur dann
       // Erfolg stehen, wenn wirklich alles gespeichert wurde.
       const fehlgeschlagen = ergebnis && "fehler" in ergebnis ? ergebnis.fehler.length : 0;
@@ -458,9 +480,14 @@ export function PaymentAssignmentResultsModal({ open, onOpenChange, results, dup
             <span>
               <span className="font-medium text-foreground">{stats.neue}</span> neu
             </span>
-            <span>
-              <span className="font-medium text-foreground">{stats.duplikate}</span> Duplikate
+            <span title={abweichend > 0 ? `davon ${abweichend} in anderer Schreibweise (Text, IBAN) im Bestand` : undefined}>
+              <span className="font-medium text-foreground">{duplicates.length}</span> schon vorhanden
             </span>
+            {unsicher.length > 0 && (
+              <span className="text-warning">
+                <span className="font-medium">{unsicher.length}</span> vielleicht vorhanden
+              </span>
+            )}
             <span>Ø {stats.durchschnittliche_konfidenz} %</span>
           </p>
         </div>
@@ -727,11 +754,47 @@ export function PaymentAssignmentResultsModal({ open, onOpenChange, results, dup
           </aside>
         </div>
 
+        {unsicher.length > 0 && (
+          // Gleicher Betrag, aber anderer Tag oder andere Schreibweise: Das System entscheidet nicht allein —
+          // still verworfen ging eine echte Buchung verloren, still übernommen entstand eine Doppelbuchung (17.12.2026)
+          <details className="shrink-0 border-t bg-warning/5 px-4 py-2">
+            <summary className="cursor-pointer text-xs font-medium text-warning">
+              {unsicher.length} {unsicher.length === 1 ? "Buchung steht" : "Buchungen stehen"} vielleicht schon im Bestand — werden nur übernommen, wenn hier gewählt
+              {unsicherWahl.size > 0 && <span className="text-foreground"> ({unsicherWahl.size} gewählt)</span>}
+            </summary>
+            <ul className="mt-2 max-h-[30vh] space-y-1 overflow-auto pr-2">
+              {unsicher.map((u, i) => (
+                <li key={i} className="flex items-start gap-2 text-xs">
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={unsicherWahl.has(i)}
+                    onCheckedChange={(an) =>
+                      setUnsicherWahl((alt) => {
+                        const neu = new Set(alt);
+                        if (an) neu.add(i);
+                        else neu.delete(i);
+                        return neu;
+                      })
+                    }
+                    aria-label={`Buchung vom ${formatIsoDatum(u.buchungsdatum)} über ${formatEuro(u.betrag)} trotzdem übernehmen`}
+                  />
+                  <span className="w-20 shrink-0 tabular-nums">{formatIsoDatum(u.buchungsdatum)}</span>
+                  <span className="w-24 shrink-0 text-right tabular-nums">{formatEuro(u.betrag)}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{[u.empfaengername, u.verwendungszweck].filter(Boolean).join(" · ") || "ohne Text"}</span>
+                    <span className="block text-muted-foreground">{u.grund}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+
         <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-t bg-card px-4 py-3">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             {duplicates.length > 0 && (
               <span>
-                <span className="font-medium text-foreground">{duplicates.length}</span> Duplikate übersprungen
+                <span className="font-medium text-foreground">{duplicates.length}</span> schon im Bestand, nicht noch einmal angelegt
               </span>
             )}
             {zaehler.unsicher > 0 && (
@@ -748,7 +811,11 @@ export function PaymentAssignmentResultsModal({ open, onOpenChange, results, dup
             </Button>
             <Button onClick={handleApply} disabled={isApplying || !kannUebernehmen}>
               {isApplying ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4" />}
-              {isApplying ? "Wird übernommen …" : `${auswahl.size} ${auswahl.size === 1 ? "Buchung" : "Buchungen"} übernehmen`}
+              {isApplying
+                ? "Wird übernommen …"
+                : results.length === 0 && unsicherWahl.size === 0
+                  ? "Ergebnis protokollieren"
+                  : `${auswahl.size + unsicherWahl.size} ${auswahl.size + unsicherWahl.size === 1 ? "Buchung" : "Buchungen"} übernehmen`}
             </Button>
           </div>
         </div>

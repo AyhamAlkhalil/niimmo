@@ -40,7 +40,19 @@ import {
 } from "@/utils/zahlungenUebernahme";
 import { alleSeiten } from "@/utils/supabaseSeiten";
 import { zahlungenInvalidieren } from "@/utils/zahlungenInvalidieren";
-import { kontoauszugLesen, textAusCsvDatei, type CsvZahlung } from "@/utils/kontoauszugCsv";
+import { kontoauszugLesen, textAusCsvDatei, type CsvZahlung, type UebersprungeneZeile } from "@/utils/kontoauszugCsv";
+import { dateiPruefsumme, zeitraumVon, type BestandsBuchung } from "../../../supabase/functions/_shared/bankabgleich.ts";
+import {
+  istSchonVorhandenFehler,
+  planeUebernahme,
+  protokollText,
+  protokollZaehlen,
+  uebernahmeZeitraum,
+  type ProtokollEintrag,
+  type UebernahmePlan,
+} from "@/utils/bankimportUebernahme";
+import type { Json } from "@/integrations/supabase/types";
+import { BankabgleichPruefung } from "./BankabgleichPruefung";
 
 interface PaymentManagementProps {
   onBack: () => void;
@@ -69,6 +81,39 @@ interface DuplicatePayment {
   verwendungszweck: string;
   empfaengername?: string;
   existingId: string;
+  /** Seit 17.12.2026: sicher oder in abweichender Darstellung vorhanden, mit Grund und Dateiposition */
+  abgleich?: "vorhanden" | "vorhanden_abweichend";
+  grund?: string;
+  zeile?: number;
+}
+
+/** Zeile, die vielleicht schon im Bestand steht (process-payments, 17.12.2026): der Mensch entscheidet. */
+export interface UnsicherZeile extends CsvZahlung {
+  kandidaten: string[];
+  stufe: string | null;
+  grund: string;
+  zeile?: number;
+}
+
+/** Abgleich-Zähler aus process-payments (17.12.2026). */
+interface AbgleichZaehler {
+  vorhanden: number;
+  vorhanden_abweichend: number;
+  unsicher: number;
+  neu: number;
+  bestand_ohne_gegenueber: number;
+}
+
+/** Was die Übernahme von der eingelesenen Datei für Protokoll und Importschlüssel braucht. */
+interface DateiInfo {
+  name: string;
+  groesse: number;
+  sha256: string;
+  zeilen: CsvZahlung[];
+  uebersprungeneZeilen: UebersprungeneZeile[];
+  /** Datenzeile je Eintrag von `zeilen` — dieselbe Zählung wie bei den nicht lesbaren Zeilen. */
+  zeilenNummern: number[];
+  frueher: { dateiname: string; hochgeladen_am: string | null } | null;
 }
 
 /** Rohform der Zahlungsabfrage mit den eingebetteten Bezügen. */
@@ -151,6 +196,10 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
   // null = die Erkennung ist gescheitert, dann wird bei dieser Übernahme gar nichts nachgetragen.
   const [aiSammelkonten, setAiSammelkonten] = useState<string[] | null>([]);
   const [aiStats, setAiStats] = useState<AIAssignmentStats | null>(null);
+  const [aiUnsicher, setAiUnsicher] = useState<UnsicherZeile[]>([]);
+  const [aiAbgleich, setAiAbgleich] = useState<AbgleichZaehler | null>(null);
+  const [dateiInfo, setDateiInfo] = useState<DateiInfo | null>(null);
+  const [pruefungOffen, setPruefungOffen] = useState(false);
   const [resultsModalOpen, setResultsModalOpen] = useState(false);
   const [lastUploadReviewOpen, setLastUploadReviewOpen] = useState(false);
   const [sprungZiel, setSprungZiel] = useState<SprungZiel | null>(null);
@@ -173,7 +222,10 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
     },
   });
 
-  const lastUpload = uploadHistory?.[0] ?? null;
+  // Jeder Import der Historie lässt sich öffnen (17.12.2026): Ein Reimport ohne neue Buchungen verdrängte sonst
+  // den letzten echten Import aus „Ergebnis ansehen“
+  const [gewaehlterUploadId, setGewaehlterUploadId] = useState<string | null>(null);
+  const lastUpload = uploadHistory?.find((u) => u.id === gewaehlterUploadId) ?? uploadHistory?.[0] ?? null;
 
   // Fetch unassigned payments (for the "Nicht zugeordnete" tab)
   const { data: unassignedPayments, isLoading: unassignedLoading, isError: unassignedError } = useQuery({
@@ -279,7 +331,7 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (!file.name.endsWith('.csv')) {
+      if (!file.name.toLowerCase().endsWith('.csv')) {
         toast({ title: "Ungültiger Dateityp", description: "Bitte laden Sie eine CSV-Datei hoch.", variant: "destructive" });
         return;
       }
@@ -290,10 +342,22 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
   // Einlesen in utils/kontoauszugCsv.ts (RFC 4180, Kodierung, Betrag, Datum); nicht lesbare Zeilen
   // werden gezählt und gemeldet statt still verworfen oder verschoben übernommen (27.10.2026)
   const uebersprungenRef = useRef(0);
-  const parseCsvToPayments = async (file: File): Promise<CsvZahlung[]> => {
-    const { zahlungen, uebersprungen } = kontoauszugLesen(textAusCsvDatei(await file.arrayBuffer()));
+  const parseCsvToPayments = async (file: File): Promise<DateiInfo> => {
+    const bytes = await file.arrayBuffer();
+    const { zahlungen, uebersprungen, uebersprungeneZeilen, zeilenNummern } = kontoauszugLesen(textAusCsvDatei(bytes));
     uebersprungenRef.current = uebersprungen;
-    return zahlungen;
+    // Prüfsumme fürs Protokoll; dieselbe Datei schon übernommen? Nur Hinweis — angelegt wird ohnehin nichts doppelt
+    const sha256 = await dateiPruefsumme(bytes);
+    const { data: frueher } = await supabase
+      .from('csv_uploads')
+      .select('dateiname, hochgeladen_am')
+      .eq('datei_sha256', sha256)
+      .neq('status', 'laeuft')
+      .order('hochgeladen_am', { ascending: false })
+      .limit(1);
+    const info: DateiInfo = { name: file.name, groesse: file.size, sha256, zeilen: zahlungen, uebersprungeneZeilen, zeilenNummern, frueher: frueher?.[0] ?? null };
+    setDateiInfo(info);
+    return info;
   };
 
   const enrichResults = async (results: Zuordnungsvorschlag[]): Promise<Zuordnungsvorschlag[]> => {
@@ -338,7 +402,8 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
     setIsUploading(true);
 
     try {
-      const payments = await parseCsvToPayments(csvFile);
+      const datei = await parseCsvToPayments(csvFile);
+      const payments = datei.zeilen;
 
       if (payments.length === 0) {
         throw new Error(
@@ -355,7 +420,8 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
       });
 
       const { data: result, error } = await supabase.functions.invoke('process-payments', {
-        body: { payments, dryRun: true }
+        // Position in der Datei: daraus entsteht der Importschlüssel (laufende Nummer gleicher Zeilen)
+        body: { payments: payments.map((p, zeile) => ({ ...p, zeile })), dryRun: true }
       });
 
       if (error) throw error;
@@ -368,6 +434,8 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
 
       setAiResults(enrichedResults);
       setAiDuplicates(result.duplicates || []);
+      setAiUnsicher(Array.isArray(result.unsicher) ? result.unsicher : []);
+      setAiAbgleich(result.abgleich ?? null);
       // Vor dem Deploy vom 28.10.2026 fehlt das Feld (undefined): dann wie bisher ohne Sammelkonten
       setAiSammelkonten(
         result.nicht_identifizierende_ibans === null ? null : Array.isArray(result.nicht_identifizierende_ibans) ? result.nicht_identifizierende_ibans : []
@@ -379,6 +447,14 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
       // Fehlende Zeilen sind fehlende Buchungen: als Warnung und lange sichtbar, nicht nach 4 s weg.
       // Warnungen von process-payments (z. B. Sammelkonto-Erkennung entfallen) ebenso (28.10.2026).
       const fehlen = uebersprungenRef.current;
+      const unsicherAnzahl = Array.isArray(result.unsicher) ? result.unsicher.length : 0;
+      if (unsicherAnzahl > 0) {
+        warnungen.push(`${unsicherAnzahl} Buchung(en) stehen vielleicht schon im Bestand (gleicher Betrag, anderer Tag oder andere Schreibweise) — sie werden nur übernommen, wenn Sie sie in der Prüfmaske unten auswählen.`);
+      }
+      const frueherDatei = datei.frueher;
+      if (frueherDatei?.hochgeladen_am) {
+        warnungen.push(`Diese Datei wurde am ${format(new Date(frueherDatei.hochgeladen_am), 'dd.MM.yyyy HH:mm')} schon einmal übernommen; vorhandene Buchungen werden nicht doppelt angelegt.`);
+      }
       const achtung = fehlen > 0 || warnungen.length > 0;
       toast({
         title: fehlen > 0 ? `Achtung: ${fehlen} Zeile(n) der CSV fehlen` : warnungen.length > 0 ? "CSV verarbeitet — bitte prüfen" : "CSV verarbeitet",
@@ -395,63 +471,101 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
     }
   };
 
-  const handleApplyAssignments = async (selectedResults?: Zuordnungsvorschlag[], auswahl?: ReadonlySet<number>) => {
+  const handleApplyAssignments = async (
+    selectedResults?: Zuordnungsvorschlag[],
+    auswahl?: ReadonlySet<number>,
+    unsicherUebernehmen?: ReadonlySet<number>
+  ) => {
     // Die Prüfmaske zeigt seit dem 09.10.2026 alle Kategorien, auch Nichtmiete.
-    // Bis dahin lief Nichtmiete hier an der Auswahl vorbei und wurde zusätzlich
-    // gespeichert -- eine in der Maske umgestellte Nichtmiete hätte die
-    // Korrektur gleich wieder mit der alten Kategorie überschrieben.
     const selectedToApply = selectedResults ?? aiResults;
 
     // Abgewählte Buchungen werden ebenfalls gespeichert, aber ohne Vertrag. Welche das
-    // sind, sagt die Position in der Prüfmaske. Der frühere Abgleich über den
-    // inhaltlichen Schlüssel verlor bei zwei gleich beginnenden Buchungen eine davon (27.10.2026).
+    // sind, sagt die Position in der Prüfmaske (27.10.2026).
     const unselected = auswahl ? abgewaehlteVorschlaege(aiResults, auswahl) : [];
 
-    const allResultsToSave = [...selectedToApply, ...unselected];
+    // Vielleicht schon vorhandene Buchungen nur, wenn der Mensch sie ausdrücklich wählt — dann ohne Vertrag und
+    // ohne Kategorie, zum Zuordnen unter „Alle Zahlungen“ (17.12.2026)
+    const unsicherZuSpeichern: Zuordnungsvorschlag[] = aiUnsicher
+      .filter((_, i) => unsicherUebernehmen?.has(i))
+      .map((u) => ({
+        ...u,
+        mietvertrag_id: null,
+        immobilie_id: null,
+        kategorie: '',
+        zuordnungsgrund: `Vielleicht schon vorhanden, trotzdem übernommen: ${u.grund}`,
+        confidence: 0,
+      }));
 
-    // Bis zum 06.09.2026 wurde `error` an drei Stellen destrukturiert und nie
-    // gelesen. Scheiterte eine Zeile an RLS oder einem Constraint, lief die
-    // Schleife weiter, das Protokoll meldete "verarbeitet" und die Oberflaeche
-    // Erfolg -- die Zahlung fehlte dauerhaft, der Rueckstand des Mieters war zu
-    // hoch, und die Ursache war nicht mehr auffindbar.
+    const allResultsToSave = [...selectedToApply, ...unselected, ...unsicherZuSpeichern];
+
+    // Seit 06.09.2026 wird jeder Fehler gelesen und gemeldet; eine fehlende Zahlung macht den Rückstand zu hoch.
     const fehler: Array<{ zeile: string; grund: string }> = [];
+    const hinweise: string[] = [];
+    const protokoll: ProtokollEintrag[] = [];
     const bezeichne = (r: Zuordnungsvorschlag) =>
       `${r.buchungsdatum ?? '?'} · ${r.betrag ?? '?'} € · ${(r.verwendungszweck ?? '').slice(0, 40) || 'ohne Verwendungszweck'}`;
+    // Ganze Datei in ihrer Reihenfolge für die laufende Nummer gleicher Zeilen; ohne sie zählt die Liste selbst
+    const dateiZeilen: CsvZahlung[] = dateiInfo?.zeilen ?? [];
+    // Protokoll zählt wie der Parser (Datenzeile ab 1), nicht die Position in der Liste (Review 17.12.2026)
+    const datenzeile = (pos: number | undefined): number | null =>
+      pos == null ? null : dateiInfo?.zeilenNummern[pos] ?? pos + 1;
+    const dateiZeitraum = zeitraumVon(dateiZeilen.length > 0 ? dateiZeilen : allResultsToSave);
 
-    // Insert/update all payments
-    //
-    // Vorabfragen statt Einzelabfragen je Zeile (07.09.2026): Bestehende Buchungen
-    // der betroffenen Tage und die Bankverbindungen der betroffenen Vertraege werden
-    // einmal geladen; der Abgleich je Zeile laeuft mit denselben Regeln im Speicher
-    // (utils/zahlungenUebernahme.ts). Entscheidung je Zeile und Reihenfolge der
-    // Schreibvorgaenge sind unveraendert. Gemessen waren es vorher 150 ms je Buchung
-    // bei vier Datenbankrunden, davon zwei reine Nachfragen.
-    let bestehende: BestehendeIndex = new Map();
-    let vorabfrageOk = true;
+    // 1. Protokoll zuerst (17.12.2026): Jede Buchung trägt ihren Import, und ein abgebrochener Import bleibt als
+    //    „laeuft“ ohne Abschluss sichtbar. Ohne Protokoll wird nichts geschrieben.
+    const { data: upload, error: uploadFehler } = await supabase
+      .from('csv_uploads')
+      .insert({
+        dateiname: csvFile?.name ?? dateiInfo?.name ?? 'unbekannt',
+        dateigroe_bytes: csvFile?.size ?? dateiInfo?.groesse ?? null,
+        anzahl_datensaetze: 0,
+        status: 'laeuft',
+        zeitraum_von: dateiZeitraum?.von ?? null,
+        zeitraum_bis: dateiZeitraum?.bis ?? null,
+        datei_sha256: dateiInfo?.sha256 ?? null,
+        zeilen_datei: dateiInfo ? dateiInfo.zeilen.length + dateiInfo.uebersprungeneZeilen.length : null,
+        zeilen_uebersprungen: dateiInfo?.uebersprungeneZeilen.length ?? null,
+        anzahl_vorhanden: aiAbgleich?.vorhanden ?? aiDuplicates.length,
+        anzahl_abweichend: aiAbgleich?.vorhanden_abweichend ?? null,
+        anzahl_unsicher: aiUnsicher.length,
+        anzahl_neu: aiResults.length,
+      })
+      .select('id')
+      .single();
+    if (uploadFehler || !upload) {
+      const grund = `Importprotokoll nicht angelegt, nichts gespeichert: ${uploadFehler?.message ?? 'unbekannt'}`;
+      const alle = allResultsToSave.map((r) => ({ zeile: bezeichne(r), grund }));
+      toast({ title: 'Import nicht übernommen', description: grund, variant: 'destructive', duration: 60000 });
+      // abgebrochen: Die Prüfmaske bleibt offen, die Durchsicht geht nicht verloren (Review 17.12.2026)
+      return { gesamt: allResultsToSave.length, gespeichert: 0, fehler: alle.length > 0 ? alle : [{ zeile: 'Importprotokoll', grund }], hinweise, abgebrochen: true };
+    }
+
+    // 2. Nachprüfung unmittelbar vor dem Schreiben, nur in den sicheren Stufen (utils/bankimportUebernahme.ts):
+    //    was inzwischen angelegt wurde (zweiter Tab, Doppelklick), nicht noch einmal. Bestandsbuchungen, die
+    //    process-payments schon einer anderen Dateizeile gegenübergestellt hat, scheiden aus.
+    let plan: UebernahmePlan<Zuordnungsvorschlag> | null = null;
     try {
-      const tage = buchungstageVon(allResultsToSave);
-      const zeilen =
-        tage.length === 0
-          ? []
-          : await alleSeiten<BestehendeZahlung>((von, bis, mitZaehlung) =>
-              supabase
-                .from('zahlungen')
-                .select('id, kategorie, mietvertrag_id, buchungsdatum, betrag, iban, verwendungszweck', { count: mitZaehlung ? 'exact' : undefined })
-                .in('buchungsdatum', tage)
-                // Eindeutige Reihenfolge, sonst verfehlt die Duplikatprüfung ab 1000 Zeilen Treffer
-                .order('id')
-                .range(von, bis)
-            );
-      bestehende = bestehendeIndexieren(zeilen);
-      // Was process-payments schon als vorhanden gezählt hat, steht keiner neuen Zeile gegenüber
-      bestehendeAusschliessen(bestehende, new Set(aiDuplicates.map((d) => d.existingId).filter(Boolean)));
+      const zeitraum = uebernahmeZeitraum(allResultsToSave);
+      const bestand = zeitraum
+        ? await alleSeiten<BestandsBuchung>((von, bis, mitZaehlung) =>
+            supabase
+              .from('zahlungen')
+              .select('*', { count: mitZaehlung ? 'exact' : undefined })
+              .gte('buchungsdatum', zeitraum.von)
+              .lte('buchungsdatum', zeitraum.bis)
+              // Eindeutige Reihenfolge, sonst verfehlt die Prüfung ab 1000 Zeilen Treffer
+              .order('id')
+              .range(von, bis)
+              .then((antwort) => ({ data: antwort.data as unknown as BestandsBuchung[] | null, error: antwort.error, count: antwort.count }))
+          )
+        : [];
+      plan = await planeUebernahme(dateiZeilen, allResultsToSave, bestand, new Set(aiDuplicates.map((d) => d.existingId).filter(Boolean)));
     } catch (e: unknown) {
-      // Ohne belastbare Duplikatpruefung darf nicht geschrieben werden --
-      // sonst entstehen Doppelbuchungen.
-      vorabfrageOk = false;
+      // Ohne belastbare Duplikatprüfung darf nicht geschrieben werden — sonst entstehen Doppelbuchungen
       const grund = e instanceof Error ? e.message : String(e);
       for (const result of allResultsToSave) {
         fehler.push({ zeile: bezeichne(result), grund: `Duplikatprüfung fehlgeschlagen: ${grund}` });
+        protokoll.push({ zeile: datenzeile(result.zeile), status: 'fehler', datum: result.buchungsdatum, betrag: result.betrag, grund: `Duplikatprüfung fehlgeschlagen: ${grund}`, text: protokollText(result) });
       }
     }
 
@@ -460,7 +574,7 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
     // Scheitert die Abfrage, unterbleibt der Nachtrag -- wie frueher bei leerer Einzelabfrage.
     const kontenListe: VertragsKonten[] = [];
     // Ohne Sammelkonto-Erkennung (aiSammelkonten null) bleibt kontenListe leer: kein Nachtrag
-    if (vorabfrageOk && aiSammelkonten !== null && vertragsIdsMitIban(allResultsToSave).length > 0) {
+    if (plan && aiSammelkonten !== null && vertragsIdsMitIban(allResultsToSave).length > 0) {
       try {
         const zeilen = await alleSeiten<VertragKontoRoh>((von, bis, mitZaehlung) =>
           supabase
@@ -505,100 +619,98 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
       const { error } = await supabase
         .from('mietvertrag')
         .update({ bankkonto_mieter: iban, bankkonto_mieter_geprueft: false })
-        .eq('id', mietvertragId);
+        .eq('id', mietvertragId)
+        // Nur ins leere Feld: Seit dem Laden der Verträge kann jemand eine IBAN eingetragen haben (Review 17.12.2026)
+        .or('bankkonto_mieter.is.null,bankkonto_mieter.eq.');
       // Fortschreiben: Dieselbe IBAN darf im selben Import keinem fremden Vertrag mehr zufallen
       if (!error) vertrag.bankkonto_mieter = iban;
     };
 
-    // Der Insert laeuft je Zeile, eine kaputte Zeile riss also nie den ganzen Import mit -- sie selbst
-    // fehlte aber: Bis zum 28.10.2026 kam der Text "null" aus der KI als Vertrag an, das Speichern
-    // scheiterte an der UUID (live 37 Buchungen in 4 Importen). Jetzt geht die Zeile ohne den
-    // kaputten Bezug in den Bestand („Nicht zugeordnet“) und wird gemeldet.
+    // Eine Zeile mit kaputtem Bezug (Text "null" aus der KI) geht ohne Bezug in den Bestand und wird gemeldet (28.10.2026)
     const nichtZuordenbar: string[] = [];
-    for (const roh of vorabfrageOk ? allResultsToSave : []) {
-      const bezug = bezugPruefen(roh);
-      const result: Zuordnungsvorschlag = { ...roh, mietvertrag_id: bezug.mietvertrag_id, immobilie_id: bezug.immobilie_id };
-      // Gemeldet wird erst nach dem Schreiben und nur, wenn gar kein Bezug übrig blieb (Review 28.10.2026)
-      const ohneBezugGespeichert = () => {
-        if (bezug.verworfen && !result.mietvertrag_id && !objektBezug(result)) nichtZuordenbar.push(bezeichne(roh));
-      };
+    let schonVorhanden = 0;
+    for (const { zeile: roh, bestandId } of plan?.schonVorhanden ?? []) {
+      schonVorhanden++;
+      protokoll.push({ zeile: datenzeile(roh.zeile), status: 'schon_vorhanden', datum: roh.buchungsdatum, betrag: roh.betrag, bestand_id: bestandId, grund: 'inzwischen im Bestand' });
+    }
+    for (const { zeile: roh, schluessel } of plan?.einfuegen ?? []) {
+      // Je Zeile abgesichert: Ein Fehler mitten im Lauf darf weder die übrigen Zeilen noch den Abschluss des
+      // Protokolls verhindern (Review 17.12.2026) — sonst bliebe der Import ohne Protokoll auf „laeuft“ stehen.
+      const protokollVorher = protokoll.length;
+      try {
+        const bezug = bezugPruefen(roh);
+        const result: Zuordnungsvorschlag = { ...roh, mietvertrag_id: bezug.mietvertrag_id, immobilie_id: bezug.immobilie_id };
 
-      // First, check if this payment already exists
-      // Use buchungsdatum + betrag + iban + verwendungszweck for reliable matching
-      const ibanValue = normalisiereWert(result.iban);
-      const vzValue = normalisiereWert(result.verwendungszweck);
-      const existing = nimmBestehende(bestehende, {
-        buchungsdatum: result.buchungsdatum,
-        betrag: result.betrag,
-        iban: ibanValue,
-        verwendungszweck: vzValue,
-      });
-
-      if (existing) {
-        // Payment exists - only update if not already manually categorized
-        // Don't overwrite manually set categories like "Nebenkosten" unless user explicitly corrected
-        const isManuallySet = existing.kategorie === 'Nebenkosten' && result.kategorie !== 'Nebenkosten';
-        const hasExistingAssignment = existing.mietvertrag_id && !result.mietvertrag_id;
-
-        if (isManuallySet || hasExistingAssignment) {
-          continue;
-        }
-
-        // Build update payload - NEVER overwrite zugeordneter_monat (let DB trigger handle it)
-        const updatePayload = {
-          mietvertrag_id: result.mietvertrag_id,
-          kategorie: result.kategorie as never,
-          immobilie_id: objektBezug(result),
-        };
-
-        const { error } = await supabase
-          .from('zahlungen')
-          .update(updatePayload)
-          .eq('id', existing.id);
-
-        if (error) {
-          fehler.push({ zeile: bezeichne(result), grund: `Aktualisieren fehlgeschlagen: ${error.message}` });
-          continue;
-        }
-        ohneBezugGespeichert();
-
-        if (result.mietvertrag_id && result.iban) {
-          await ibanNachtragen(result.mietvertrag_id, result.kategorie, result.iban);
-        }
-      } else {
-        // Payment doesn't exist - insert it
-        // zugeordneter_monat is NOT set here - the DB trigger set_zugeordneter_monat_trigger handles it automatically
-        const { error } = await supabase
+        // Eine bestehende Buchung wird nie verändert (17.12.2026): Bis dahin überschrieb die Übernahme Kategorie,
+        // Vertrag und Objekt einer gleichen Bestandsbuchung ohne Vertrag. zugeordneter_monat setzt der Trigger.
+        const { data: neu, error } = await supabase
           .from('zahlungen')
           .insert({
             buchungsdatum: result.buchungsdatum,
             betrag: result.betrag,
-            iban: ibanValue,
-            verwendungszweck: vzValue,
+            iban: normalisiereWert(result.iban),
+            verwendungszweck: normalisiereWert(result.verwendungszweck),
             empfaengername: result.empfaengername?.trim() || null,
             mietvertrag_id: result.mietvertrag_id || null,
             immobilie_id: objektBezug(result),
             kategorie: (result.kategorie as never) || null,
-          });
+            csv_upload_id: upload.id,
+            import_schluessel: schluessel,
+            auftragskonto: normalisiereWert(result.auftragskonto),
+            wertstellungsdatum: result.wertstellungsdatum || null,
+          })
+          .select('id')
+          .single();
 
         if (error) {
+          // Gleicher Importschlüssel: dieselbe Buchung kam gleichzeitig oder schon früher aus derselben Datei
+          if (istSchonVorhandenFehler(error)) {
+            schonVorhanden++;
+            protokoll.push({ zeile: datenzeile(result.zeile), status: 'schon_vorhanden', datum: result.buchungsdatum, betrag: result.betrag, grund: 'gleicher Importschlüssel im Bestand' });
+            continue;
+          }
           fehler.push({ zeile: bezeichne(result), grund: `Speichern fehlgeschlagen: ${error.message}` });
+          protokoll.push({ zeile: datenzeile(result.zeile), status: 'fehler', datum: result.buchungsdatum, betrag: result.betrag, grund: error.message, text: protokollText(result) });
           continue;
         }
-        ohneBezugGespeichert();
-
-        // Eine eben eingefuegte Buchung ist kein Bestand fuer die naechste gleiche Zeile:
-        // zwei gleiche Ueberweisungen am selben Tag sind zwei Zahlungen (27.10.2026).
+        protokoll.push({ zeile: datenzeile(result.zeile), status: 'gespeichert', datum: result.buchungsdatum, betrag: result.betrag, zahlung_id: neu?.id ?? null });
+        // Gemeldet wird erst nach dem Schreiben und nur, wenn gar kein Bezug übrig blieb (Review 28.10.2026)
+        if (bezug.verworfen && !result.mietvertrag_id && !objektBezug(result)) nichtZuordenbar.push(bezeichne(roh));
 
         if (result.mietvertrag_id && result.iban) {
           await ibanNachtragen(result.mietvertrag_id, result.kategorie, result.iban);
         }
+      } catch (e: unknown) {
+        const grund = e instanceof Error ? e.message : String(e);
+        if (protokoll.length === protokollVorher) {
+          fehler.push({ zeile: bezeichne(roh), grund: `Übernahme fehlgeschlagen: ${grund}` });
+          protokoll.push({ zeile: datenzeile(roh.zeile), status: 'fehler', datum: roh.buchungsdatum, betrag: roh.betrag, grund, text: protokollText(roh) });
+        } else {
+          hinweise.push(`Nach dem Speichern einer Buchung vom ${roh.buchungsdatum} schlug ein Folgeschritt fehl: ${grund}`);
+        }
       }
     }
 
-    const gespeichert = allResultsToSave.length - fehler.length;
+    // Was nicht angelegt wurde, steht mit Grund im Protokoll: vorhanden, vielleicht vorhanden, nicht lesbar
+    for (const d of aiDuplicates) {
+      protokoll.push({
+        zeile: datenzeile(d.zeile),
+        status: d.abgleich === 'vorhanden_abweichend' ? 'vorhanden_abweichend' : 'vorhanden',
+        datum: d.buchungsdatum,
+        betrag: d.betrag,
+        bestand_id: d.existingId ?? null,
+        grund: d.grund,
+      });
+    }
+    aiUnsicher.forEach((u, i) => {
+      if (unsicherUebernehmen?.has(i)) return;
+      protokoll.push({ zeile: datenzeile(u.zeile), status: 'unsicher_nicht_uebernommen', datum: u.buchungsdatum, betrag: u.betrag, bestand_id: u.kandidaten[0] ?? null, grund: u.grund, text: protokollText(u) });
+    });
+    for (const u of dateiInfo?.uebersprungeneZeilen ?? []) protokoll.push({ zeile: u.zeile, status: 'nicht_lesbar', grund: u.grund });
 
-    const hinweise: string[] = [];
+    const zaehler = protokollZaehlen(protokoll);
+    const gespeichert = zaehler.gespeichert;
+
     if (nichtZuordenbar.length > 0) {
       hinweise.push(
         `${nichtZuordenbar.length} Zahlung(en) ohne Vertrag gespeichert, weil die Zuordnung keinen gültigen Vertrag nannte: ` +
@@ -607,27 +719,27 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
           '. Bitte unter „Nicht zugeordnet“ zuordnen.'
       );
     }
+    if (schonVorhanden > 0) {
+      hinweise.push(`${schonVorhanden} Buchung(en) standen inzwischen schon im Bestand und wurden nicht noch einmal angelegt.`);
+    }
+    if (unsicherZuSpeichern.length > 0) {
+      hinweise.push(`${unsicherZuSpeichern.length} vielleicht schon vorhandene Buchung(en) wurden auf Ihren Wunsch ohne Kategorie gespeichert — bitte unter „Alle Zahlungen“ prüfen.`);
+    }
 
-    if (csvFile) {
-      const buchungsdaten = allResultsToSave
-        .map(r => r.buchungsdatum)
-        .filter(Boolean)
-        .sort();
-      const { error: protokollFehler } = await supabase.from('csv_uploads').insert({
-        dateiname: csvFile.name,
-        dateigroe_bytes: csvFile.size,
-        // Nur zaehlen, was wirklich in der Datenbank steht.
-        anzahl_datensaetze: gespeichert,
+    // 3. Protokoll abschließen
+    const { error: abschlussFehler } = await supabase
+      .from('csv_uploads')
+      .update({
         status: fehler.length > 0 ? 'teilweise_fehlgeschlagen' : 'verarbeitet',
-        zeitraum_von: buchungsdaten[0] ?? null,
-        zeitraum_bis: buchungsdaten.at(-1) ?? null,
-      });
-      // Bis zum 28.10.2026 ungeprueft: Der Import fehlte dann still im Upload-Verlauf und in der
-      // Pruefung des letzten Uploads. Die Zahlungen selbst sind gespeichert, daher nur ein Hinweis.
-      if (protokollFehler) {
-        console.error('[CSV-Import] Upload-Protokoll nicht gespeichert:', protokollFehler.message);
-        hinweise.push('Der Import fehlt im Upload-Verlauf; die Zahlungen selbst sind gespeichert.');
-      }
+        anzahl_datensaetze: gespeichert,
+        anzahl_fehler: fehler.length,
+        protokoll: protokoll as unknown as Json,
+        abgeschlossen_am: new Date().toISOString(),
+      })
+      .eq('id', upload.id);
+    if (abschlussFehler) {
+      console.error('[CSV-Import] Upload-Protokoll nicht abgeschlossen:', abschlussFehler.message);
+      hinweise.push('Das Importprotokoll konnte nicht abgeschlossen werden (Status „läuft“); die Zahlungen selbst sind gespeichert.');
     }
 
     if (fehler.length > 0) {
@@ -641,16 +753,17 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
           '. Diese Zahlungen fehlen im Bestand — der Rückstand der betroffenen Mieter ist dadurch zu hoch.' +
           (hinweise.length > 0 ? ` ${hinweise.join(' ')}` : ''),
         variant: 'destructive',
-        // Fehlende Buchungen und die Hinweise müssen gelesen werden können, nicht nach 5 s weg sein
         duration: 60000,
       });
     }
-    // Ohne Fehler meldet die Prüfmaske das Ergebnis in ihrer einen Meldung, mit diesen Hinweisen
-    // (es steht immer nur ein Toast, TOAST_LIMIT 1); mit Fehlern stehen sie oben in der Fehlermeldung.
+    // Ohne Fehler meldet die Prüfmaske das Ergebnis in ihrer einen Meldung, mit diesen Hinweisen (TOAST_LIMIT 1).
 
     setCsvFile(null);
     setAiResults([]);
     setAiDuplicates([]);
+    setAiUnsicher([]);
+    setAiAbgleich(null);
+    setDateiInfo(null);
     setAiSammelkonten([]);
     setAiStats(null);
 
@@ -660,8 +773,6 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
     queryClient.invalidateQueries({ queryKey: ['csv-upload-history'] });
     queryClient.invalidateQueries({ queryKey: ['nebenkosten-klassifizierungen-cached'] });
 
-    // Der Aufrufer meldete bisher unabhaengig vom Ergebnis Erfolg. Er braucht
-    // die tatsaechlichen Zahlen.
     return { gesamt: allResultsToSave.length, gespeichert, fehler, hinweise };
   };
 
@@ -755,6 +866,17 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
                 <Bot className={cn("h-4 w-4", isUploading && "animate-pulse")} />
                 {isUploading ? "Zahlungen werden analysiert …" : "Zuordnungsvorschläge erstellen"}
               </Button>
+
+              {/* Prüfmodus (17.12.2026): historische Bankdateien gegen den Bestand abgleichen, ohne zu speichern */}
+              <div className="border-t pt-3">
+                <Button variant="outline" onClick={() => setPruefungOffen(true)} className="w-full">
+                  <FileText className="h-4 w-4" />
+                  Bankdateien abgleichen (ohne Speichern)
+                </Button>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Zeigt für eine oder mehrere CSV-Dateien, welche Buchungen fehlen, vorhanden, vielleicht doppelt oder nicht eindeutig sind.
+                </p>
+              </div>
             </CardContent>
           </Card>
 
@@ -782,9 +904,12 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
                       {uploadHistory.map((upload, idx) => (
                         <TableRow
                           key={upload.id}
-                          className={cn("text-sm", idx === 0 && "cursor-pointer")}
-                          onClick={idx === 0 ? () => setLastUploadReviewOpen(true) : undefined}
-                          title={idx === 0 ? "Zuordnungsergebnis des letzten Imports anzeigen" : undefined}
+                          className="cursor-pointer text-sm"
+                          onClick={() => {
+                            setGewaehlterUploadId(upload.id);
+                            setLastUploadReviewOpen(true);
+                          }}
+                          title="Ergebnis und Protokoll dieses Imports anzeigen"
                         >
                           <TableCell className="py-2 font-medium">
                             <span className="flex items-center gap-2">
@@ -799,11 +924,31 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
                                 ? formatIsoDatum(upload.zeitraum_von)
                                 : '–'}
                           </TableCell>
-                          <TableCell className="py-2 text-right text-muted-foreground tabular-nums">
+                          <TableCell
+                            className="py-2 text-right text-muted-foreground tabular-nums"
+                            title={
+                              upload.abgeschlossen_am
+                                ? `gespeichert ${upload.anzahl_datensaetze ?? 0} · schon vorhanden ${(upload.anzahl_vorhanden ?? 0) + (upload.anzahl_abweichend ?? 0)} · vielleicht vorhanden ${upload.anzahl_unsicher ?? 0} · nicht lesbar ${upload.zeilen_uebersprungen ?? 0} · Fehler ${upload.anzahl_fehler ?? 0}`
+                                : undefined
+                            }
+                          >
                             {upload.anzahl_datensaetze ?? '–'}
+                            {upload.zeilen_datei != null && (
+                              <span className="text-xs"> / {upload.zeilen_datei}</span>
+                            )}
                           </TableCell>
                           <TableCell className="py-2">
-                            {upload.status === 'teilweise_fehlgeschlagen' ? (
+                            {upload.status === 'laeuft' ? (
+                              // Protokoll ohne Abschluss: Übernahme abgebrochen (Fenster geschlossen, Netz weg)
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-destructive" title="Die Übernahme wurde nicht abgeschlossen. Die Datei erneut einlesen: Vorhandenes wird nicht doppelt angelegt.">
+                                <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                                nicht abgeschlossen
+                              </span>
+                            ) : (upload.anzahl_unsicher ?? 0) > 0 && upload.status === 'verarbeitet' ? (
+                              <span className="text-xs text-muted-foreground" title="Buchungen, die vielleicht schon im Bestand standen, wurden nicht übernommen (Protokoll im Ergebnis).">
+                                verarbeitet · {upload.anzahl_unsicher} offen
+                              </span>
+                            ) : upload.status === 'teilweise_fehlgeschlagen' ? (
                               <span className="inline-flex items-center gap-1 text-xs font-medium text-destructive">
                                 <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
                                 teilweise fehlgeschlagen
@@ -970,9 +1115,12 @@ export function PaymentManagement({ onBack }: PaymentManagementProps) {
           duplicates={aiDuplicates}
           stats={aiStats}
           dateiname={csvFile?.name}
+          unsicher={aiUnsicher}
           onApply={handleApplyAssignments}
         />
       )}
+
+      <BankabgleichPruefung open={pruefungOffen} onOpenChange={setPruefungOffen} />
 
       {/* Last Upload Review Modal */}
       {lastUpload && (

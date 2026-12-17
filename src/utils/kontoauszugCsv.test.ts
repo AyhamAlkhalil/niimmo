@@ -31,6 +31,8 @@ describe('kontoauszugLesen', () => {
     expect(kontoauszugLesen(text)).toEqual({
       zahlungen: [{ buchungsdatum: '2026-10-01', wertstellungsdatum: '2026-10-01', betrag: 1250, iban: 'DE00111122223333444455', verwendungszweck: 'Miete; Oktober', empfaengername: 'Anna Beispiel' }],
       uebersprungen: 0,
+      uebersprungeneZeilen: [],
+      zeilenNummern: [1],
     });
   });
 
@@ -45,8 +47,17 @@ describe('kontoauszugLesen', () => {
     ].join('\n');
     const r = kontoauszugLesen(text);
     expect(r.uebersprungen).toBe(4);
+    // Seit 17.12.2026 mit Zeile und Grund fürs Importprotokoll
+    expect(r.uebersprungeneZeilen).toEqual([
+      { zeile: 1, grund: 'Betrag nicht lesbar' },
+      { zeile: 2, grund: 'Buchungstag nicht lesbar' },
+      { zeile: 3, grund: 'zu wenige Spalten' },
+      { zeile: 4, grund: 'Spalten verschoben (zusätzliche Felder)' },
+    ]);
     expect(r.zahlungen).toHaveLength(1);
     expect(r.zahlungen[0]).toMatchObject({ buchungsdatum: '2026-10-02', betrag: 10 });
+    // Die lesbare Zeile trägt dieselbe Zählung wie die übersprungenen (Review 17.12.2026)
+    expect(r.zeilenNummern).toEqual([5]);
   });
 
   it('kennt die Spaltenköpfe von Volksbank, DKB und ING', () => {
@@ -156,5 +167,22 @@ describe('textAusCsvDatei', () => {
   it('liest UTF-8 und fällt bei ungültigem UTF-8 auf Windows-1252 zurück', () => {
     expect(textAusCsvDatei(new TextEncoder().encode('\uFEFFMüller').buffer)).toBe('Müller');
     expect(textAusCsvDatei(new Uint8Array([0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72]).buffer)).toBe('Müller');
+  });
+
+  it('liest das eigene Konto als Auftragskonto, nie als Gegenseite (Volksbank-Export über mehrere Konten)', () => {
+    const kopf = 'Bezeichnung Auftragskonto;IBAN Auftragskonto;Buchungstag;Valutadatum;Name Zahlungsbeteiligter;IBAN Zahlungsbeteiligter;Verwendungszweck;Betrag';
+    const text = [
+      kopf,
+      'Darlehen 1;DE00 2559 1413 0000 0005 51;30.03.2026;30.03.2026;;;ABSCHLUSS PER 30.03.2026;-406,85',
+      'Hauptkonto;DE00255914130000000501;30.03.2026;30.03.2026;Teilzahlung Darlehen;DE00255914130000000551;Rate;-582,00',
+    ].join('\n');
+    const r = kontoauszugLesen(text);
+    expect(r.zahlungen[0]).toMatchObject({ iban: '', auftragskonto: 'DE00255914130000000551', betrag: -406.85 });
+    expect(r.zahlungen[1]).toMatchObject({ iban: 'DE00255914130000000551', auftragskonto: 'DE00255914130000000501' });
+  });
+
+  it('nimmt das Sparkassen-Auftragskonto nicht als IBAN, wenn die Gegenseite fehlt', () => {
+    const text = 'Auftragskonto;Buchungstag;Valutadatum;Buchungstext;Verwendungszweck;Beguenstigter/Zahlungspflichtiger;Kontonummer/IBAN;Betrag\nDE00120300000000000001;30.09.2026;30.09.2026;Abschluss;Abschluss per 30.09.2026;;;-7,69\n';
+    expect(kontoauszugLesen(text).zahlungen[0]).toMatchObject({ iban: '', auftragskonto: 'DE00120300000000000001' });
   });
 });

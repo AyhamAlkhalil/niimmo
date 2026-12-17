@@ -7,6 +7,15 @@ am Code kartiert, jeder Befund von einem zweiten Durchgang gegengeprüft (32 ver
 Dieses Dokument ordnet und priorisiert. Die vollständige Liste zum Abarbeiten steht in
 [befundliste.md](befundliste.md), die Regeln zur Vermeidung in [architektur.md](architektur.md).
 
+## Stand der Umsetzung (17.12.2026)
+
+**17.12.2026 — Bankimport idempotent und prüfbar** ([bankimport.md](bankimport.md)): Ein Reimport am 14.12.2026
+legte 840 Buchungen an, davon 15 Dubletten. Behoben: gemeinsame Abgleichsregel, Importschlüssel mit eindeutigem
+Index, kein Überschreiben bestehender Buchungen, unsichere Treffer zur Entscheidung, Protokoll je Zeile, Prüfmodus
+ohne Speichern, Auftragskonto nicht mehr als Gegen-IBAN. **Offen:** Korrektur der Altdaten (13 Dubletten,
+31 Gegenbuchungen an 16 Verträgen) wartet auf Freigabe; 43 Einzelfälle zur Entscheidung; ob Darlehens-Unterkonten
+importiert werden sollen.
+
 ## Stand der Umsetzung (30.11.2026)
 
 **30.11.2026 — Gesamtprüfung vor der Übergabe umgesetzt** (Bericht `.tmp/abnahmepruefung-2026-11-30.md`, nicht

@@ -17,6 +17,18 @@ export interface CsvZahlung {
   iban: string;
   verwendungszweck: string;
   empfaengername: string;
+  /**
+   * Eigenes Konto, auf dem die Buchung steht (seit 17.12.2026). Exporte über mehrere Konten (Hauptkonto und
+   * Darlehens-Unterkonten) enthalten dieselbe Umbuchung auf beiden Seiten; ohne diese Angabe sind sie nicht
+   * auseinanderzuhalten, und eine Umbuchung zwischen eigenen Konten ist nicht als solche erkennbar.
+   */
+  auftragskonto?: string;
+}
+
+/** Eine Zeile, die nicht übernommen werden kann: Datenzeile (ab 1, ohne Kopf) und Grund. */
+export interface UebersprungeneZeile {
+  zeile: number;
+  grund: string;
 }
 
 /** Text einer CSV-Datei: UTF-8, sonst Windows-1252 (ältere Bankexporte); ohne BOM. */
@@ -198,10 +210,22 @@ const SPALTEN_NAME = [
 const SPALTEN_BUCHUNGSTAG = ['Buchungstag', 'Buchungsdatum', 'Datum', 'Buchung'];
 const SPALTEN_WERTSTELLUNG = ['Wertstellung', 'Wertstellungstag', 'Wertstellungsdatum', 'Valuta', 'Valutadatum'];
 const SPALTEN_BETRAG = ['Betrag', 'Umsatz', 'Betrag (€)', 'Betrag (EUR)', 'Betrag in EUR'];
-const SPALTEN_IBAN = ['Kontonummer/IBAN', 'IBAN des Absenders', 'IBAN', 'IBAN Zahlungsbeteiligter', 'Auftraggeber-Konto', 'Auftragskonto'];
+// „Auftragskonto“ ist bei der Sparkasse das eigene Konto, nicht die Gegenseite: Bis zum 17.12.2026 stand es
+// hier als letzte Wahl, und eine Buchung ohne Gegenseite (Abschluss, Gebühren) trug das eigene Konto als IBAN
+const SPALTEN_IBAN = ['Kontonummer/IBAN', 'IBAN des Absenders', 'IBAN', 'IBAN Zahlungsbeteiligter', 'Auftraggeber-Konto'];
+const SPALTEN_AUFTRAGSKONTO = ['IBAN Auftragskonto', 'Auftragskonto', 'Kontonummer Auftragskonto'];
 
-/** Liest die Buchungen eines Kontoauszugs; `uebersprungen` zählt nicht lesbare Zeilen. */
-export function kontoauszugLesen(text: string): { zahlungen: CsvZahlung[]; uebersprungen: number } {
+/**
+ * Liest die Buchungen eines Kontoauszugs; `uebersprungen` zählt nicht lesbare Zeilen, `uebersprungeneZeilen`
+ * nennt sie mit Grund (für das Importprotokoll, seit 17.12.2026).
+ */
+export function kontoauszugLesen(text: string): {
+  zahlungen: CsvZahlung[];
+  uebersprungen: number;
+  uebersprungeneZeilen: UebersprungeneZeile[];
+  /** Datenzeile (ab 1 nach dem Kopf) je Eintrag von `zahlungen` — dieselbe Zählung wie `uebersprungeneZeilen`. */
+  zeilenNummern: number[];
+} {
   const alleZeilen = zerlegeCsv(text);
   // DKB und ING stellen Kontodaten und Zeitraum vor die Kopfzeile: Kopf ist die erste Zeile mit einer
   // Datums- und einer Betragsspalte, sonst die erste Zeile
@@ -210,19 +234,24 @@ export function kontoauszugLesen(text: string): { zahlungen: CsvZahlung[]; ueber
     return SPALTEN_BUCHUNGSTAG.some((n) => namen.includes(n)) && SPALTEN_BETRAG.some((n) => namen.includes(n));
   }));
   const zeilen = alleZeilen.slice(kopfIndex);
-  if (zeilen.length < 2) return { zahlungen: [], uebersprungen: 0 };
+  if (zeilen.length < 2) return { zahlungen: [], uebersprungen: 0, uebersprungeneZeilen: [], zeilenNummern: [] };
   const kopf = zeilen[0].map((h) => h.trim());
   // Ein Semikolon am Ende der Kopfzeile ergibt eine leere Spalte, die den Datenzeilen fehlt
   while (kopf.length > 0 && kopf[kopf.length - 1] === '') kopf.pop();
   const zahlungen: CsvZahlung[] = [];
-  let uebersprungen = 0;
+  const uebersprungeneZeilen: UebersprungeneZeile[] = [];
+  const zeilenNummern: number[] = [];
 
-  for (const werte of zeilen.slice(1)) {
+  zeilen.slice(1).forEach((werte, i) => {
+    const zeilenNr = i + 1;
     // Weniger Spalten oder Daten in zusätzlichen Spalten (verschobene Zeile): nicht lesbar.
     // Leere zusätzliche Felder (Semikolon am Zeilenende) sind harmlos.
     if (werte.length < kopf.length || werte.slice(kopf.length).some((f) => f.trim() !== '')) {
-      uebersprungen++;
-      continue;
+      uebersprungeneZeilen.push({
+        zeile: zeilenNr,
+        grund: werte.length < kopf.length ? 'zu wenige Spalten' : 'Spalten verschoben (zusätzliche Felder)',
+      });
+      return;
     }
     const zeile: Record<string, string> = {};
     kopf.forEach((spalte, i) => {
@@ -234,9 +263,10 @@ export function kontoauszugLesen(text: string): { zahlungen: CsvZahlung[]; ueber
     const wertRoh = erste(...SPALTEN_WERTSTELLUNG);
     const betrag = betragAusText(erste(...SPALTEN_BETRAG));
     if (!buchungsdatum || betrag === null) {
-      uebersprungen++;
-      continue;
+      uebersprungeneZeilen.push({ zeile: zeilenNr, grund: !buchungsdatum ? 'Buchungstag nicht lesbar' : 'Betrag nicht lesbar' });
+      return;
     }
+    const auftragskonto = erste(...SPALTEN_AUFTRAGSKONTO).replace(/\s+/g, '').toUpperCase();
     zahlungen.push({
       buchungsdatum,
       wertstellungsdatum: wertRoh ? datumAusText(wertRoh) ?? undefined : undefined,
@@ -244,7 +274,9 @@ export function kontoauszugLesen(text: string): { zahlungen: CsvZahlung[]; ueber
       iban: erste(...SPALTEN_IBAN),
       verwendungszweck: erste('Verwendungszweck', 'Buchungstext'),
       empfaengername: erste(...SPALTEN_NAME),
+      ...(auftragskonto ? { auftragskonto } : {}),
     });
-  }
-  return { zahlungen, uebersprungen };
+    zeilenNummern.push(zeilenNr);
+  });
+  return { zahlungen, uebersprungen: uebersprungeneZeilen.length, uebersprungeneZeilen, zeilenNummern };
 }

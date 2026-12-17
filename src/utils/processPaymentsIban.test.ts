@@ -39,7 +39,6 @@ const code = [
   ausschnitt('function checkSonderfallRegeln('),
   ausschnitt('function namensVarianten('),
   ausschnitt('function istKautionsbuchung('),
-  ausschnitt('function teileNachBestand<T>('),
   ausschnitt('function isPaymentInContractPeriod('),
   ausschnitt('function selectBestContractByDate('),
   ausschnitt('function waehleVertrag('),
@@ -56,7 +55,7 @@ const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fn: any = new Function(
   'console',
-  `${js}\nreturn { normalisiereIban, getContractContext, categorizePaymentType, matchPaymentByRules, checkSonderfallRegeln, teileNachBestand, kiZuordnung, ladeZahlungsverlauf, ibanSchreibweisen, nichtIdentifizierendeIbans, matchBGPaymentByName };`,
+  `${js}\nreturn { normalisiereIban, getContractContext, categorizePaymentType, matchPaymentByRules, checkSonderfallRegeln, kiZuordnung, ladeZahlungsverlauf, ibanSchreibweisen, nichtIdentifizierendeIbans, matchBGPaymentByName };`,
 )({ log: () => {}, error: () => {} });
 
 function vertrag(id: string, kaltmiete: number, bankkonto: string | null, weitere: string | null = null) {
@@ -599,23 +598,22 @@ describe('process-payments Zugriff', () => {
     // 27.10.2026: Ein Ladefehler ergab still [] und damit „alles nicht zugeordnet" bzw. „alles neu"
     await expect(fn.getContractContext(client([], { message: 'timeout' }))).rejects.toThrow(/nicht geladen/);
     expect(quelle).not.toMatch(/console\.error\("Error fetching[^"]*", error\);\s*return \[\];/);
-    expect(handler.match(/const \{ data, error \} = await supabase\s*\.from\("zahlungen"\)/g)).toHaveLength(2);
+    // Seit 17.12.2026 seitenweise über ladeBestand, das bei einem Fehler wirft
+    expect(ausschnitt('async function ladeBestand(')).toMatch(/if \(error\) \{[\s\S]{0,120}throw new Error\("Bestand für die Duplikatprüfung konnte nicht geladen werden"\)/);
   });
 
-  it('zählt gleiche Zeilen eines Uploads gegen den Bestand, statt die zweite zu streichen', () => {
-    // 27.10.2026: Die zweite von zwei gleichen Überweisungen fiel als „Intra-Batch-Duplikat“ weg
-    expect(fn.teileNachBestand(['z1', 'z2'], [])).toEqual([{ item: 'z1', existingId: null }, { item: 'z2', existingId: null }]);
-    expect(fn.teileNachBestand(['z1', 'z2'], ['alt'])).toEqual([{ item: 'z1', existingId: 'alt' }, { item: 'z2', existingId: null }]);
-    expect(fn.teileNachBestand(['z1'], ['alt1', 'alt2'])).toEqual([{ item: 'z1', existingId: 'alt1' }]);
+  it('gleicht gegen den Bestand mit der gemeinsamen Logik ab (_shared/bankabgleich.ts)', () => {
+    // 27.10.2026: Die zweite von zwei gleichen Überweisungen fiel als „Intra-Batch-Duplikat“ weg.
+    // 17.12.2026: Die eigenen Stufen (Hash, ±5 Tage still als Duplikat) sind durch gleicheAb ersetzt —
+    // gleiche Zeilen, einmalige Vergabe und unsichere Treffer prüft src/utils/bankabgleich.test.ts.
     expect(quelle).not.toMatch(/zuordnungsgrund: "Intra-Batch-Duplikat"/);
-    expect(handler).toMatch(/teileNachBestand\(gruppen\.get\(hash\)/);
-  });
-
-  it('vergibt jede Bestandsbuchung nur einmal, Treffer am selben Tag zuerst', () => {
-    // Review 27.10.2026: Über die ±5-Tage-Suche deckte eine Bestandsbuchung zwei Gruppen
-    expect(handler).toMatch(/\[\.\.\.bestandsTreffer\]\.sort\(\(a, b\) => a\.stufe - b\.stufe\)/);
-    expect(handler).toMatch(/const frei = treffer\.filter\(\(id\) => !vergeben\.has\(id\)\);/);
-    expect(handler).toMatch(/stufe = 3;/);
+    expect(quelle).not.toMatch(/function computePaymentHash\(/);
+    expect(quelle).toMatch(/from ['"]\.\.\/_shared\/bankabgleich\.ts['"]/);
+    expect(handler).toMatch(/const zeitraum = bestandsZeitraum\(payments\);/);
+    expect(handler).toMatch(/Promise\.all\(\[ladeBestand\(supabase, zeitraum\), ladeAufteilungen\(supabase, zeitraum\)\]\)/);
+    expect(handler).toMatch(/const abgleich = gleicheAb\(payments, bestand, aufteilungen \?\? \[\]\);/);
+    // Unsichere Zeilen gehen getrennt an die App, nicht still unter die Duplikate
+    expect(handler).toMatch(/unsicher/);
   });
 
   it('schreibt nie selbst in zahlungen', () => {

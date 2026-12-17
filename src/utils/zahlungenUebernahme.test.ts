@@ -128,7 +128,9 @@ describe('Vertrag oder Objekt, nie beides', () => {
     // 27.10.2026: Fünf Altbuchungen trugen beide Bezüge und zählten doppelt
     const quelle = readFileSync('src/components/controlboard/PaymentManagement.tsx', 'utf-8');
     expect(quelle).toMatch(/const objektBezug = \(r: Zuordnungsvorschlag\) => \(r\.mietvertrag_id \? null : r\.immobilie_id \|\| null\);/);
-    expect(quelle.match(/immobilie_id: objektBezug\(result\)/g)).toHaveLength(2);
+    // Seit 17.12.2026 nur noch Einfügen: Eine bestehende Buchung wird beim Import nie verändert
+    expect(quelle.match(/immobilie_id: objektBezug\(result\)/g)).toHaveLength(1);
+    expect(quelle).not.toMatch(/\.from\('zahlungen'\)\s*\.update\(/);
     expect(quelle).not.toMatch(/immobilie_id: result\.immobilie_id \|\| null/);
   });
 });
@@ -177,13 +179,13 @@ describe('ibanFuerNachtrag', () => {
 
   it('wird von der Übernahme mit Kategorie, Vertrag und Kontext aufgerufen', () => {
     const quelle = readFileSync('src/components/controlboard/PaymentManagement.tsx', 'utf-8');
-    expect(quelle.match(/ibanNachtragen\(result\.mietvertrag_id, result\.kategorie, result\.iban\)/g)).toHaveLength(2);
+    expect(quelle.match(/ibanNachtragen\(result\.mietvertrag_id, result\.kategorie, result\.iban\)/g)).toHaveLength(1);
     expect(quelle).toMatch(/ibanFuerNachtrag\(kategorie, roheIban, mietvertragId, nachtragKontext\)/);
     // Die erkannten Sammelkonten kommen aus process-payments, die Konten aller Verträge seitenweise
     expect(quelle).toMatch(/nichtIdentifizierend: new Set\(\(aiSammelkonten \?\? \[\]\)\.map\(normalisiereIban\)\)/);
     // Scheiterte die Erkennung in process-payments (null), wird gar nichts nachgetragen
     expect(quelle).toMatch(/result\.nicht_identifizierende_ibans === null \? null/);
-    expect(quelle).toMatch(/if \(vorabfrageOk && aiSammelkonten !== null && vertragsIdsMitIban/);
+    expect(quelle).toMatch(/if \(plan && aiSammelkonten !== null && vertragsIdsMitIban/);
     expect(quelle).toMatch(/alleSeiten<VertragKontoRoh>/);
     // Nach dem Nachtrag fortgeschrieben, damit dieselbe IBAN im selben Import keinem fremden Vertrag zufällt
     expect(quelle).toMatch(/if \(!error\) vertrag\.bankkonto_mieter = iban;/);
@@ -231,19 +233,30 @@ describe('bezugPruefen', () => {
     // Review 28.10.2026: Gezählt wurden auch übersprungene Zeilen und solche, die ihren Vertrag behielten
     const quelle = readFileSync('src/components/controlboard/PaymentManagement.tsx', 'utf-8');
     expect(quelle).toMatch(/if \(bezug\.verworfen && !result\.mietvertrag_id && !objektBezug\(result\)\) nichtZuordenbar\.push/);
-    // Je einmal nach erfolgreichem Aktualisieren und nach erfolgreichem Einfügen, nach der Fehlerprüfung
-    expect(quelle.match(/continue;\s*\}\s*ohneBezugGespeichert\(\);/g)).toHaveLength(2);
-    expect(quelle.match(/ohneBezugGespeichert\(\);/g)).toHaveLength(2);
+    // Erst nach erfolgreichem Einfügen (17.12.2026: kein Aktualisieren mehr), also nach der Fehlerprüfung
+    const gespeichert = quelle.indexOf("status: 'gespeichert'");
+    const melden = quelle.indexOf('if (bezug.verworfen && !result.mietvertrag_id');
+    expect(gespeichert).toBeGreaterThan(0);
+    expect(melden).toBeGreaterThan(gespeichert);
+    expect(quelle.match(/nichtZuordenbar\.push\(/g)).toHaveLength(1);
   });
 });
 
 describe('Upload-Protokoll', () => {
-  it('prüft den Eintrag in csv_uploads und meldet einen Fehlschlag, ohne die Übernahme abzubrechen', () => {
-    // 28.10.2026: Der Fehler wurde verworfen, der Import fehlte still im Upload-Verlauf
+  it('legt das Protokoll vor der ersten Buchung an und schließt es danach geprüft ab', () => {
+    // 28.10.2026: Der Fehler wurde verworfen, der Import fehlte still im Upload-Verlauf.
+    // 17.12.2026: Das Protokoll entsteht zuerst (Status „laeuft“), jede Buchung trägt seine ID; ohne Protokoll
+    // wird nichts gespeichert, ein nicht abgeschlossenes bleibt als „nicht abgeschlossen“ sichtbar.
     const quelle = readFileSync('src/components/controlboard/PaymentManagement.tsx', 'utf-8');
-    expect(quelle).toMatch(/const \{ error: protokollFehler \} = await supabase\.from\('csv_uploads'\)\.insert\(/);
-    expect(quelle).toMatch(/if \(protokollFehler\) \{[\s\S]{0,200}hinweise\.push\(/);
-    expect(quelle).not.toMatch(/await supabase\.from\('csv_uploads'\)\.insert\(\{[^}]*\}\);\s*\}/);
+    const anlegen = quelle.search(/\.from\('csv_uploads'\)\s*\.insert\(/);
+    const ersteBuchung = quelle.search(/\.from\('zahlungen'\)\s*\.insert\(/);
+    expect(anlegen).toBeGreaterThan(0);
+    expect(ersteBuchung).toBeGreaterThan(anlegen);
+    expect(quelle).toMatch(/status: 'laeuft',/);
+    expect(quelle).toMatch(/if \(uploadFehler \|\| !upload\) \{[\s\S]{0,900}return \{ gesamt: allResultsToSave\.length, gespeichert: 0/);
+    expect(quelle).toMatch(/csv_upload_id: upload\.id,/);
+    expect(quelle).toMatch(/const \{ error: abschlussFehler \} = await supabase[\s\S]{0,40}\.from\('csv_uploads'\)\s*\.update\(/);
+    expect(quelle).toMatch(/if \(abschlussFehler\) \{[\s\S]{0,200}hinweise\.push\(/);
   });
 
   it('gibt die Hinweise an die Prüfmaske zurück, die sie in ihrer einen Meldung zeigt', () => {

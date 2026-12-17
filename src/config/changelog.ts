@@ -45,6 +45,14 @@ export const RELEASES: Release[] = [
     ],
   },
   {
+    version: "1.31.0",
+    datum: "2026-12-17",
+    aenderungen: [
+      { art: "neu", titel: "Bankdateien abgleichen: zeigt ohne zu speichern, welche Buchungen fehlen, vorhanden, doppelt oder nicht eindeutig sind" },
+      { art: "verbessert", titel: "CSV-Import legt dieselbe Buchung nie zweimal an, fragt bei unsicheren Fällen nach und protokolliert jede Zeile" },
+    ],
+  },
+  {
     version: "1.30.0",
     datum: "2026-12-16",
     aenderungen: [

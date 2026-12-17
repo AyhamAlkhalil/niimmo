@@ -1,6 +1,13 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
+import {
+  bestandsZeitraum,
+  eigeneKontenVon,
+  gleicheAb,
+  istGruppenUmbuchung,
+  type BestandsBuchung,
+} from '../_shared/bankabgleich.ts';
 
 const ALLOWED_ORIGINS = [
   'https://immobilien-blick-dashboard.lovable.app',
@@ -80,31 +87,15 @@ function parseAmount(raw: string | number): number {
   return negative ? -val : val;
 }
 
-// ============= HASH-BASIERTE DUPLIKATERKENNUNG =============
-
-async function computePaymentHash(payment: Payment): Promise<string> {
-  const raw = [
-    payment.buchungsdatum || "",
-    String(payment.betrag),
-    (payment.iban || "").trim(),
-    (payment.verwendungszweck || "").trim(),
-    (payment.empfaengername || "").trim()
-  ].join("|");
-
-  const encoder = new TextEncoder();
-  const data = encoder.encode(raw);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
-}
-
-// ============= AUFGETEILTE ZAHLUNGEN =============
+// ============= ABGLEICH MIT DEM BESTAND =============
 //
-// Abnahmeprüfung 30.11.2026 (3.5, befundliste.md:151): Beim Aufteilen (PaymentSplitModal) wird die Originalbuchung
-// gelöscht, die Teilzahlungen tragen andere Beträge. Alle Duplikatstufen unten suchen nach gleichem Betrag — ein
-// späterer, überlappender Kontoauszug legte die Originalbuchung deshalb ein zweites Mal an. Seit Migration
-// 20261130130100 steht ihr Fingerabdruck in zahlungen_aufteilungen; eine Buchung, die dazu passt, gilt als
-// vorhanden. Ohne Eintrag (oder solange die Tabelle fehlt) bleibt alles wie bisher.
+// Seit 17.12.2026 eine Regel für Function, App und Prüfskript: _shared/bankabgleich.ts (gleicheAb). Bis dahin
+// suchte diese Function in drei eigenen Stufen je Zeile (höchstens 50 bzw. 200 Treffer) und verlangte überall
+// dieselbe IBAN und denselben Text — dieselbe Buchung in anderer Schreibweise wurde beim Reimport vom 14.12.2026
+// ein zweites Mal angelegt, und eine gleiche Buchung bis zu fünf Tage daneben galt still als Duplikat.
+//
+// Aufgeteilte Zahlungen (Abnahmeprüfung 30.11.2026, 3.5): Beim Aufteilen wird die Originalbuchung gelöscht, die
+// Teilzahlungen tragen andere Beträge. Ihr Fingerabdruck steht in zahlungen_aufteilungen und zählt als vorhanden.
 
 interface Aufteilung {
   id: string;
@@ -116,15 +107,6 @@ interface Aufteilung {
   teilzahlung_ids: string[] | null;
 }
 
-/** JJJJ-MM-TT um `tage` verschoben (UTC), null bei ungültigem Datum. */
-function tagVerschieben(iso: string, tage: number): string | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || "")) return null;
-  const d = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(d.getTime())) return null;
-  d.setUTCDate(d.getUTCDate() + tage);
-  return d.toISOString().slice(0, 10);
-}
-
 /** Die Tabelle gibt es noch nicht (Function vor der Migration live) — dann wie bisher ohne diesen Abgleich. */
 function aufteilungenFehlen(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
@@ -132,85 +114,63 @@ function aufteilungenFehlen(error: { code?: string; message?: string } | null | 
     (/zahlungen_aufteilungen/.test(error.message ?? "") && /does not exist|schema cache/.test(error.message ?? ""));
 }
 
+/** Alle Zeilen einer Abfrage, seitenweise (PostgREST liefert still höchstens 1000). */
+async function alleSeitenLaden<T>(abfrage: (von: number, bis: number) => PromiseLike<{ data: T[] | null; error: any }>): Promise<{ zeilen: T[]; error: any }> {
+  const SEITE = 1000;
+  const zeilen: T[] = [];
+  for (let start = 0; ; start += SEITE) {
+    const { data, error } = await abfrage(start, start + SEITE - 1);
+    if (error) return { zeilen, error };
+    const seite = data ?? [];
+    zeilen.push(...seite);
+    if (seite.length < SEITE) return { zeilen, error: null };
+  }
+}
+
 /**
- * Fingerabdrücke aufgeteilter Buchungen im Zeitraum des Uploads (±5 Tage wie die Duplikatstufe 3), seitenweise.
+ * Fingerabdrücke aufgeteilter Buchungen im Zeitraum des Uploads (± Toleranz), seitenweise.
  * null: Tabelle fehlt. Ein anderer Fehler bricht ab — ohne Bestand gälte jede aufgeteilte Buchung als neu.
  */
-async function ladeAufteilungen(supabase: any, payments: Payment[]): Promise<Aufteilung[] | null> {
-  const tage = payments
-    .flatMap((p) => [p.buchungsdatum, p.wertstellungsdatum])
-    .filter((d): d is string => typeof d === "string" && tagVerschieben(d, 0) !== null)
-    .sort();
-  if (tage.length === 0) return [];
-  const von = tagVerschieben(tage[0], -5) as string;
-  const bis = tagVerschieben(tage[tage.length - 1], 5) as string;
-  const SEITE = 1000;
-  const zeilen: Aufteilung[] = [];
-  for (let start = 0; ; start += SEITE) {
-    const { data, error } = await supabase
+async function ladeAufteilungen(supabase: any, zeitraum: { von: string; bis: string } | null): Promise<Aufteilung[] | null> {
+  if (!zeitraum) return [];
+  const { zeilen, error } = await alleSeitenLaden<Aufteilung>((von, bis) =>
+    supabase
       .from("zahlungen_aufteilungen")
       .select("id, buchungsdatum, betrag, iban, verwendungszweck, empfaengername, teilzahlung_ids")
-      .gte("buchungsdatum", von)
-      .lte("buchungsdatum", bis)
+      .gte("buchungsdatum", zeitraum.von)
+      .lte("buchungsdatum", zeitraum.bis)
       .order("id")
-      .range(start, start + SEITE - 1);
-    if (error) {
-      if (aufteilungenFehlen(error)) {
-        console.warn("zahlungen_aufteilungen fehlt — aufgeteilte Zahlungen werden nicht abgeglichen");
-        return null;
-      }
-      console.error("Aufteilungen nicht geladen:", error);
-      throw new Error("Aufgeteilte Zahlungen für die Duplikatprüfung konnten nicht geladen werden");
+      .range(von, bis)
+  );
+  if (error) {
+    if (aufteilungenFehlen(error)) {
+      console.warn("zahlungen_aufteilungen fehlt — aufgeteilte Zahlungen werden nicht abgeglichen");
+      return null;
     }
-    const seite = (data as Aufteilung[]) ?? [];
-    zeilen.push(...seite);
-    if (seite.length < SEITE) break;
+    console.error("Aufteilungen nicht geladen:", error);
+    throw new Error("Aufgeteilte Zahlungen für die Duplikatprüfung konnten nicht geladen werden");
   }
   return zeilen;
 }
 
-/**
- * Aufgeteilte Originalbuchungen, die zu einer Importzeile passen — in denselben Stufen wie der Bestand: 1 = gleicher
- * Tag per Hash (aus den gespeicherten Feldern, wie bei Bestandsbuchungen), 2 = gleicher Tag per IBAN/Text, 3 = ±5 Tage
- * per IBAN/Text. Als Kennung dient die erste Teilzahlung (eine echte Zahlung; nach dem Aufheben mit abweichender
- * Summe die zusammengeführte Zahlung), sonst die Aufteilung selbst.
- */
-async function aufgeteilteTreffer(
-  payment: Payment,
-  hash: string,
-  aufteilungen: Aufteilung[]
-): Promise<{ treffer: string[]; stufe: number }> {
-  const gleicherBetrag = aufteilungen.filter((a) => Math.abs(Number(a.betrag) - payment.betrag) < 0.005);
-  if (gleicherBetrag.length === 0) return { treffer: [], stufe: 3 };
-  const tage = new Set([payment.buchungsdatum, payment.wertstellungsdatum].filter(Boolean) as string[]);
-  const iban = payment.iban?.trim() || "";
-  const verwendungszweck = payment.verwendungszweck?.trim() || "";
-  const kennung = (a: Aufteilung) => a.teilzahlung_ids?.[0] ?? a.id;
-  const gleicherText = (a: Aufteilung) =>
-    (a.iban ?? "").trim() === iban && (a.verwendungszweck ?? "").trim() === verwendungszweck;
-
-  const stufe1: string[] = [];
-  for (const a of gleicherBetrag.filter((x) => tage.has(x.buchungsdatum))) {
-    const h = await computePaymentHash({
-      buchungsdatum: a.buchungsdatum,
-      betrag: payment.betrag,
-      iban: (a.iban ?? "").trim(),
-      verwendungszweck: (a.verwendungszweck ?? "").trim(),
-      empfaengername: (a.empfaengername ?? "").trim(),
-    });
-    if (h === hash) stufe1.push(kennung(a));
+/** Bestand im Zeitraum des Uploads (± Toleranz), seitenweise; ohne Bestand gälte jede Buchung als neu. */
+async function ladeBestand(supabase: any, zeitraum: { von: string; bis: string } | null): Promise<BestandsBuchung[]> {
+  if (!zeitraum) return [];
+  const { zeilen, error } = await alleSeitenLaden<BestandsBuchung>((von, bis) =>
+    supabase
+      .from("zahlungen")
+      // Alle Spalten: auftragskonto/wertstellungsdatum (17.12.2026) und aufteilung_id gibt es erst nach den Migrationen
+      .select("*")
+      .gte("buchungsdatum", zeitraum.von)
+      .lte("buchungsdatum", zeitraum.bis)
+      .order("id")
+      .range(von, bis)
+  );
+  if (error) {
+    console.error("Duplikatpruefung fehlgeschlagen:", error);
+    throw new Error("Bestand für die Duplikatprüfung konnte nicht geladen werden");
   }
-  if (stufe1.length > 0) return { treffer: stufe1, stufe: 1 };
-
-  const stufe2 = gleicherBetrag.filter((a) => tage.has(a.buchungsdatum) && gleicherText(a)).map(kennung);
-  if (stufe2.length > 0) return { treffer: stufe2, stufe: 2 };
-
-  const von = tagVerschieben(payment.buchungsdatum, -5);
-  const bis = tagVerschieben(payment.buchungsdatum, 5);
-  const stufe3 = von && bis
-    ? gleicherBetrag.filter((a) => a.buchungsdatum >= von && a.buchungsdatum <= bis && gleicherText(a)).map(kennung)
-    : [];
-  return { treffer: stufe3, stufe: 3 };
+  return zeilen;
 }
 
 // ============= INTERFACES =============
@@ -222,6 +182,10 @@ interface Payment {
   iban: string;
   verwendungszweck: string;
   empfaengername?: string;
+  /** Eigenes Konto der Zeile (seit 17.12.2026, wenn die CSV es nennt). */
+  auftragskonto?: string;
+  /** Position in der CSV — die App bildet daraus den Importschlüssel (laufende Nummer gleicher Zeilen). */
+  zeile?: number;
 }
 
 interface ProcessedPayment extends Payment {
@@ -791,14 +755,6 @@ function istKautionsbuchung(
   const b = Math.abs(betrag);
   if (betrag > 0 && kautionIst != null && kautionIst >= kaution - BETRAG_TOLERANZ) return false;
   return b > 0 && b <= kaution + BETRAG_TOLERANZ;
-}
-
-/**
- * Von k gleichen Zeilen eines Uploads sind so viele schon im Bestand, wie es gleiche Buchungen
- * gibt (je Bestandszeile eine Importzeile, in Reihenfolge); der Rest ist neu (27.10.2026).
- */
-function teileNachBestand<T>(gruppe: T[], bestandsIds: string[]): { item: T; existingId: string | null }[] {
-  return gruppe.map((item, i) => ({ item, existingId: bestandsIds[i] ?? null }));
 }
 
 // Helper to check if a payment date falls within a contract's period
@@ -1844,165 +1800,30 @@ serve(async (req) => {
       ? `\n\nWICHTIG - Bekannte Nichtmiete-Empfänger/Muster (aus Datenbank-Regeln):\n${nichtmieteRegeln.map(r => `- Typ: ${r.regel_typ}, Wert: "${r.wert}"${r.beschreibung ? ` (${r.beschreibung})` : ''}`).join('\n')}\nDiese Muster deuten STARK auf Nichtmiete hin (z.B. Versorger, kommunale Abgaben, Darlehen, Erstattungen). Prüfe aber trotzdem den Kontext - in seltenen Fällen könnte eine Zahlung mit solchem Empfänger doch eine Miete sein.`
       : '';
 
-    // ============= DUPLIKATSPRÜFUNG (Hash + Fallback) =============
-    
-    // Schritt 1: Hashes für alle eingehenden Zahlungen berechnen
-    const paymentHashes = await Promise.all(
-      payments.map(async (payment: Payment) => ({
-        payment,
-        hash: await computePaymentHash(payment)
-      }))
-    );
-    
-    // Schritt 2: Gleiche Zeilen im selben Upload (gleicher Hash) zusammenfassen -- und zaehlen.
-    // Bis zum 27.10.2026 fiel die zweite von zwei gleichen Zeilen als "Intra-Batch-Duplikat" weg.
-    // Zwei gleiche Ueberweisungen am selben Tag (z. B. zwei Monatsmieten einzeln mit dem Text
-    // "Miete") ergaben so eine Zahlung, der Rueckstand des Mieters war zu hoch. Jetzt gilt: Von
-    // k gleichen Zeilen sind so viele schon vorhanden, wie der Bestand gleiche Buchungen hat.
-    const gruppen = new Map<string, typeof paymentHashes>();
-    for (const item of paymentHashes) {
-      const gruppe = gruppen.get(item.hash);
-      if (gruppe) gruppe.push(item);
-      else gruppen.set(item.hash, [item]);
-    }
-    const uniqueInBatch = [...gruppen.values()].map(gruppe => gruppe[0]);
+    // ============= ABGLEICH MIT DEM BESTAND (_shared/bankabgleich.ts) =============
 
     // Hinweise an die Prüfmaske (Sammelkonten unten, aufgeteilte Zahlungen hier)
     const warnungen: string[] = [];
 
-    // Fingerabdrücke aufgeteilter Originalbuchungen (Abnahmeprüfung 30.11.2026, 3.5) — einmal für den ganzen Upload
-    const aufteilungen = await ladeAufteilungen(supabase, payments);
+    const zeitraum = bestandsZeitraum(payments);
+    const [bestand, aufteilungen] = await Promise.all([ladeBestand(supabase, zeitraum), ladeAufteilungen(supabase, zeitraum)]);
     if (aufteilungen === null) {
       warnungen.push("Aufgeteilte Zahlungen konnten diesmal nicht abgeglichen werden. Eine schon aufgeteilte Buchung kann erneut erscheinen — bitte in der Prüfmaske abwählen.");
     }
+    const abgleich = gleicheAb(payments, bestand, aufteilungen ?? []);
 
-    // Schritt 3: DB-Duplikatsprüfung (bestehend + Hash-Vergleich), je Gruppe alle Treffer
-    const bestandsTreffer = await Promise.all(
-      uniqueInBatch.map(async ({ payment, hash }) => {
-        const betrag = payment.betrag;
-        const iban = payment.iban?.trim() || "";
-        const verwendungszweck = payment.verwendungszweck?.trim() || "";
+    // Sicher oder in abweichender Darstellung vorhanden: wird nicht angelegt, die Maske nennt Zahl und Grund
+    const duplicates = abgleich.zeilen
+      .filter((z) => z.status === "vorhanden" || z.status === "vorhanden_abweichend")
+      .map((z) => ({ ...payments[z.index], existingId: z.bestandId, abgleich: z.status, stufe: z.stufe, grund: z.grund }));
+    // Vielleicht vorhanden: nie still verworfen, nie still angelegt — der Mensch entscheidet in der Prüfmaske
+    const unsicher = abgleich.zeilen
+      .filter((z) => z.status === "unsicher")
+      .map((z) => ({ ...payments[z.index], kandidaten: z.kandidaten, stufe: z.stufe, grund: z.grund }));
+    const newPayments: Payment[] = abgleich.zeilen.filter((z) => z.status === "neu").map((z) => payments[z.index]);
+    const abgleichZaehler = { ...abgleich.zaehler, bestand_ohne_gegenueber: abgleich.bestand.length };
 
-        const candidateDates = Array.from(
-          new Set([payment.buchungsdatum, payment.wertstellungsdatum].filter(Boolean) as string[])
-        );
-
-        let treffer: string[] = [];
-        // 1 = gleicher Tag per Hash, 2 = gleicher Tag per IBAN/Text, 3 = ±5 Tage
-        let stufe = 1;
-
-        // Primäre Prüfung: Exakter Match auf Datum + Betrag + IBAN + Verwendungszweck
-        if (candidateDates.length > 0) {
-          const { data, error } = await supabase
-            .from("zahlungen")
-            .select("id, iban, verwendungszweck, buchungsdatum, empfaengername")
-            .eq("betrag", betrag)
-            .in("buchungsdatum", candidateDates)
-            .limit(50);
-          // Ohne Bestand gaelte jede Buchung als neu (27.10.2026: Fehler wurde ignoriert)
-          if (error) {
-            console.error("Duplikatpruefung fehlgeschlagen:", error);
-            throw new Error("Bestand für die Duplikatprüfung konnte nicht geladen werden");
-          }
-
-          const rows = (data as any[]) ?? [];
-          
-          // Hash-basierter Vergleich: Berechne Hash für jeden DB-Eintrag
-          for (const row of rows) {
-            const dbPayment: Payment = {
-              buchungsdatum: row.buchungsdatum,
-              betrag: row.betrag ?? betrag,
-              iban: (row.iban ?? "").toString().trim(),
-              verwendungszweck: (row.verwendungszweck ?? "").toString().trim(),
-              empfaengername: (row.empfaengername ?? "").toString().trim()
-            };
-            const dbHash = await computePaymentHash(dbPayment);
-            if (dbHash === hash) treffer.push(row.id);
-          }
-          
-          // Fallback: Klassischer Vergleich (IBAN + Verwendungszweck)
-          if (treffer.length === 0) {
-            stufe = 2;
-            treffer = rows.filter((row) => {
-              const dbIban = (row.iban ?? "").toString().trim();
-              const dbVz = (row.verwendungszweck ?? "").toString().trim();
-              return dbIban === iban && dbVz === verwendungszweck;
-            }).map((row) => row.id);
-          }
-        }
-
-        // Fallback: date drift ±5 days
-        if (treffer.length === 0 && payment.buchungsdatum) {
-          stufe = 3;
-          const base = new Date(`${payment.buchungsdatum}T00:00:00Z`);
-          if (!Number.isNaN(base.getTime())) {
-            const from = new Date(base);
-            from.setUTCDate(from.getUTCDate() - 5);
-            const to = new Date(base);
-            to.setUTCDate(to.getUTCDate() + 5);
-
-            const fromIso = from.toISOString().slice(0, 10);
-            const toIso = to.toISOString().slice(0, 10);
-
-            const { data, error } = await supabase
-              .from("zahlungen")
-              .select("id, iban, verwendungszweck, buchungsdatum")
-              .eq("betrag", betrag)
-              .gte("buchungsdatum", fromIso)
-              .lte("buchungsdatum", toIso)
-              .limit(200);
-            if (error) {
-              console.error("Duplikatpruefung fehlgeschlagen:", error);
-              throw new Error("Bestand für die Duplikatprüfung konnte nicht geladen werden");
-            }
-
-            const rows = (data as any[]) ?? [];
-            treffer = rows.filter((row) => {
-              const dbIban = (row.iban ?? "").toString().trim();
-              const dbVz = (row.verwendungszweck ?? "").toString().trim();
-              return dbIban === iban && dbVz === verwendungszweck;
-            }).map((row) => row.id);
-          }
-        }
-
-        // Aufgeteilte Originalbuchung (3.5): zählt, wenn der Bestand nichts oder nur Schwächeres gefunden hat
-        if (aufteilungen && aufteilungen.length > 0) {
-          const geteilt = await aufgeteilteTreffer(payment, hash, aufteilungen);
-          if (geteilt.treffer.length > 0 && (treffer.length === 0 || geteilt.stufe < stufe)) {
-            treffer = geteilt.treffer;
-            stufe = geteilt.stufe;
-          }
-        }
-
-        return { hash, treffer: [...new Set(treffer)], stufe };
-      })
-    );
-
-    // Jede Bestandsbuchung deckt hoechstens eine Importzeile, auch ueber Gruppen hinweg; Treffer
-    // am selben Tag vor der ±5-Tage-Suche. Sonst galten zwei Mieten am 01. und 03. mit gleichem
-    // Betrag und Text als vorhanden, obwohl nur eine im Bestand stand (Review 27.10.2026).
-    const bestandsId = new Map<(typeof paymentHashes)[number], string | null>();
-    const vergeben = new Set<string>();
-    for (const { hash, treffer } of [...bestandsTreffer].sort((a, b) => a.stufe - b.stufe)) {
-      const frei = treffer.filter((id) => !vergeben.has(id));
-      for (const { item, existingId } of teileNachBestand(gruppen.get(hash) ?? [], frei)) {
-        bestandsId.set(item, existingId);
-        if (existingId) vergeben.add(existingId);
-      }
-    }
-    // Ergebnis in der Reihenfolge der CSV, nicht nach Gruppen
-    const duplicateChecks = paymentHashes.map((item) => {
-      const existingId = bestandsId.get(item) ?? null;
-      return { payment: item.payment, isDuplicate: existingId !== null, existingId };
-    });
-
-    const newPayments = duplicateChecks.filter(c => !c.isDuplicate).map(c => c.payment);
-    const duplicates = duplicateChecks.filter(c => c.isDuplicate).map(c => ({
-      ...c.payment,
-      existingId: c.existingId
-    }));
-
-    console.log(`Duplikatsprüfung: ${newPayments.length} neue, ${duplicates.length} bereits vorhanden`);
+    console.log(`Abgleich: ${JSON.stringify(abgleichZaehler)}`);
 
     if (newPayments.length === 0) {
       return new Response(
@@ -2013,6 +1834,7 @@ serve(async (req) => {
             total: payments.length,
             neue: 0,
             duplikate: duplicates.length,
+            unsicher: unsicher.length,
             zugeordnet: 0,
             nicht_zugeordnet: 0,
             nach_kategorie: { miete: 0, mietkaution: 0, ruecklastschrift: 0, nichtmiete: 0, betriebskostenabrechnung: 0 },
@@ -2020,6 +1842,8 @@ serve(async (req) => {
           },
           results: [],
           duplicates,
+          unsicher,
+          abgleich: abgleichZaehler,
           warnungen
         }),
         { headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -2044,8 +1868,24 @@ serve(async (req) => {
     const results: ProcessedPayment[] = [];
     const needsAI: { payment: Payment; type: string }[] = [];
 
+    // Umbuchungen zwischen eigenen Konten und Gesellschaften der Gruppe bekommen keinen Vertrag (17.12.2026):
+    // Der Reimport vom 14.12.2026 buchte Weiterleitungen als Miete und Kaution an Mietverträge
+    const eigeneKonten = eigeneKontenVon(payments);
+
     // PHASE 1: Fast rule-based matching
     for (const payment of newPayments) {
+      if (istGruppenUmbuchung(payment, eigeneKonten)) {
+        results.push({
+          ...payment,
+          mietvertrag_id: null,
+          kategorie: "Nichtmiete",
+          zuordnungsgrund: "Umbuchung zwischen eigenen Konten oder Gesellschaften der NiImmo Gruppe — keine Zahlung eines Mieters",
+          confidence: 50,
+          selected: false,
+        });
+        continue;
+      }
+
       // FIRST: Check DB-basierte Sonderfall-Regeln BEFORE any other logic
       const sonderfallResult = checkSonderfallRegeln(payment, sonderfallRegeln, contracts);
       if (sonderfallResult) {
@@ -2164,6 +2004,7 @@ serve(async (req) => {
       total: payments.length,
       neue: newPayments.length,
       duplikate: duplicates.length,
+      unsicher: unsicher.length,
       zugeordnet: results.filter(r => r.mietvertrag_id).length,
       nicht_zugeordnet: results.filter(r => !r.mietvertrag_id).length,
       nach_kategorie: {
@@ -2185,6 +2026,8 @@ serve(async (req) => {
         stats,
         results,
         duplicates,
+        unsicher,
+        abgleich: abgleichZaehler,
         // Die App traegt diese IBANs nach der Uebernahme nicht als Bankkonto am Vertrag nach
         // (ibanFuerNachtrag, 28.10.2026); null = nicht geprueft, dann gar kein Nachtrag
         nicht_identifizierende_ibans: sammelkontenGeprueft ? [...nichtIdentifizierend] : null,

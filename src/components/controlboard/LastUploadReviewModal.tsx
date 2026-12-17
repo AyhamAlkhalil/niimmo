@@ -12,6 +12,7 @@ import { CheckCircle2, AlertTriangle, FileText, Loader2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { alleSeiten } from "@/utils/supabaseSeiten";
+import type { ProtokollEintrag } from "@/utils/bankimportUebernahme";
 import { format } from "date-fns";
 
 interface LastUploadReviewModalProps {
@@ -22,7 +23,27 @@ interface LastUploadReviewModalProps {
     dateiname: string;
     hochgeladen_am: string;
     anzahl_datensaetze: number | null;
+    /** Seit 17.12.2026 gesetzt: Die Buchungen tragen dann csv_upload_id. */
+    abgeschlossen_am?: string | null;
+    status?: string | null;
+    /** Protokoll je Dateizeile (utils/bankimportUebernahme.ts, ProtokollEintrag). */
+    protokoll?: unknown;
   };
+}
+
+/** Was im Protokoll nicht „gespeichert“ ist: übersprungen, vielleicht vorhanden, nicht lesbar, Fehler (17.12.2026). */
+const PROTOKOLL_LABEL: Record<string, string> = {
+  vorhanden: "schon im Bestand",
+  vorhanden_abweichend: "im Bestand, anders geschrieben",
+  schon_vorhanden: "inzwischen im Bestand",
+  unsicher_nicht_uebernommen: "vielleicht vorhanden, nicht übernommen",
+  nicht_lesbar: "nicht lesbar",
+  fehler: "Fehler",
+};
+
+function protokollHinweise(protokoll: unknown): ProtokollEintrag[] {
+  if (!Array.isArray(protokoll)) return [];
+  return (protokoll as ProtokollEintrag[]).filter((e) => e && e.status !== "gespeichert");
 }
 
 export function LastUploadReviewModal({ open, onOpenChange, upload }: LastUploadReviewModalProps) {
@@ -30,22 +51,21 @@ export function LastUploadReviewModal({ open, onOpenChange, upload }: LastUpload
   const { data: payments, isLoading } = useQuery({
     queryKey: ['last-upload-payments', upload.id],
     queryFn: async () => {
+      // Seit 17.12.2026 trägt jede Buchung ihren Import (csv_upload_id). Ältere Importe nur über das
+      // Zeitfenster: Die Buchungen entstanden vor dem Protokolleintrag, daher ~5 Minuten zurück.
+      const mitBezug = Boolean(upload.abgeschlossen_am) || upload.status === 'laeuft';
       const uploadTime = new Date(upload.hochgeladen_am);
-      // Payments were inserted before the csv_upload record, so look back ~5 minutes
       const fromTime = new Date(uploadTime.getTime() - 5 * 60 * 1000).toISOString();
       const toTime = new Date(uploadTime.getTime() + 60 * 1000).toISOString();
 
       // Seitenweise: Ein Kontoauszug mit mehr als 1000 Buchungen zeigte bis zum 27.10.2026 still nur 1000
-      const data = await alleSeiten<any>((von, bis, mitZaehlung) =>
-        supabase
-          .from('zahlungen')
-          .select('*', { count: mitZaehlung ? 'exact' : undefined })
-          .gte('import_datum', fromTime)
-          .lte('import_datum', toTime)
-          .order('buchungsdatum', { ascending: false })
-          .order('id')
-          .range(von, bis)
-      );
+      const data = await alleSeiten<any>((von, bis, mitZaehlung) => {
+        const abfrage = supabase.from('zahlungen').select('*', { count: mitZaehlung ? 'exact' : undefined });
+        const gefiltert = mitBezug
+          ? abfrage.eq('csv_upload_id', upload.id)
+          : abfrage.gte('import_datum', fromTime).lte('import_datum', toTime);
+        return gefiltert.order('buchungsdatum', { ascending: false }).order('id').range(von, bis);
+      });
 
       // Enrich with contract/mieter info
       const contractIds = [...new Set((data || []).filter(z => z.mietvertrag_id).map(z => z.mietvertrag_id!))];
@@ -123,8 +143,26 @@ export function LastUploadReviewModal({ open, onOpenChange, upload }: LastUpload
           </DialogTitle>
           <p className="text-sm text-muted-foreground">
             Hochgeladen am {format(new Date(upload.hochgeladen_am), 'dd.MM.yyyy HH:mm')}
-            {upload.anzahl_datensaetze && ` • ${upload.anzahl_datensaetze} Datensätze`}
+            {upload.anzahl_datensaetze != null && ` • ${upload.anzahl_datensaetze} gespeichert`}
           </p>
+          {protokollHinweise(upload.protokoll).length > 0 && (
+            <details className="rounded-md border bg-muted/30 px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium">
+                Importprotokoll: {protokollHinweise(upload.protokoll).length} Zeile(n) nicht angelegt
+              </summary>
+              <ul className="mt-2 max-h-40 space-y-0.5 overflow-auto tabular-nums">
+                {protokollHinweise(upload.protokoll).map((e, i) => (
+                  <li key={i}>
+                    {e.zeile != null ? `Zeile ${e.zeile}` : "–"} · {PROTOKOLL_LABEL[e.status] ?? e.status}
+                    {e.datum && ` · ${e.datum}`}
+                    {e.betrag != null && ` · ${e.betrag} €`}
+                    {e.grund && <span className="text-muted-foreground"> · {e.grund}</span>}
+                    {e.text && <span className="text-muted-foreground"> · {e.text}</span>}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </DialogHeader>
 
         {/* Stats */}
