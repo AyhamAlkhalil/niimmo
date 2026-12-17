@@ -223,7 +223,10 @@ const zaehlernummerAendern: Werkzeug = {
 const mieterAendern: Werkzeug = {
   name: 'mieter_aendern',
   titel: 'Mieter-Stammdaten ändern',
-  beschreibung: 'Ändert Name, Mail, Telefon oder Anschrift eines Mieters. Nur die angegebenen Felder; leerer Text löscht ein Feld.',
+  beschreibung:
+    'Ändert Name, Mail, Telefon oder die Anschrift bei Vertragsschluss eines Mieters (steht im Mietvertrag). Nur die ' +
+    'angegebenen Felder; leerer Text löscht ein Feld. Wohin Post nach dem Auszug geht, nicht hier, sondern mit ' +
+    'korrespondenzanschrift_hinterlegen.',
   eingabe: objekt({
     mieter_id: ID('ID des Mieters'),
     vorname: TEXT('Vorname', 120),
@@ -231,10 +234,10 @@ const mieterAendern: Werkzeug = {
     mail: TEXT('Haupt-Mailadresse (für Mahnungen und Schreiben)', 200),
     weitere_mails: TEXT('Weitere Mailadressen', 500),
     telefon: TEXT('Telefonnummer', 80),
-    strasse: TEXT('Straße', 200),
-    hausnummer: TEXT('Hausnummer', 20),
-    plz: TEXT('Postleitzahl', 10),
-    ort: TEXT('Ort', 120),
+    strasse: TEXT('Straße der Anschrift bei Vertragsschluss', 200),
+    hausnummer: TEXT('Hausnummer der Anschrift bei Vertragsschluss', 20),
+    plz: TEXT('Postleitzahl der Anschrift bei Vertragsschluss', 10),
+    ort: TEXT('Ort der Anschrift bei Vertragsschluss', 120),
   }, ['mieter_id']),
   rollen: NUR_ADMIN,
   schreibt: true,

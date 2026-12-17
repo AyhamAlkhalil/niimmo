@@ -109,6 +109,17 @@ describe('generateUebergabePdf', () => {
     expect(mitNummern).toContain('128,456');
   });
 
+  it('druckt beim Auszug die neue Anschrift der Mieter, beim Einzug nie', async () => {
+    const neueAnschrift = ['Neue Straße 5', '30159 Hannover'];
+    const auszug = await renderText({ ...baseData, neueAnschrift });
+    expect(auszug).toContain('(Neue Anschrift der Mieter)');
+    expect(auszug).toContain('(Neue Straße 5)');
+    expect(auszug).toContain('(30159 Hannover)');
+    expect(ohneFotos).not.toContain('Neue Anschrift');
+    const einzug = await renderText({ ...baseData, isEinzug: true, neueAnschrift });
+    expect(einzug).not.toContain('Neue Anschrift');
+  });
+
   it('rendert den Notizen-Abschnitt', () => {
     expect(ohneFotos).toContain('Zustand und Bemerkungen');
     expect(ohneFotos).toContain('Wohnung besenrein');

@@ -37,6 +37,14 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.32.0",
+    datum: "2026-12-17",
+    aenderungen: [
+      { art: "neu", titel: "Neue Anschrift ausgezogener Mieter (auch im Ausland) beim Mieter hinterlegen; alle Schreiben gehen an die am Briefdatum gültige Anschrift" },
+      { art: "verbessert", titel: "Betriebskostenabrechnung, Mahnung, Mieterhöhung und Kündigung warnen, wenn nach dem Auszug keine neue Anschrift bekannt ist" },
+    ],
+  },
+  {
     version: "1.30.0",
     datum: "2026-12-16",
     aenderungen: [

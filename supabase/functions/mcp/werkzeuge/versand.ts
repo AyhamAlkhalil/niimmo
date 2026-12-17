@@ -76,6 +76,8 @@ import {
   type MieterKuendigungsart,
 } from '../../_shared/kuendigungsfristen.ts';
 import { anschrift, einheitText, objektName } from '../daten.ts';
+import { anschriftAngaben, ladeKorrespondenzanschriften, waehleAnschrift } from '../anschriften.ts';
+import { neueAnschriftBekannt } from '../../_shared/korrespondenzanschrift.ts';
 import { ANZAHL, BETRAG, DATUM_FELD, ID, objekt, TEXT, type Schema } from '../eingabe.ts';
 import { alleZeilen, cent, ergebnis, Fachfehler, genauEine, type Kontext, NUR_ADMIN, pruefeKiRecht, type Werkzeug } from '../werkzeug.ts';
 import {
@@ -389,6 +391,7 @@ async function mahnungEntwerfen(e: Record<string, unknown>, ctx: Kontext): Promi
     mieter: empfaenger.mieter,
     mieterAdresse: empfaenger.strasse,
     mieterPlzOrt: empfaenger.plzOrt,
+    anschriftZeilen: empfaenger.zeilen,
     einheitBezeichnung: mietsache,
     immobilieAdresse: immobilie ? anschrift(immobilie) : '',
     vertragStart: vertrag.start_datum ? briefDatum(vertrag.start_datum) : 'N/A',
@@ -449,6 +452,7 @@ async function mahnungEntwerfen(e: Record<string, unknown>, ctx: Kontext): Promi
         : {}),
       versandweg,
       mailadressen: hinterlegt,
+      ...anschriftAngaben(empfaenger.wahl),
       unterzeichner: unterzeichner.unterschrift,
     },
   };
@@ -810,7 +814,14 @@ interface BestaetigungsVertrag {
     bezeichnung: string | null;
     zaehler: number | null;
     einheitentyp: string | null;
-    immobilien: { name: string | null; adresse: string | null } | null;
+    immobilien: {
+      name: string | null;
+      adresse: string | null;
+      strasse: string | null;
+      hausnummer: string | null;
+      plz: string | null;
+      ort: string | null;
+    } | null;
   } | null;
 }
 
@@ -822,15 +833,17 @@ interface BestaetigungsMieterZeile {
 async function ladeBestaetigungsVertrag(ctx: Kontext, vertragId: string) {
   const vertrag = genauEine<BestaetigungsVertrag>(
     await ctx.db.from('mietvertrag')
-      .select('id, einheit_id, start_datum, ende_datum, kuendigungsdatum, vertragsart, kuendigungsverzicht_bis, kaution_betrag, kaution_ist, neue_anschrift, einheiten ( bezeichnung, zaehler, einheitentyp, immobilien ( name, adresse ) )')
+      .select('id, einheit_id, start_datum, ende_datum, kuendigungsdatum, vertragsart, kuendigungsverzicht_bis, kaution_betrag, kaution_ist, neue_anschrift, einheiten ( bezeichnung, zaehler, einheitentyp, immobilien ( name, adresse, strasse, hausnummer, plz, ort ) )')
       .eq('id', vertragId)
       .maybeSingle(),
     'Mietvertrag',
   );
   const zeilen = ergebnis<BestaetigungsMieterZeile[] | null>(
     await ctx.db.from('mietvertrag_mieter')
-      .select('mieter ( id, vorname, nachname, anrede, hauptmail, weitere_mails )')
-      .eq('mietvertrag_id', vertragId),
+      .select('position, mieter ( id, vorname, nachname, anrede, hauptmail, weitere_mails )')
+      .eq('mietvertrag_id', vertragId)
+      // Feste Reihenfolge wie im Dialog: sonst wechselt bei Mitmietern, wessen Anschrift ins Feld kommt (Review 17.12.2026)
+      .order('position'),
     'Vertragsmieter lesen',
   ) ?? [];
   const mieter = zeilen.map((z) => z.mieter).filter((m): m is NonNullable<BestaetigungsMieterZeile['mieter']> => !!m);
@@ -866,8 +879,8 @@ const BESTAETIGUNG_EINGABE = objekt({
     enum: ['Herr', 'Frau', ''],
     description: 'Nur bei genau einem Mieter; leer = neutral beim Namen. Ohne Angabe gilt die Anrede an den Mietern.',
   },
-  anschrift_strasse: TEXT('Postanschrift, falls nicht die Mietsache: Straße und Hausnummer', 200),
-  anschrift_plz_ort: TEXT('Postanschrift: PLZ und Ort', 200),
+  anschrift_strasse: EMPFAENGER_FELDER.anschrift_strasse,
+  anschrift_plz_ort: EMPFAENGER_FELDER.anschrift_plz_ort,
   einheit_bezeichnung: TEXT('Bezeichnung der Mietsache im Brief (Vorgabe wie im Dialog)', 100),
   freitext: TEXT('Ersetzt den Standardtext vollständig (Absätze durch Leerzeilen getrennt)', 8000),
   bemerkungen: TEXT('Zusätzliche Bemerkungen am Ende des Standardtexts', 2000),
@@ -915,16 +928,26 @@ async function bestaetigungEntwerfen(e: Record<string, unknown>, ctx: Kontext): 
   const einzeln = g.mieter.length === 1;
   const anreden: Anrede[] = g.mieter.map((m) =>
     einzeln && typeof e.anrede === 'string' ? (e.anrede === '' ? 'ohne' : e.anrede as Anrede) : anredeAusDatenbank(m.anrede));
-  const [strasseTeil, ...rest] = g.immobilieAdresse.split(',');
   const text = (wert: unknown, ersatz: string) => (typeof wert === 'string' && wert.trim() ? wert.trim() : ersatz);
-  const strasse = text(e.anschrift_strasse, strasseTeil?.trim() ?? '');
-  const plzOrt = text(e.anschrift_plz_ort, rest.join(',').trim());
-  if (!strasse || !plzOrt) throw new Fachfehler('Für die Anschrift fehlen Straße oder PLZ und Ort — bitte anschrift_strasse und anschrift_plz_ort angeben.');
+  // Anschrift wie in allen Schreiben (17.12.2026): Korrespondenzanschrift am Briefdatum, sonst die Mietsache aus den
+  // Einzelfeldern. Bis dahin der Objekt-Freitext am Komma zerlegt — der führt PLZ und Ort voran, die Zeilen standen vertauscht.
+  const anschriften = await ladeKorrespondenzanschriften(ctx, g.mieter.map((m) => m.id));
+  const wahl = waehleAnschrift(
+    {
+      mieter: g.mieter.map((m) => ({ id: m.id, name: `${m.vorname ?? ''} ${m.nachname ?? ''}`.trim() || 'Mieter' })),
+      anschriften,
+      objekt: einheit?.immobilien ?? null,
+      vertrag,
+      stichtag: ctx.heute,
+    },
+    e,
+  );
   const unterzeichner = await ladeUnterzeichner(ctx, e.unterzeichner_email);
   const daten: KuendigungsbestaetigungPdfData = {
     mieter: g.mieter.map((m, i) => ({ vorname: m.vorname ?? '', nachname: m.nachname ?? '', anrede: anreden[i] })),
-    strasse,
-    plzOrt,
+    strasse: wahl.zeilen[0] ?? '',
+    plzOrt: wahl.zeilen.slice(1).join(', '),
+    anschriftZeilen: wahl.zeilen,
     einheitBezeichnung: text(e.einheit_bezeichnung, g.einheitVorschlag),
     immobilieAdresse: g.immobilieAdresse,
     vertragsart: vertrag.vertragsart,
@@ -935,7 +958,12 @@ async function bestaetigungEntwerfen(e: Record<string, unknown>, ctx: Kontext): 
     eingangAm: eingang,
     datum: ctx.heute,
     hatKaution: Number(vertrag.kaution_betrag || 0) > 0 || Number(vertrag.kaution_ist || 0) > 0,
-    neueAnschriftBekannt: Boolean(vertrag.neue_anschrift?.trim()),
+    neueAnschriftBekannt: neueAnschriftBekannt({
+      anschriften,
+      mieterIds: g.mieter.map((m) => m.id),
+      vertragStart: vertrag.start_datum,
+      altAnschrift: vertrag.neue_anschrift,
+    }),
     freitext: typeof e.freitext === 'string' && e.freitext.trim() ? e.freitext : undefined,
     bemerkungen: typeof e.bemerkungen === 'string' && e.bemerkungen.trim() ? e.bemerkungen : undefined,
     einvernehmlich: vorzeitig && traegt && abweichung === 'einvernehmlich',
@@ -954,6 +982,7 @@ async function bestaetigungEntwerfen(e: Record<string, unknown>, ctx: Kontext): 
         ? { fruehestes_ende: briefDatum(frist.wirksamesEnde), vorzeitig, rechtsgrundlage: frist.rechtsgrundlage, meldung: frist.meldung }
         : null,
       mailadressen: mailadressenDerMieter(g.mieter),
+      ...anschriftAngaben(wahl),
       unterzeichner: unterzeichner.unterschrift,
     },
   };

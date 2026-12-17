@@ -36,6 +36,8 @@ export interface BestaetigungsDaten {
   mieter: BestaetigungMieter[];
   strasse: string;
   plzOrt: string;
+  /** Anschrift je Zeile (seit 17.12.2026, auch im Ausland); gesetzt geht sie vor strasse/plzOrt */
+  anschriftZeilen?: string[];
   einheitBezeichnung: string;
   immobilieAdresse: string;
   vertragsart: string | null;

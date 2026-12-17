@@ -35,12 +35,15 @@ import {
   ergebnis,
   Fachfehler,
   genauEine,
+  heuteInBerlin,
   type Kontext,
   NUR_ADMIN,
   pruefeKiRecht,
   schreibfehler,
   type Werkzeug,
 } from '../werkzeug.ts';
+import { anschriftAngaben, ladeKorrespondenzanschriften, waehleAnschrift, type AnschriftWahl } from '../anschriften.ts';
+import type { Korrespondenzanschrift } from '../../_shared/korrespondenzanschrift.ts';
 import { erhoehungsFehler } from './vertraege.ts';
 import { LINK_SEKUNDEN } from './verwaltung.ts';
 
@@ -118,8 +121,13 @@ export interface Briefempfaenger {
   name: string;
   /** 'Herr' | 'Frau' | '' — nur bei genau einem Mieter wirksam (anredeFuerSchreiben) */
   anrede: string;
+  /** Anschrift unter dem Namen, je Zeile (17.12.2026; auch im Ausland mehr als zwei) */
+  zeilen: string[];
+  /** Erste Zeile und der Rest — für die Felder mieterAdresse/mieterPlzOrt der Generatoren */
   strasse: string;
   plzOrt: string;
+  /** Woher die Anschrift kommt und was zu beachten ist — für Vorschau und Ablage */
+  wahl: AnschriftWahl;
 }
 
 /** Vertrag mit Einheit, Objekt und Mietern — was jedes Schreiben im Kopf braucht */
@@ -139,16 +147,20 @@ export interface Vertragsakte {
     raeumungsfrist_bis: string | null;
     mahnstufe?: number | null;
     letzte_mahnung_am?: string | null;
+    /** Freitext bis 17.12.2026, nur noch Rückfall der Anschrift */
+    neue_anschrift?: string | null;
   };
   einheit: EinheitZeile | null;
   immobilie: ImmobilieZeile | null;
   mieter: VertragsmieterZeile['mieter'][];
+  /** Korrespondenzanschriften der Mieter (17.12.2026) */
+  anschriften?: Korrespondenzanschrift[];
 }
 
 export async function ladeVertragsakte(ctx: Kontext, vertragId: string): Promise<Vertragsakte> {
   const vertrag = genauEine<Vertragsakte['vertrag']>(
     await ctx.db.from('mietvertrag')
-      .select('id, einheit_id, status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, letzte_mieterhoehung_am, mietanpassung_art, raeumungsfrist_bis, mahnstufe, letzte_mahnung_am')
+      .select('id, einheit_id, status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, letzte_mieterhoehung_am, mietanpassung_art, raeumungsfrist_bis, mahnstufe, letzte_mahnung_am, neue_anschrift')
       .eq('id', vertragId)
       .maybeSingle(),
     'Mietvertrag',
@@ -166,16 +178,20 @@ export async function ladeVertragsakte(ctx: Kontext, vertragId: string): Promise
       .order('position'),
     'Vertragsmieter lesen',
   ) ?? [];
-  return { vertrag, einheit, immobilie, mieter: zeilen.map((z) => z.mieter).filter(Boolean) };
+  const mieter = zeilen.map((z) => z.mieter).filter(Boolean);
+  const anschriften = await ladeKorrespondenzanschriften(ctx, mieter.map((m) => m?.id ?? '').filter(Boolean));
+  return { vertrag, einheit, immobilie, mieter, anschriften };
 }
 
 /**
- * Empfänger wie in den Dialogen: alle Mieter des Vertrags, Anschrift der Mietsache (die Dialoge belegen die Felder
- * damit vor); eine abweichende Postanschrift und die Anrede gibt der Nutzer an.
+ * Empfänger wie in den Dialogen: alle Mieter des Vertrags; Anschrift nach _shared/korrespondenzanschrift.ts
+ * (Korrespondenzanschrift am Briefdatum, sonst die Mietsache — seit 17.12.2026, vorher immer die Mietsache). Eine
+ * abweichende Postanschrift für nur dieses Schreiben und die Anrede gibt der Nutzer an.
  */
 export function briefempfaenger(
   akte: Vertragsakte,
   eingabe: { anrede?: unknown; anschrift_strasse?: unknown; anschrift_plz_ort?: unknown },
+  stichtag: string = heuteInBerlin(),
 ): Briefempfaenger {
   const mieter = akte.mieter
     .map((m) => {
@@ -189,19 +205,29 @@ export function briefempfaenger(
   const person = akte.mieter.length === 1 && !!`${akte.mieter[0]?.vorname ?? ''}${akte.mieter[0]?.nachname ?? ''}`.trim();
   const ausDb = person ? anredeAusDatenbank(akte.mieter[0]?.anrede) : 'ohne';
   const anrede = typeof eingabe.anrede === 'string' ? eingabe.anrede : ausDb === 'ohne' ? '' : ausDb;
-  const [strasseDerSache, ...ortTeile] = (akte.immobilie ? anschrift(akte.immobilie) : '').split(',');
-  const text = (wert: unknown, ersatz: string) => (typeof wert === 'string' && wert.trim() ? wert.trim() : ersatz);
-  const strasse = text(eingabe.anschrift_strasse, (strasseDerSache ?? '').trim());
-  const plzOrt = text(eingabe.anschrift_plz_ort, ortTeile.join(',').trim());
-  if (!strasse || !plzOrt) {
-    throw new Fachfehler('Für die Anschrift fehlen Straße oder PLZ und Ort — bitte anschrift_strasse und anschrift_plz_ort angeben.');
-  }
+  const wahl = waehleAnschrift(
+    {
+      mieter: akte.mieter
+        .filter((m): m is NonNullable<typeof m> => !!m)
+        .map((m, i) => ({
+          id: m.id ?? `ohne-id-${i}`,
+          name: `${m.vorname ?? ''} ${m.nachname ?? ''}`.trim() || (m.firmenname ?? '').trim() || 'Mieter',
+        })),
+      anschriften: akte.anschriften ?? [],
+      objekt: akte.immobilie,
+      vertrag: akte.vertrag,
+      stichtag,
+    },
+    eingabe,
+  );
   return {
     mieter,
     name: mieter.map((m) => `${m.vorname} ${m.nachname}`.trim()).join(' & '),
     anrede,
-    strasse,
-    plzOrt,
+    zeilen: wahl.zeilen,
+    strasse: wahl.zeilen[0] ?? '',
+    plzOrt: wahl.zeilen.slice(1).join(', '),
+    wahl,
   };
 }
 
@@ -332,8 +358,12 @@ export const EMPFAENGER_FELDER: Record<string, Schema> = {
     enum: ['Herr', 'Frau', ''],
     description: 'Nur bei genau einem Mieter: „Sehr geehrter Herr …“; leer = alle Mieter neutral beim Namen. Ohne Angabe gilt die Anrede am Mieter.',
   },
-  anschrift_strasse: TEXT('Postanschrift, falls der Mieter nicht in der Mietsache wohnt: Straße und Hausnummer', 200),
-  anschrift_plz_ort: TEXT('Postanschrift: PLZ und Ort', 200),
+  anschrift_strasse: TEXT(
+    'Nur für eine einmalige abweichende Anschrift dieses Schreibens: Straße und Hausnummer (zusammen mit anschrift_plz_ort). ' +
+      'Ohne Angabe gilt die hinterlegte Korrespondenzanschrift, sonst die Mietsache. Dauerhaft: korrespondenzanschrift_hinterlegen.',
+    200,
+  ),
+  anschrift_plz_ort: TEXT('Einmalige abweichende Anschrift: PLZ und Ort', 200),
   unterzeichner_email: TEXT('Wer unterschreibt (E-Mail aus den Briefunterzeichnern); ohne Angabe der Angemeldete', 200),
 };
 
@@ -477,6 +507,7 @@ async function erhoehungEntwerfen(e: Record<string, unknown>, ctx: Kontext): Pro
     mieter: empfaenger.mieter,
     mieterAdresse: empfaenger.strasse,
     mieterPlzOrt: empfaenger.plzOrt,
+    anschriftZeilen: empfaenger.zeilen,
     immobilieName: immobilie?.name?.trim() || objektName(immobilie),
     immobilieAdresse: immobilie ? anschrift(immobilie) : '',
     einheitBezeichnung: mietsache,
@@ -508,7 +539,7 @@ async function erhoehungEntwerfen(e: Record<string, unknown>, ctx: Kontext): Pro
     eckdaten: {
       mietvertrag_id: vertragId,
       empfaenger: empfaenger.name,
-      anschrift: `${empfaenger.strasse}, ${empfaenger.plzOrt}`,
+      ...anschriftAngaben(empfaenger.wahl),
       briefdatum: ctx.heute,
       zugang_am: zugangAm,
       wirksam_ab: wirksamAb,

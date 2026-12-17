@@ -12,6 +12,8 @@ import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { AlertTriangle, CalendarCheck, CheckCircle2, Download, Eye, FileCheck, Loader2, Mail, RefreshCw, Save } from "lucide-react";
+import { BriefAnschriftFeld, anschriftAusText, useBriefAnschrift } from "@/components/dashboard/korrespondenz/BriefAnschriftFeld";
+import { neueAnschriftBekannt } from "@/utils/korrespondenzanschrift";
 import { useToast } from "@/hooks/use-toast";
 import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { useActivityLog } from "@/hooks/useActivityLog";
@@ -160,8 +162,8 @@ export const KuendigungsbestaetigungDialog = ({
   });
 
   const [anreden, setAnreden] = useState<Record<string, Anrede>>({});
-  const [strasse, setStrasse] = useState("");
-  const [plzOrt, setPlzOrt] = useState("");
+  // Anschrift im Brief, je Zeile (17.12.2026: Korrespondenzanschrift statt des am Komma zerlegten Objekt-Freitexts)
+  const [anschriftText, setAnschriftText] = useState("");
   const [einheitBezeichnung, setEinheitBezeichnung] = useState("");
   const [schreibenVom, setSchreibenVom] = useState("");
   const [eingangAm, setEingangAm] = useState("");
@@ -176,6 +178,18 @@ export const KuendigungsbestaetigungDialog = ({
   const [endeWirdKorrigiert, setEndeWirdKorrigiert] = useState(false);
   // Unterschreibt, wer angemeldet ist; Buchhaltung und Entwicklung wählen. Ohne Wahl entsteht kein Schreiben.
   const { unterzeichner, unterzeichnerId, setUnterzeichnerId } = useUnterzeichnerWahl(isOpen);
+  const anschriftAbfrage = useBriefAnschrift(vertragId, isOpen, anschriftText, setAnschriftText);
+  const anschriftZeilen = useMemo(() => anschriftAusText(anschriftText), [anschriftText]);
+  // Bittet der Brief um die neue Anschrift? Nicht, wenn sie schon hinterlegt ist (Korrespondenzanschrift nach Mietbeginn)
+  const anschriftBekannt = useMemo(() => {
+    if (vertrag?.neueAnschriftBekannt) return true;
+    const d = anschriftAbfrage.data;
+    return !!d && neueAnschriftBekannt({
+      anschriften: d.anschriften,
+      mieterIds: d.mieter.map((m) => m.id),
+      vertragStart: vertrag?.startDatum ?? null,
+    });
+  }, [vertrag?.neueAnschriftBekannt, vertrag?.startDatum, anschriftAbfrage.data]);
 
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   /** Formularstand, aus dem `pdfBlob` erzeugt wurde. */
@@ -208,9 +222,6 @@ export const KuendigungsbestaetigungDialog = ({
     if (!vertrag || vorbelegt.current) return;
     vorbelegt.current = true;
     setAnreden(Object.fromEntries(vertrag.mieter.map(m => [m.id, anredeAusDatenbank(m.anrede)])));
-    const [strasseTeil, ...rest] = vertrag.immobilieAdresse.split(",");
-    setStrasse(strasseTeil?.trim() ?? "");
-    setPlzOrt(rest.join(",").trim());
     setEinheitBezeichnung(vertrag.einheitVorschlag);
     setSchreibenVom(vorbelegung?.schreibenVom ?? "");
     // Ohne Vorbelegung bleibt der Eingang leer und ist Pflicht (Review 30.11.2026): Mit „heute“ vorbelegt, sperrte ein
@@ -269,8 +280,9 @@ export const KuendigungsbestaetigungDialog = ({
         nachname: m.nachname ?? "",
         anrede: anreden[m.id] ?? "ohne",
       })),
-      strasse,
-      plzOrt,
+      strasse: anschriftZeilen[0] ?? "",
+      plzOrt: anschriftZeilen.slice(1).join(", "),
+      anschriftZeilen,
       einheitBezeichnung,
       immobilieAdresse: vertrag.immobilieAdresse,
       vertragsart: vertrag.vertragsart,
@@ -281,7 +293,7 @@ export const KuendigungsbestaetigungDialog = ({
       eingangAm: eingangAm || null,
       datum: heuteIso(),
       hatKaution: vertrag.hatKaution,
-      neueAnschriftBekannt: vertrag.neueAnschriftBekannt,
+      neueAnschriftBekannt: anschriftBekannt,
       freitext: useFreitext ? freitext : undefined,
       bemerkungen: bemerkungen || undefined,
       // Nur das Einvernehmen ändert den Text; eine bestätigte abweichende Frist bleibt beim neutralen „endet damit“
@@ -289,7 +301,7 @@ export const KuendigungsbestaetigungDialog = ({
       fruehestesEnde: vorzeitig ? frist?.wirksamesEnde ?? null : null,
       unterzeichner,
     };
-  }, [vertrag, unterzeichner, anreden, strasse, plzOrt, einheitBezeichnung, schreibenVom, eingangAm, useFreitext, freitext, bemerkungen,
+  }, [vertrag, unterzeichner, anreden, anschriftZeilen, anschriftBekannt, einheitBezeichnung, schreibenVom, eingangAm, useFreitext, freitext, bemerkungen,
     vorzeitig, abweichung, abweichungBestaetigt, frist]);
 
   const vorschauErzeugen = useCallback(async () => {
@@ -594,14 +606,7 @@ export const KuendigungsbestaetigungDialog = ({
                     </div>
                   )}
                   <div className="space-y-3 mt-3">
-                    <div>
-                      <Label className="text-xs" htmlFor="kb-strasse">Straße</Label>
-                      <Input id="kb-strasse" value={strasse} onChange={e => setStrasse(e.target.value)} className="mt-1 h-9" />
-                    </div>
-                    <div>
-                      <Label className="text-xs" htmlFor="kb-plzort">PLZ + Ort</Label>
-                      <Input id="kb-plzort" value={plzOrt} onChange={e => setPlzOrt(e.target.value)} className="mt-1 h-9" />
-                    </div>
+                    <BriefAnschriftFeld id="kb-anschrift" wert={anschriftText} onChange={setAnschriftText} abfrage={anschriftAbfrage} />
                     <div>
                       <Label className="text-xs" htmlFor="kb-einheit">Einheit-Bezeichnung</Label>
                       <Input id="kb-einheit" value={einheitBezeichnung} onChange={e => setEinheitBezeichnung(e.target.value)} className="mt-1 h-9" />

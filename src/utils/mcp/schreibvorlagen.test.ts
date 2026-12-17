@@ -73,7 +73,7 @@ function attrappe(o: { vorlagen?: Zeile[]; rechte?: string[]; updateTrifftNichts
     let art: 'select' | 'insert' | 'update' | 'delete' = 'select';
     let werte: Zeile = {};
     let einzeln = false;
-    const passend = () => (daten[tabelle] ?? []).filter((z) => filter.every(([k, v]) => z[k] === v));
+    const passend = () => (daten[tabelle] ?? []).filter((z) => filter.every(([k, v]) => (v instanceof Set ? v.has(z[k]) : z[k] === v)));
     const ausfuehren = () => {
       if (art === 'select') {
         const zeilen = passend().sort((a, b) => Number(b.version ?? 0) - Number(a.version ?? 0));
@@ -103,6 +103,7 @@ function attrappe(o: { vorlagen?: Zeile[]; rechte?: string[]; updateTrifftNichts
       update: (w: Zeile) => ((art = 'update'), (werte = w), b),
       delete: () => ((art = 'delete'), b),
       eq: (k: string, v: unknown) => (filter.push([k, v]), b),
+      in: (k: string, v: unknown[]) => (filter.push([k, new Set(v)]), b),
       order: () => b,
       range: () => b,
       limit: () => b,

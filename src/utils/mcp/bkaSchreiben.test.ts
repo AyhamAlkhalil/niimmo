@@ -169,7 +169,7 @@ describe('Katalog', () => {
     for (const name of ['bka_abrechnung_vorschau', 'bka_abrechnung_ablegen', 'bka_abrechnung_versand_vorschau', 'bka_abrechnung_versenden']) {
       expect(werkzeug(name).rollen, name).toEqual(['admin']);
     }
-    expect(SERVER.version).toBe('1.9.0');
+    expect(SERVER.version).toBe('1.10.0');
     expect(SERVER.hinweise).toContain('bka_abrechnung_versand_vorschau');
     expect(SERVER.hinweise).not.toContain('Betriebskostenabrechnung als Schreiben');
   });

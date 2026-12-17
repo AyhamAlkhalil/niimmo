@@ -629,18 +629,6 @@ export function objektAdresseEinzeilig(objekt: ObjektAdresse): string {
 }
 
 /**
- * Zerlegt die vom Mieter angegebene Nachsendeadresse in Zeilen. Sie ist ein
- * freies Textfeld und wird deshalb nur an Umbrüchen und Kommas getrennt.
- */
-export function nachsendeAdresseZeilen(anschrift: string | null | undefined): string[] {
-  if (!anschrift) return [];
-  return anschrift
-    .split(/[\n,]/)
-    .map((z) => z.trim())
-    .filter(Boolean);
-}
-
-/**
  * Verteilt exakte Centbeträge auf ganze Cent, sodass die Summe genau der gerundeten Gesamtsumme
  * entspricht: abrunden, Restcent an die größten Reste. Bis zum 27.10.2026 wurden die Anteile einer
  * Kostenart einzeln gerundet und Anteile unter 1 Cent verworfen; die Summe wich um Cent ab

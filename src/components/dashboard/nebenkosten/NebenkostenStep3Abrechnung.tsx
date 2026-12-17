@@ -56,6 +56,7 @@ import {
   traegtBetriebskosten,
   tageInZeitraum,
   objektAdresseEinzeilig,
+  objektAdresseZeilen,
 } from "@/utils/nebenkostenBerechnung";
 import { useKostenpositionen, useNebenkostenVerbrauch, positionenImZeitraum } from "@/hooks/useNebenkostenDaten";
 import { edgeFehlertext } from "@/utils/edgeFehler";
@@ -92,6 +93,9 @@ import { festgestellteVorauszahlungKey, speichereFestgestellteVorauszahlung } fr
 import { useAktiveSchreibvorlage } from "@/hooks/useAktiveSchreibvorlage";
 import { useUnterzeichnerWahl } from "@/hooks/useUnterzeichnerWahl";
 import { UnterzeichnerAuswahl } from "../UnterzeichnerAuswahl";
+import { EmpfaengerAnschriftBlock } from "../korrespondenz/EmpfaengerAnschriftBlock";
+import { useKorrespondenzanschriften } from "@/hooks/useVertragsEmpfaenger";
+import { getVertragsende } from "@/utils/contractUtils";
 import { BKA_KATALOG, BKA_SCHLUESSEL } from "../../../../supabase/functions/_shared/bkaVorlage.ts";
 
 interface NebenkostenStep3AbrechnungProps {
@@ -282,6 +286,21 @@ export function NebenkostenStep3Abrechnung({
   const { data: alleKostenpositionen, isLoading: kostenLoading } =
     useKostenpositionen(immobilieId);
 
+  // Korrespondenzanschriften der Mieter (17.12.2026): Nach dem Auszug geht die Abrechnung an die neue Anschrift. Ein
+  // Ladefehler sperrt (sperrgruende), statt still an die Mietsache zu adressieren.
+  const mieterIdsStep3 = useMemo(
+    () =>
+      (mietvertraege ?? []).flatMap((mv) =>
+        ((mv.mietvertrag_mieter ?? []) as { mieter: { id?: string | null } | null }[]).map((mm) => mm.mieter?.id ?? "")
+      ).filter(Boolean),
+    [mietvertraege]
+  );
+  const {
+    data: korrespondenzanschriften,
+    isLoading: korrespondenzLaedt,
+    isError: korrespondenzFehler,
+  } = useKorrespondenzanschriften(mieterIdsStep3, !!mietvertraege);
+
   // Erfasster Verbrauch je Kostenart und Nutzungsperiode (seit 10.11.2026). Ein Ladefehler sperrt unten.
   const {
     data: verbrauchErfassungen,
@@ -337,7 +356,14 @@ export function NebenkostenStep3Abrechnung({
         mietkonto: mietkontoForderungen ?? [],
         festgestellt: festgestellteZeilen ?? [],
         erhoehungen: erhoehungen ?? [],
-        ladefehler: { verlauf: verlaufFehler, verbrauch: verbrauchFehler, mietkonto: mietkontoFehler, festgestellt: festgestelltFehler },
+        korrespondenzanschriften: korrespondenzanschriften ?? [],
+        ladefehler: {
+          verlauf: verlaufFehler,
+          verbrauch: verbrauchFehler,
+          mietkonto: mietkontoFehler,
+          festgestellt: festgestelltFehler,
+          korrespondenz: korrespondenzFehler,
+        },
       }),
     [
       selectedYear,
@@ -350,10 +376,12 @@ export function NebenkostenStep3Abrechnung({
       mietkontoForderungen,
       festgestellteZeilen,
       erhoehungen,
+      korrespondenzanschriften,
       verlaufFehler,
       verbrauchFehler,
       mietkontoFehler,
       festgestelltFehler,
+      korrespondenzFehler,
     ]
   );
   const {
@@ -827,7 +855,7 @@ export function NebenkostenStep3Abrechnung({
 
   const isLoading =
     einheitenLoading || vertraegeLoading || kostenLoading || verlaufLoading || verbrauchLoading ||
-    mietkontoLaedt || festgestelltLaedt || erhoehungenLaedt;
+    mietkontoLaedt || festgestelltLaedt || erhoehungenLaedt || korrespondenzLaedt;
 
   if (isLoading) {
     return (
@@ -1345,6 +1373,11 @@ export function NebenkostenStep3Abrechnung({
                                         Keine E-Mail
                                       </Badge>
                                     )}
+                                  {!traegtVermieter && abrechnung.empfaenger?.fehlt && (
+                                    <Badge variant="outline" className="text-xs px-1 py-0 border-warning/50 text-warning">
+                                      Neue Anschrift fehlt
+                                    </Badge>
+                                  )}
                                   {ungeklaert && (
                                     <Badge variant="outline" className="text-xs px-1 py-0 border-warning/50 text-warning">
                                       Vorauszahlung ungeklärt
@@ -1395,6 +1428,15 @@ export function NebenkostenStep3Abrechnung({
 
                         <CollapsibleContent>
                           <div className="px-4 pb-4 space-y-4 border-t bg-white/30">
+                            {!traegtVermieter && abrechnung.empfaenger && (
+                              <EmpfaengerAnschriftBlock
+                                className="mt-4"
+                                anschrift={abrechnung.empfaenger}
+                                vertragId={abrechnung.mietvertragId}
+                                vertragsende={getVertragsende(mietvertraege?.find((mv) => mv.id === abrechnung.mietvertragId)) ?? null}
+                                mietsache={immobilie ? objektAdresseZeilen(immobilie) : []}
+                              />
+                            )}
                             <div className="pt-4 space-y-1">
                               <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
                                 Kostenaufschlüsselung

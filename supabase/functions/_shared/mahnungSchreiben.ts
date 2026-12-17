@@ -12,6 +12,11 @@ export interface MahnungPdfData {
   mieter?: Array<{ vorname: string; nachname: string }>;
   mieterAdresse: string;
   mieterPlzOrt: string;
+  /**
+   * Anschrift unter dem Namen, je Zeile (seit 17.12.2026, auch für Anschriften im Ausland mit mehr als zwei Zeilen).
+   * Gesetzt geht sie vor mieterAdresse/mieterPlzOrt.
+   */
+  anschriftZeilen?: string[];
   
   // Vertrag
   einheitBezeichnung: string;
@@ -80,7 +85,7 @@ export function mahnungSetzen(data: MahnungPdfData, mittel: BriefMittel): Blob {
   const brief = beginneBrief(mittel.neuesPdf(), mittel.bilder, {
     anschrift: anrede.anschrift,
     name: data.mieterName,
-    zeilen: [data.mieterAdresse, data.mieterPlzOrt],
+    zeilen: data.anschriftZeilen?.length ? data.anschriftZeilen : [data.mieterAdresse, data.mieterPlzOrt],
     datum: data.datum,
     betreff: mahnungBetreff(data),
     unterzeichner: data.unterzeichner,

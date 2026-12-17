@@ -414,36 +414,69 @@ export type Database = {
       }
       csv_uploads: {
         Row: {
+          abgeschlossen_am: string | null
+          anzahl_abweichend: number | null
           anzahl_datensaetze: number | null
+          anzahl_fehler: number | null
+          anzahl_neu: number | null
+          anzahl_unsicher: number | null
+          anzahl_vorhanden: number | null
+          datei_sha256: string | null
           dateigroe_bytes: number | null
           dateiname: string
           erstellt_am: string | null
           hochgeladen_am: string | null
+          hochgeladen_von: string | null
           id: string
+          protokoll: Json | null
           status: string | null
+          zeilen_datei: number | null
+          zeilen_uebersprungen: number | null
           zeitraum_bis: string | null
           zeitraum_von: string | null
         }
         ComputedFields: never
         Insert: {
+          abgeschlossen_am?: string | null
+          anzahl_abweichend?: number | null
           anzahl_datensaetze?: number | null
+          anzahl_fehler?: number | null
+          anzahl_neu?: number | null
+          anzahl_unsicher?: number | null
+          anzahl_vorhanden?: number | null
+          datei_sha256?: string | null
           dateigroe_bytes?: number | null
           dateiname: string
           erstellt_am?: string | null
           hochgeladen_am?: string | null
+          hochgeladen_von?: string | null
           id?: string
+          protokoll?: Json | null
           status?: string | null
+          zeilen_datei?: number | null
+          zeilen_uebersprungen?: number | null
           zeitraum_bis?: string | null
           zeitraum_von?: string | null
         }
         Update: {
+          abgeschlossen_am?: string | null
+          anzahl_abweichend?: number | null
           anzahl_datensaetze?: number | null
+          anzahl_fehler?: number | null
+          anzahl_neu?: number | null
+          anzahl_unsicher?: number | null
+          anzahl_vorhanden?: number | null
+          datei_sha256?: string | null
           dateigroe_bytes?: number | null
           dateiname?: string
           erstellt_am?: string | null
           hochgeladen_am?: string | null
+          hochgeladen_von?: string | null
           id?: string
+          protokoll?: Json | null
           status?: string | null
+          zeilen_datei?: number | null
+          zeilen_uebersprungen?: number | null
           zeitraum_bis?: string | null
           zeitraum_von?: string | null
         }
@@ -1751,6 +1784,79 @@ export type Database = {
           weitere_mails?: string | null
         }
         Relationships: []
+      }
+      mieter_korrespondenzanschriften: {
+        Row: {
+          anlass: string
+          bemerkung: string | null
+          created_at: string
+          erstellt_von: string | null
+          gueltig_ab: string
+          id: string
+          kanal: string
+          land: string
+          mieter_id: string
+          mietvertrag_id: string | null
+          ort: string
+          plz: string | null
+          region: string | null
+          strasse: string
+          updated_at: string
+          zusatz: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          anlass?: string
+          bemerkung?: string | null
+          created_at?: string
+          erstellt_von?: string | null
+          gueltig_ab: string
+          id?: string
+          kanal?: string
+          land?: string
+          mieter_id: string
+          mietvertrag_id?: string | null
+          ort: string
+          plz?: string | null
+          region?: string | null
+          strasse: string
+          updated_at?: string
+          zusatz?: string | null
+        }
+        Update: {
+          anlass?: string
+          bemerkung?: string | null
+          created_at?: string
+          erstellt_von?: string | null
+          gueltig_ab?: string
+          id?: string
+          kanal?: string
+          land?: string
+          mieter_id?: string
+          mietvertrag_id?: string | null
+          ort?: string
+          plz?: string | null
+          region?: string | null
+          strasse?: string
+          updated_at?: string
+          zusatz?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "mieter_korrespondenzanschriften_mieter_id_fkey"
+            columns: ["mieter_id"]
+            isOneToOne: false
+            referencedRelation: "mieter"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "mieter_korrespondenzanschriften_mietvertrag_id_fkey"
+            columns: ["mietvertrag_id"]
+            isOneToOne: false
+            referencedRelation: "mietvertrag"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       mieterhoehungen: {
         Row: {
@@ -3262,52 +3368,94 @@ export type Database = {
       }
       zahlungen: {
         Row: {
+          aufteilung_id: string | null
+          auftragskonto: string | null
+          beleg_dokument_id: string | null
           betrag: number
           buchungsdatum: string
+          csv_upload_id: string | null
           empfaengername: string | null
           iban: string | null
           id: string
           immobilie_id: string | null
           import_datum: string | null
+          import_schluessel: string | null
           kategorie: Database["public"]["Enums"]["zahlkategorien"] | null
           lastschrift_bestaetigt_am: string | null
           mietvertrag_id: string | null
+          notiz: string | null
           ruecklastschrift_gebuehr: number | null
           verwendungszweck: string | null
+          wertstellungsdatum: string | null
           zugeordneter_monat: string | null
         }
         ComputedFields: never
         Insert: {
+          aufteilung_id?: string | null
+          auftragskonto?: string | null
+          beleg_dokument_id?: string | null
           betrag?: number
           buchungsdatum: string
+          csv_upload_id?: string | null
           empfaengername?: string | null
           iban?: string | null
           id?: string
           immobilie_id?: string | null
           import_datum?: string | null
+          import_schluessel?: string | null
           kategorie?: Database["public"]["Enums"]["zahlkategorien"] | null
           lastschrift_bestaetigt_am?: string | null
           mietvertrag_id?: string | null
+          notiz?: string | null
           ruecklastschrift_gebuehr?: number | null
           verwendungszweck?: string | null
+          wertstellungsdatum?: string | null
           zugeordneter_monat?: string | null
         }
         Update: {
+          aufteilung_id?: string | null
+          auftragskonto?: string | null
+          beleg_dokument_id?: string | null
           betrag?: number
           buchungsdatum?: string
+          csv_upload_id?: string | null
           empfaengername?: string | null
           iban?: string | null
           id?: string
           immobilie_id?: string | null
           import_datum?: string | null
+          import_schluessel?: string | null
           kategorie?: Database["public"]["Enums"]["zahlkategorien"] | null
           lastschrift_bestaetigt_am?: string | null
           mietvertrag_id?: string | null
+          notiz?: string | null
           ruecklastschrift_gebuehr?: number | null
           verwendungszweck?: string | null
+          wertstellungsdatum?: string | null
           zugeordneter_monat?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "zahlungen_aufteilung_id_fkey"
+            columns: ["aufteilung_id"]
+            isOneToOne: false
+            referencedRelation: "zahlungen_aufteilungen"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "zahlungen_beleg_dokument_id_fkey"
+            columns: ["beleg_dokument_id"]
+            isOneToOne: false
+            referencedRelation: "dokumente"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "zahlungen_csv_upload_id_fkey"
+            columns: ["csv_upload_id"]
+            isOneToOne: false
+            referencedRelation: "csv_uploads"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "zahlungen_immobilie_id_fkey"
             columns: ["immobilie_id"]
@@ -3331,11 +3479,16 @@ export type Database = {
           created_at: string
           empfaengername: string
           erstellt_von: string | null
+          geaendert_von: string | null
           iban: string
           id: string
+          kanal: string
+          original: NonNullable<Json>
+          original_zahlung_id: string | null
           split_gruppe: string
           teilzahlung_ids: string[]
           updated_at: string
+          version: number
           verwendungszweck: string
         }
         ComputedFields: never
@@ -3345,11 +3498,16 @@ export type Database = {
           created_at?: string
           empfaengername?: string
           erstellt_von?: string | null
+          geaendert_von?: string | null
           iban?: string
           id?: string
+          kanal?: string
+          original?: NonNullable<Json>
+          original_zahlung_id?: string | null
           split_gruppe: string
           teilzahlung_ids?: string[]
           updated_at?: string
+          version?: number
           verwendungszweck?: string
         }
         Update: {
@@ -3358,11 +3516,16 @@ export type Database = {
           created_at?: string
           empfaengername?: string
           erstellt_von?: string | null
+          geaendert_von?: string | null
           iban?: string
           id?: string
+          kanal?: string
+          original?: NonNullable<Json>
+          original_zahlung_id?: string | null
           split_gruppe?: string
           teilzahlung_ids?: string[]
           updated_at?: string
+          version?: number
           verwendungszweck?: string
         }
         Relationships: []
@@ -3773,6 +3936,70 @@ export type Database = {
         Args: { p_einheit: string; p_immobilie: string; p_typ: string }
         Returns: undefined
       }
+      zahlung_aufteilung_art: {
+        Args: { p_immobilie_id: string; p_k: Json }
+        Returns: string
+      }
+      zahlung_aufteilung_aufheben: {
+        Args: {
+          p_abrechnungen_bestaetigt?: boolean
+          p_version: number
+          p_zahlung_id: string
+        }
+        Returns: Json
+      }
+      zahlung_aufteilung_auswerten: {
+        Args: {
+          p_aufheben: boolean
+          p_sperren: boolean
+          p_teile: Json
+          p_version: number
+          p_zahlung_id: string
+        }
+        Returns: Json
+      }
+      zahlung_aufteilung_datum: { Args: { p_text: string }; Returns: string }
+      zahlung_aufteilung_ist_uuid: {
+        Args: { p_text: string }
+        Returns: boolean
+      }
+      zahlung_aufteilung_kanon: {
+        Args: { p_monat_vorgabe: string; p_teile: Json }
+        Returns: Json
+      }
+      zahlung_aufteilung_kostenpositionen: {
+        Args: { p_bisher: string[]; p_teile: Json }
+        Returns: undefined
+      }
+      zahlung_aufteilung_kp: { Args: { p_teil: Json }; Returns: Json }
+      zahlung_aufteilung_laeuft: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
+      zahlung_aufteilung_lesen: {
+        Args: { p_zahlung_id: string }
+        Returns: Json
+      }
+      zahlung_aufteilung_monat: { Args: { p_datum: string }; Returns: string }
+      zahlung_aufteilung_protokoll: {
+        Args: { p_aktion: string; p_details: Json; p_id: string }
+        Returns: undefined
+      }
+      zahlung_aufteilung_pruefen: {
+        Args: { p_teile?: Json; p_version?: number; p_zahlung_id: string }
+        Returns: Json
+      }
+      zahlung_aufteilung_speichern: {
+        Args: {
+          p_abrechnungen_bestaetigt?: boolean
+          p_teile: Json
+          p_version?: number
+          p_zahlung_id: string
+        }
+        Returns: Json
+      }
+      zahlung_aufteilung_uuid: { Args: { p_text: string }; Returns: string }
+      zahlung_aufteilung_zustand: { Args: { p_ids: string[] }; Returns: Json }
     }
     Enums: {
       anrede: "Herr" | "Frau" | "Divers" | "Firma"

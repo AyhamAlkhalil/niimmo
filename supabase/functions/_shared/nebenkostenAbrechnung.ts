@@ -19,7 +19,6 @@ import {
   istAbrechnungsjahrAbgelaufen,
   istAlleinnutzung,
   kostenAnteilImZeitraum,
-  nachsendeAdresseZeilen,
   objektAdresseZeilen,
   ohneBetriebskostenabrechnung,
   parseDatum,
@@ -54,6 +53,8 @@ import {
 } from './nebenkostenVorauszahlungPruefung.ts';
 import { nichtUmgelegteKategorien } from './betriebskostenPositionen.ts';
 import { mailadressenDerMieter } from './namen.ts';
+import { getVertragsende } from './mietkonto.ts';
+import { ermittleEmpfaengeranschrift, type Empfaengeranschrift, type Korrespondenzanschrift } from './korrespondenzanschrift.ts';
 
 /** Eine Kostenart im Anteil eines Mieters (auch Grundlage der Kostenzeilen im PDF) */
 export interface KostenDetail {
@@ -89,7 +90,13 @@ export interface MieterAbrechnung {
   einheitId: string;
   mieterNamen: string[];
   mieterEmails: string[];
+  /** Anschrift unter den Namen im Schreiben (= empfaenger.zeilen; Leerstand: Objekt) */
   empfaengerAdresse: string[];
+  /**
+   * Woher die Anschrift kommt und was zu beachten ist (17.12.2026): Korrespondenzanschrift am Briefdatum, sonst die
+   * Mietsache; nach Auszug ohne neue Anschrift `fehlt`. null beim Leerstand.
+   */
+  empfaenger: Empfaengeranschrift | null;
   einheitName: string;
   /** Einheitentyp (Wohnraum oder Gewerbe entscheidet über § 556 BGB im Schreiben, 16.12.2026) */
   einheitentyp: string | null;
@@ -122,6 +129,8 @@ export interface EinheitFuerAbrechnung {
 }
 
 export interface MieterFuerAbrechnung {
+  /** Für die Korrespondenzanschrift (seit 17.12.2026); ohne ID gilt die Mietsache */
+  id?: string | null;
   vorname: string | null;
   nachname: string | null;
   hauptmail?: string | null;
@@ -138,6 +147,7 @@ export interface VertragFuerAbrechnung {
   ende_datum: string | null;
   kuendigungsdatum?: string | null;
   anzahl_personen?: number | null;
+  /** Freitext bis 17.12.2026, nur noch Rückfall (korrespondenzanschrift.ts) */
   neue_anschrift?: string | null;
   betriebskosten_modus?: string | null;
   betriebskosten_positionen?: unknown;
@@ -155,8 +165,12 @@ export interface KostenpositionFuerAbrechnung {
 
 export interface AbrechnungsEingabe {
   jahr: number;
-  /** Briefanschrift des Objekts (für Mieter ohne Nachsendeadresse); null, solange sie nicht geladen ist */
+  /** Briefanschrift des Objekts (für Mieter ohne Korrespondenzanschrift); null, solange sie nicht geladen ist */
   objekt: ObjektAdresse | null;
+  /** Korrespondenzanschriften der Mieter dieser Verträge (17.12.2026); fehlt die Liste, gilt die Mietsache */
+  korrespondenzanschriften?: readonly Korrespondenzanschrift[];
+  /** Briefdatum JJJJ-MM-TT — welche Korrespondenzanschrift gilt; vorgegeben ist der Tag von `heute` */
+  briefdatum?: string;
   /** Alle Einheiten des Objekts; Garagen und Stellplätze fallen hier heraus (traegtBetriebskosten) */
   einheiten: readonly EinheitFuerAbrechnung[];
   /** Alle Verträge dieser Einheiten — welche den Zeitraum berühren, entscheidet ermittlePerioden */
@@ -170,7 +184,7 @@ export interface AbrechnungsEingabe {
   /** Wirksame Mieterhöhungen der Verträge */
   erhoehungen: readonly { mietvertrag_id: string; wirksam_ab: string; alte_kaltmiete: number | string }[];
   /** Was nicht geladen werden konnte — sperrt die Abrechnung, statt mit Lücken zu rechnen */
-  ladefehler?: { verlauf?: boolean; verbrauch?: boolean; mietkonto?: boolean; festgestellt?: boolean };
+  ladefehler?: { verlauf?: boolean; verbrauch?: boolean; mietkonto?: boolean; festgestellt?: boolean; korrespondenz?: boolean };
   /** Stichtag für „Jahr abgelaufen“; vorgegeben ist jetzt */
   heute?: Date;
 }
@@ -250,6 +264,9 @@ export function berechneNebenkostenabrechnung(e: AbrechnungsEingabe): Nebenkoste
   const abrEnde = parseDatum(`${jahr}-12-31`) as Date;
   const gesamtTage = tageInZeitraum(abrStart, abrEnde);
   const objektAdressZeilen = e.objekt ? objektAdresseZeilen(e.objekt) : [];
+  const jetzt = e.heute ?? new Date();
+  const briefdatum = e.briefdatum ??
+    `${jetzt.getFullYear()}-${String(jetzt.getMonth() + 1).padStart(2, '0')}-${String(jetzt.getDate()).padStart(2, '0')}`;
 
   // Garagen und Stellplätze tragen keine Betriebskosten des Hauses (traegtBetriebskosten)
   const einheiten = e.einheiten.filter((x) => traegtBetriebskosten(x.einheitentyp));
@@ -411,10 +428,22 @@ export function berechneNebenkostenabrechnung(e: AbrechnungsEingabe): Nebenkoste
     const mieterNamen = mieterListe.map((m) => `${m.vorname || ''} ${m.nachname || ''}`.trim()).filter(Boolean);
     const mieterEmails = mailadressenDerMieter(mieterListe);
 
-    // Nach Auszug geht die Abrechnung an die Nachsendeadresse, nicht an das Objekt.
-    const nachsende = nachsendeAdresseZeilen(vertrag?.neue_anschrift);
-    const empfaengerAdresse = nachsende.length > 0 ? nachsende : objektAdressZeilen;
+    // Seit 17.12.2026: die Korrespondenzanschrift am Briefdatum, sonst die Mietsache — nach Auszug ohne neue Anschrift
+    // mit deutlichem Hinweis (bis dahin nur der Freitext „Neue Anschrift“ am Vertrag)
     const isLeerstand = !mietvertragId;
+    const empfaenger = isLeerstand || !vertrag
+      ? null
+      : ermittleEmpfaengeranschrift({
+          vertragId: mietvertragId,
+          vertragStart: vertrag.start_datum,
+          mieter: mieterListe.map((m, i) => ({ id: m.id ?? `ohne-id-${i}`, name: `${m.vorname || ''} ${m.nachname || ''}`.trim() || 'Mieter' })),
+          anschriften: e.korrespondenzanschriften ?? [],
+          mietsache: objektAdressZeilen,
+          vertragsende: getVertragsende(vertrag),
+          altAnschrift: vertrag.neue_anschrift,
+          stichtag: briefdatum,
+        });
+    const empfaengerAdresse = empfaenger ? empfaenger.zeilen : objektAdressZeilen;
 
     return {
       id: mietvertragId ?? `leerstand_${einheitId}_${periode.von.getTime()}`,
@@ -423,6 +452,7 @@ export function berechneNebenkostenabrechnung(e: AbrechnungsEingabe): Nebenkoste
       mieterNamen: isLeerstand ? ['Leerstand'] : mieterNamen,
       mieterEmails: isLeerstand ? [] : mieterEmails,
       empfaengerAdresse,
+      empfaenger,
       einheitName: einheitBezeichnung(einheit, einheitId),
       einheitentyp: einheit?.einheitentyp ?? null,
       periode,
@@ -468,6 +498,10 @@ export function berechneNebenkostenabrechnung(e: AbrechnungsEingabe): Nebenkoste
   }
   if (e.ladefehler?.festgestellt) {
     sperrgruende.push('Die festgestellten Vorauszahlungen konnten nicht geladen werden. Bitte die Seite neu laden.');
+  }
+  // Ohne die Korrespondenzanschriften ginge ein Schreiben still an die Mietsache, auch an ausgezogene Mieter (17.12.2026)
+  if (e.ladefehler?.korrespondenz) {
+    sperrgruende.push('Die Korrespondenzanschriften der Mieter konnten nicht geladen werden. Bitte die Seite neu laden.');
   }
   // Nach Verbrauch nur mit vollständigen Werten — sonst stimmt die Summe und damit kein Anteil im Haus (10.11.2026)
   verbrauchJeKategorie.forEach((bezug, kategorieId) => {

@@ -18,7 +18,6 @@ import {
   vertragsNutzungsende,
   positionenImZeitraum,
   objektAdresseZeilen,
-  nachsendeAdresseZeilen,
   type Nutzungsperiode,
   type VerteilerSchluessel,
   istAbrechnungsjahrAbgelaufen,
@@ -584,24 +583,6 @@ describe('objektAdresseZeilen', () => {
     ]);
     expect(objektAdresseZeilen({ plz: '12345', ort: 'Musterstadt' })).toEqual(['12345 Musterstadt']);
     expect(objektAdresseZeilen({})).toEqual([]);
-  });
-});
-
-describe('nachsendeAdresseZeilen', () => {
-  it('trennt an Umbrüchen und Kommas', () => {
-    expect(nachsendeAdresseZeilen('Neue Straße 5\n12345 Neustadt')).toEqual([
-      'Neue Straße 5',
-      '12345 Neustadt',
-    ]);
-    expect(nachsendeAdresseZeilen('Neue Straße 5, 12345 Neustadt')).toEqual([
-      'Neue Straße 5',
-      '12345 Neustadt',
-    ]);
-  });
-
-  it('liefert für Leerwerte eine leere Liste', () => {
-    expect(nachsendeAdresseZeilen(null)).toEqual([]);
-    expect(nachsendeAdresseZeilen('   ')).toEqual([]);
   });
 });
 

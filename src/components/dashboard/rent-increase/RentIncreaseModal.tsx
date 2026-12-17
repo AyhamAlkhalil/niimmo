@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Loader2, TrendingUp, Download, Eye, Save, Info, AlertTriangle, CheckCircle2 } from "lucide-react";
+import { BriefAnschriftFeld, anschriftAusText, useBriefAnschrift } from "@/components/dashboard/korrespondenz/BriefAnschriftFeld";
 import { useToast } from "@/hooks/use-toast";
 import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { useQueryClient } from "@tanstack/react-query";
@@ -96,8 +97,10 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
   const [neueBetriebskosten, setNeueBetriebskosten] = useState("0.00");
   // Leer = alle Mieter neutral beim Namen; „Herr“ als Vorgabe sprach jede Mieterin falsch an
   const [anrede, setAnrede] = useState("");
-  const [mieterAdresse, setMieterAdresse] = useState("");
-  const [mieterPlzOrt, setMieterPlzOrt] = useState("");
+  // Anschrift im Brief, je Zeile (17.12.2026: Korrespondenzanschrift statt des am Komma zerlegten Objekt-Freitexts)
+  const [anschriftText, setAnschriftText] = useState("");
+  const anschriftAbfrage = useBriefAnschrift(contractData?.mietvertrag_id, isOpen, anschriftText, setAnschriftText);
+  const anschriftZeilen = useMemo(() => anschriftAusText(anschriftText), [anschriftText]);
   const [einheitBezeichnung, setEinheitBezeichnung] = useState("WE");
   const [istAngespannt, setIstAngespannt] = useState(false);
   const [angespanntUnbekannt, setAngespanntUnbekannt] = useState(false);
@@ -225,10 +228,6 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       setNeueKaltmiete(contractData.current_kaltmiete.toFixed(2));
       setNeueBetriebskosten(contractData.current_betriebskosten.toFixed(2));
       setAnrede("");
-      setMieterAdresse(contractData.immobilie_adresse?.split(',')[0]?.trim() || '');
-      setMieterPlzOrt(contractData.immobilie_adresse?.includes(',')
-        ? contractData.immobilie_adresse.split(',').slice(1).join(',').trim()
-        : '');
       setEinheitBezeichnung("WE");
       setBegruendungsart("mietspiegel");
       setBegruendungText("");
@@ -260,8 +259,9 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       mieterName: fullName,
       mieterNachname: nachname,
       mieter: mieterList.map(m => ({ vorname: m.vorname, nachname: m.nachname })),
-      mieterAdresse,
-      mieterPlzOrt,
+      mieterAdresse: anschriftZeilen[0] ?? '',
+      mieterPlzOrt: anschriftZeilen.slice(1).join(', '),
+      anschriftZeilen,
       immobilieName: contractData.immobilie_name || '',
       immobilieAdresse: contractData.immobilie_adresse || '',
       einheitBezeichnung,
@@ -275,7 +275,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       begruendungText,
       unterzeichner,
     };
-  }, [contractData, unterzeichner, wirksamAbIso, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
+  }, [contractData, unterzeichner, wirksamAbIso, anrede, anschriftZeilen, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
 
   // Generate PDF preview with debounce
   const regeneratePreview = useCallback(async () => {
@@ -320,7 +320,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
     // Begründung und Vertrag gehören dazu: ohne sie blieb die Begründung (§ 558a) im PDF auf dem alten Stand;
     // wirksamAbIso (aus dem Zugang beim Mieter, 30.11.2026) ändert das Schreiben ebenso
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, contractData?.mietvertrag_id, unterzeichner, wirksamAbIso, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
+  }, [isOpen, contractData?.mietvertrag_id, unterzeichner, wirksamAbIso, anrede, anschriftZeilen, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
 
   // Cleanup
   useEffect(() => {
@@ -839,14 +839,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                       <Input value={einheitBezeichnung} onChange={(e) => setEinheitBezeichnung(e.target.value)} className="h-8 text-sm" />
                     </div>
                   </div>
-                  <div>
-                    <Label className="text-xs">Straße</Label>
-                    <Input value={mieterAdresse} onChange={(e) => setMieterAdresse(e.target.value)} className="h-8 text-sm" />
-                  </div>
-                  <div>
-                    <Label className="text-xs">PLZ / Ort</Label>
-                    <Input value={mieterPlzOrt} onChange={(e) => setMieterPlzOrt(e.target.value)} className="h-8 text-sm" />
-                  </div>
+                  <BriefAnschriftFeld id="erhoehung-anschrift" wert={anschriftText} onChange={setAnschriftText} abfrage={anschriftAbfrage} />
                 </div>
 
                 <Separator />

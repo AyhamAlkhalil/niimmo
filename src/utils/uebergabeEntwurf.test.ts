@@ -241,6 +241,31 @@ describe("Entwurf schreiben und lesen", () => {
   });
 });
 
+describe("neue Anschrift beim Auszug (17.12.2026)", () => {
+  const anschrift = { land: "AT", zusatz: "", strasse: "Ringstraße 1", plz: "1010", ort: "Wien", region: "" };
+
+  it("zählt als Eingabe, das Land allein nicht", () => {
+    expect(hatEingaben({ ...leer(), neueAnschrift: anschrift })).toBe(true);
+    expect(hatEingaben({ ...leer(), neueAnschrift: { ...anschrift, strasse: "", plz: "", ort: " " } })).toBe(false);
+  });
+
+  it("übersteht Schließen und Öffnen", () => {
+    const ablage = new TestAblage();
+    const k = entwurfSchluessel([V1], false);
+    entwurfSchreiben(ablage, k, { ...leer(), neueAnschrift: anschrift }, JETZT);
+    expect(entwurfLesen(ablage, k, [V1], JETZT)?.neueAnschrift).toEqual(anschrift);
+  });
+
+  it("räumt fremde Werte auf und lässt eine leere Anschrift weg", () => {
+    const ablage = new TestAblage();
+    const k = entwurfSchluessel([V1], false);
+    ablage.setItem(k, JSON.stringify({ ...leer(), version: 1, gespeichertAm: JETZT.toISOString(), neueAnschrift: { land: "Österreich", strasse: 5, ort: "Wien" } }));
+    expect(entwurfLesen(ablage, k, [V1], JETZT)?.neueAnschrift).toEqual({ land: "DE", zusatz: "", strasse: "", plz: "", ort: "Wien", region: "" });
+    ablage.setItem(k, JSON.stringify({ ...leer(), version: 1, gespeichertAm: JETZT.toISOString(), neueAnschrift: { land: "DE" } }));
+    expect(entwurfLesen(ablage, k, [V1], JETZT)).not.toHaveProperty("neueAnschrift");
+  });
+});
+
 describe("offener Rückbau im Entwurf", () => {
   const RUECKBAU = {
     historieIds: ["11111111-1111-4111-8111-111111111111"],

@@ -5,6 +5,8 @@
 // Schritt 3 der App aufruft. Die Daten werden geladen wie dort (NebenkostenStep3Abrechnung.tsx, useNebenkostenDaten.ts).
 // Mailadressen und Nachsendeanschriften der Mieter gibt der Server hier nicht heraus.
 
+import { ladeKorrespondenzanschriften } from '../anschriften.ts';
+import type { Korrespondenzanschrift } from '../../_shared/korrespondenzanschrift.ts';
 import { ID, objekt, type Schema } from '../eingabe.ts';
 import { alleZeilen, cent, ergebnis, Fachfehler, genauEine, type Kontext, NUR_ADMIN, ohneIban, type Werkzeug } from '../werkzeug.ts';
 import {
@@ -63,11 +65,13 @@ export interface ObjektDaten {
   festgestellt: FestgestellteVorauszahlung[];
   erhoehungen: { mietvertrag_id: string; wirksam_ab: string; alte_kaltmiete: number | string }[];
   versand: VersandZeile[];
+  /** Nur mit `kontakt`: Korrespondenzanschriften der Mieter (17.12.2026) — wohin das Schreiben geht */
+  korrespondenzanschriften?: Korrespondenzanschrift[];
 }
 
 const MIETER_SPALTEN = 'mieter:mieter_id(vorname, nachname)';
 /** Nur für das Schreiben und den Versand der Abrechnung (bkaSchreiben.ts, 11.12.2026): Adressen wie Schritt 3 */
-const MIETER_SPALTEN_KONTAKT = 'mieter:mieter_id(vorname, nachname, hauptmail, weitere_mails)';
+const MIETER_SPALTEN_KONTAKT = 'mieter:mieter_id(id, vorname, nachname, hauptmail, weitere_mails)';
 
 /**
  * Lädt die Daten eines Objekts für die Jahre `jahre` — dieselben Tabellen und Filter wie Schritt 3. Wachsende Tabellen
@@ -207,6 +211,14 @@ export async function ladeObjektDaten(
     ),
   ]);
 
+  // Wohin das Schreiben geht (17.12.2026): nur für Schreiben und Versand, wie die Mailadressen
+  const korrespondenzanschriften = optionen.kontakt
+    ? await ladeKorrespondenzanschriften(
+        ctx,
+        vertraege.flatMap((v) => (v.mietvertrag_mieter ?? []).map((mm) => mm.mieter?.id ?? '')).filter(Boolean),
+      )
+    : undefined;
+
   return {
     objekt: objektZeile,
     // Fläche als Zahl: Ein Text würde in den Bezugsgrößen verkettet statt addiert
@@ -219,6 +231,7 @@ export async function ladeObjektDaten(
     festgestellt,
     erhoehungen,
     versand,
+    korrespondenzanschriften,
   };
 }
 
@@ -237,6 +250,7 @@ export function eingabeFuerJahr(d: ObjektDaten, jahr: number, heute: Date): Abre
     mietkonto: d.mietkonto.filter((f) => f.sollmonat >= von && f.sollmonat <= bis),
     festgestellt: d.festgestellt.filter((f) => f.monat >= von && f.monat <= bis),
     erhoehungen: d.erhoehungen,
+    korrespondenzanschriften: d.korrespondenzanschriften,
     heute,
   };
 }

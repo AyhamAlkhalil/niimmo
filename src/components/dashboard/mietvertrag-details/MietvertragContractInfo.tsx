@@ -21,6 +21,7 @@ import { kurzName } from "@/utils/benutzerName";
 import { versandZeileText, type MahnungVersandZeile } from "@/utils/mahnungVersand";
 import { MieterhoehungVereinbartZeile } from "@/components/dashboard/rent-increase/MieterhoehungVereinbartZeile";
 import { IndexmieteRechner, type IndexmieteRechnerVertrag } from "@/components/dashboard/rent-increase/IndexmieteRechner";
+import { MieterPostanschrift } from "@/components/dashboard/korrespondenz/MieterPostanschrift";
 
 // mahnung_versand (Migration 20261028143000) steht erst nach dem Neuerzeugen in types.ts — bis dahin ohne Tabellentyp
 const mahnungVersandTabelle = () => (supabase as unknown as SupabaseClient).from("mahnung_versand");
@@ -70,9 +71,9 @@ interface MietvertragContractInfoProps {
   isGlobalEditMode?: boolean;
   editedValues?: Record<string, any>;
   onUpdateEditedValue?: (key: string, value: any) => void;
-  editingMietvertrag: 'kaltmiete' | 'betriebskosten' | 'neue_anschrift' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe' | null;
-  onEditMietvertrag: (field: 'kaltmiete' | 'betriebskosten' | 'neue_anschrift' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe', value: string) => void;
-  onStartEdit: (field: 'kaltmiete' | 'betriebskosten' | 'neue_anschrift' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe') => void;
+  editingMietvertrag: 'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe' | null;
+  onEditMietvertrag: (field: 'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe', value: string) => void;
+  onStartEdit: (field: 'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe') => void;
   onCancelEdit: () => void;
   formatDatum: (datum: string) => string;
   formatBetrag: (betrag: number) => string;
@@ -484,27 +485,6 @@ export function MietvertragContractInfo({
                 </div>
               )}
             </div>
-
-            {/* Neue Anschrift for terminated */}
-            {(vertrag.status === 'beendet' || vertrag.status === 'gekuendigt') && (
-              <MietvertragEditableField
-                label="Neue Anschrift"
-                value={isGlobalEditMode && editedValues.neue_anschrift !== undefined ? editedValues.neue_anschrift : (vertrag.neue_anschrift || '')}
-                isEditing={isGlobalEditMode || editingMietvertrag === 'neue_anschrift'}
-                onEdit={() => !isGlobalEditMode && onStartEdit('neue_anschrift')}
-                onValueChange={isGlobalEditMode ? (raw) => onUpdateEditedValue?.('neue_anschrift', raw) : undefined}
-                onSave={(value) => {
-                  if (isGlobalEditMode) onUpdateEditedValue?.('neue_anschrift', value);
-                  else onEditMietvertrag('neue_anschrift', value);
-                }}
-                onCancel={onCancelEdit}
-                type="textarea"
-                className="text-muted-foreground"
-                placeholder="Straße, PLZ Ort"
-                hideEditButton={false}
-                isGlobalEditMode={isGlobalEditMode}
-              />
-            )}
           </div>
 
           {/* RIGHT: Tenant Info - compact & copyable */}
@@ -635,6 +615,20 @@ export function MietvertragContractInfo({
                         )}
                       </div>
                     )}
+
+                    {/* Postanschrift (17.12.2026): wohin Schreiben gehen — nach dem Auszug die Korrespondenzanschrift */}
+                    <MieterPostanschrift
+                      vertragId={vertrag.id}
+                      mieter={{
+                        id: m.id,
+                        name: `${m.vorname || ''} ${m.nachname || ''}`.trim() || m.firmenname || 'Mieter',
+                        strasse: m.strasse,
+                        hausnummer: m.hausnummer,
+                        plz: m.plz,
+                        ort: m.ort,
+                      }}
+                      nurLesen={isGlobalEditMode}
+                    />
                   </div>
                 ))}
               </div>

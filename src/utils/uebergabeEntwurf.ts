@@ -38,6 +38,11 @@ export interface UebergabeEingaben {
   unterschriftMieter: string | null;
   versorgerAuswahl: string[];
   mieterEmails: Record<string, string>;
+  /**
+   * Beim Auszug: neue Anschrift der Mieter (seit 17.12.2026). Wird beim Speichern als Korrespondenzanschrift ab dem
+   * Übergabetag hinterlegt und steht im Protokoll. Felder wie AnschriftFormular (AnschriftWerte).
+   */
+  neueAnschrift?: { land: string; zusatz: string; strasse: string; plz: string; ort: string; region: string };
   /** Schritt des Ablaufs, an dem zuletzt gearbeitet wurde — „geht an derselben Stelle weiter" */
   schritt?: string;
   /** Reste eines abgebrochenen Speicherns, die beim nächsten Öffnen zurückgenommen werden (seit 23.10.2026) */
@@ -97,6 +102,7 @@ export function hatEingaben(e: UebergabeEingaben): boolean {
     !!e.unterschriftVermieter ||
     !!e.unterschriftMieter ||
     e.versorgerAuswahl.length > 0 ||
+    (!!e.neueAnschrift && [e.neueAnschrift.zusatz, e.neueAnschrift.strasse, e.neueAnschrift.plz, e.neueAnschrift.ort, e.neueAnschrift.region].some((x) => x.trim() !== "")) ||
     // Sonst fiele der Entwurf samt dem noch offenen Rückbau weg
     !!e.offenerRueckbau
   );
@@ -180,6 +186,17 @@ export function entwurfLesen(
   for (const [id, mail] of Object.entries(emailsRoh)) {
     if (typeof mail === "string") mieterEmails[id] = mail;
   }
+  const anschriftRoh = objekt(r.neueAnschrift);
+  const neueAnschrift = {
+    // Nur ein Ländercode aus zwei Buchstaben — ein fremder Wert ließe die Länderauswahl leer stehen
+    land: /^[A-Z]{2}$/.test(text(anschriftRoh.land)) ? text(anschriftRoh.land) : "DE",
+    zusatz: text(anschriftRoh.zusatz).slice(0, 120),
+    strasse: text(anschriftRoh.strasse).slice(0, 120),
+    plz: text(anschriftRoh.plz).slice(0, 12),
+    ort: text(anschriftRoh.ort).slice(0, 120),
+    region: text(anschriftRoh.region).slice(0, 60),
+  };
+  const anschriftDa = [neueAnschrift.zusatz, neueAnschrift.strasse, neueAnschrift.plz, neueAnschrift.ort, neueAnschrift.region].some((x) => x.trim());
   const datum = text(r.uebergabeDatum);
   const datumGueltig = /^\d{4}-\d{2}-\d{2}$/.test(datum) && isValid(parse(datum, "yyyy-MM-dd", new Date()));
 
@@ -202,6 +219,7 @@ export function entwurfLesen(
     unterschriftMieter: unterschrift(r.unterschriftMieter),
     versorgerAuswahl: textListe(r.versorgerAuswahl),
     mieterEmails,
+    ...(anschriftDa ? { neueAnschrift } : {}),
     ...(text(r.schritt) ? { schritt: text(r.schritt) } : {}),
     ...(rueckbauLesen(r.offenerRueckbau) ? { offenerRueckbau: rueckbauLesen(r.offenerRueckbau)! } : {}),
   };

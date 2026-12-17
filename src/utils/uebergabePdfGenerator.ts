@@ -86,6 +86,12 @@ export interface UebergabePdfData {
     };
   }>;
 
+  /**
+   * Beim Auszug: die neue Anschrift der Mieter, wie sie in der Übergabe angegeben wurde (Zeilen, seit 17.12.2026).
+   * Steht im Protokoll, das beide unterschreiben — Beleg, wohin die Betriebskostenabrechnung und die Kaution gehen.
+   */
+  neueAnschrift?: string[];
+
   protokollNotizen: string;
   /** Fotos zum Wohnungszustand aus dem Notizen-Bereich */
   notizenFotos?: PdfImage[];
@@ -180,6 +186,7 @@ export async function generateUebergabePdf(roh: UebergabePdfData, mittel: Protok
     immobilieAdresse: pdfText(roh.immobilieAdresse),
     mietsache: roh.mietsache ? pdfText(roh.mietsache) : roh.mietsache,
     protokollNotizen: pdfText(roh.protokollNotizen),
+    neueAnschrift: roh.neueAnschrift?.map((z) => pdfText(z)).filter((z) => z.trim()),
     einheiten: roh.einheiten.map((e) => ({
       ...e,
       name: pdfText(e.name),
@@ -216,6 +223,15 @@ function zeichnen(data: UebergabePdfData, schrift: Vertragsschrift | null, logo:
 
   let y = kopf(doc, layout, data);
   y = schluessel(doc, layout, data, y + 2 * ABSTAND);
+  if (!data.isEinzug && data.neueAnschrift && data.neueAnschrift.length > 0) {
+    y = layout.umbruch(y + 2 * ABSTAND, UEBERSCHRIFT_HOEHE + data.neueAnschrift.length * ZEILE);
+    y = layout.ueberschrift('Neue Anschrift der Mieter', y);
+    layout.schrift();
+    data.neueAnschrift.forEach((z) => {
+      doc.text(z, RAND, y);
+      y += ZEILE;
+    });
+  }
 
   const mehrere = data.einheiten.length > 1;
   // Gemessen in der Schrift, in der der Titel steht (fett) — Review 12.11.2026

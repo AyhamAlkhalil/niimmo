@@ -119,6 +119,7 @@ Browser geschlossen ist.
 | `app_benutzer` | `aktiv`, `darf_aufgaben`, `funktion` | Personen **ohne** Login-Konto, für Zuweisung und Erwähnung |
 | `zaehlerstand_historie` | `quelle` | Freitext ohne Enum — dieselbe Herkunft steht in zwei Schreibweisen |
 | `immobilien` | `ist_angespannt` | steuert Kappungsgrenze und Mietpreisbremse |
+| `mieter_korrespondenzanschriften` | `gueltig_ab`, `anlass` (`auszug`, `nachtrag`, `altbestand`), `land`, `mietvertrag_id` | seit 17.12.2026: Postanschrift je Mieter ab einem Tag, In- und Ausland; Schreiben nehmen die am Briefdatum geltende (`_shared/korrespondenzanschrift.ts`). Löst `mietvertrag.neue_anschrift` ab |
 
 ## 3. Doppelte Wahrheiten
 
@@ -132,6 +133,7 @@ Stellen, an denen dieselbe Aussage mehrfach gespeichert ist und auseinanderlaufe
 | Betriebskosten | `betriebskosten`, `betriebskosten_positionen` | `betriebskosten` | Summengleichheit nur beim PDF-Druck geprüft |
 | Kaution | `kaution_betrag`, `kaution_ist`, `kaution_status` | Beträge | Status wird nie nachgezogen |
 | Objektanschrift | `adresse` (Freitext), atomare Felder | atomare Felder | Freitext wird weiterhin angezeigt und exportiert |
+| Anschrift nach dem Auszug | `mieter_korrespondenzanschriften`, `mietvertrag.neue_anschrift` (Freitext) | Tabelle | Freitext am 17.12.2026 übernommen (2 Verträge), nicht mehr beschreibbar; nur noch Rückfall nach dem Auszug |
 | Verteilerschlüssel | `nebenkostenarten`, Code-Katalog, `einheiten.verteilerschluessel_*` | `nebenkostenarten` | zwei Kaskaden wortgleich dupliziert, Einheitenfelder tot |
 
 ## 4. Ungenutzte Schemateile

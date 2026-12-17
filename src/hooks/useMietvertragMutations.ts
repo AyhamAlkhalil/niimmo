@@ -48,7 +48,7 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
 
   // Per-field editing state
   const [editingKaution, setEditingKaution] = useState<'soll' | 'ist' | null>(null);
-  const [editingMietvertrag, setEditingMietvertrag] = useState<'kaltmiete' | 'betriebskosten' | 'neue_anschrift' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe' | null>(null);
+  const [editingMietvertrag, setEditingMietvertrag] = useState<'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe' | null>(null);
   const [editingMeter, setEditingMeter] = useState<string | null>(null);
   const [editingMeterNumber, setEditingMeterNumber] = useState<string | null>(null);
 
@@ -168,7 +168,7 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
     }
   };
 
-  const handleEditMietvertrag = async (field: 'kaltmiete' | 'betriebskosten' | 'neue_anschrift' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe', value: string) => {
+  const handleEditMietvertrag = async (field: 'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe', value: string) => {
     try {
       // Handle mahnstufe
       // Die Mahnstufe darf hier nur gesenkt werden. Erhöht wird sie ausschliesslich
@@ -268,20 +268,6 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
         return;
       }
 
-      // Handle neue_anschrift
-      if (field === 'neue_anschrift') {
-        const { error } = await supabase.from('mietvertrag').update({ [field]: value.trim() }).eq('id', vertragId);
-        if (error) throw error;
-        toast({ title: "Aktualisiert", description: "Neue Anschrift wurde erfolgreich aktualisiert." });
-        setEditingMietvertrag(null);
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', vertragId] }),
-          invalidateObjektansicht(),
-          queryClient.invalidateQueries({ queryKey: ['immobilien'] }),
-        ]);
-        return;
-      }
-
       // Handle numeric fields (kaltmiete, betriebskosten, ruecklastschrift_gebuehr)
       // Abnahmeprüfung 30.11.2026 (3.4): parseFloat las „1.200“ still als 1,20 €. Ein mehrdeutiger Betrag wird
       // abgelehnt statt geraten, wie in der Gesamtbearbeitung; ein leeres Feld ist hier kein Betrag.
@@ -302,7 +288,7 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
       }
       await saveNumericField(field, numericValue);
     } catch (error) {
-      const fieldName = field === 'kaltmiete' ? 'Kaltmiete' : field === 'betriebskosten' ? 'Betriebskosten' : field === 'neue_anschrift' ? 'Neue Anschrift' : 'Rücklastschrift-Gebühr';
+      const fieldName = field === 'kaltmiete' ? 'Kaltmiete' : field === 'betriebskosten' ? 'Betriebskosten' : 'Rücklastschrift-Gebühr';
       toast({ title: "Fehler", description: `${fieldName} konnte nicht aktualisiert werden.`, variant: "destructive" });
     }
   };
@@ -531,7 +517,6 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
       betriebskosten: mietfeldVorbelegung('betriebskosten', vertrag?.betriebskosten),
       anzahl_personen: vertrag?.anzahl_personen ?? null,
       ruecklastschrift_gebuehr: mietfeldVorbelegung('ruecklastschrift_gebuehr', vertrag?.ruecklastschrift_gebuehr),
-      neue_anschrift: vertrag?.neue_anschrift || '',
       bankkonto_mieter: vertrag?.bankkonto_mieter || '',
       // Bis 26.10.2026 `|| 0`: Eine leere Kaution wurde beim nächsten Speichern zu 0
       kaution_betrag: vertrag?.kaution_betrag ?? null,
@@ -642,7 +627,7 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
       }
 
       const mietvertragFields = [
-        'start_datum', 'ende_datum', 'anzahl_personen', 'neue_anschrift', 'bankkonto_mieter',
+        'start_datum', 'ende_datum', 'anzahl_personen', 'bankkonto_mieter',
       ];
 
       mietvertragFields.forEach(field => {

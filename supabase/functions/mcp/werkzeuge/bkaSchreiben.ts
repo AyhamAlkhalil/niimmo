@@ -15,6 +15,7 @@
 // entsteht auf dem Briefbogen nach der aktiven Fassung, mit wählbarem Unterzeichner, einem Zusatztext und weiteren
 // Anlagen für dieses eine Schreiben.
 
+import { quelleText } from '../../_shared/korrespondenzanschrift.ts';
 import { mitTextaufnahme, type Unterzeichner } from '../../_shared/briefbogen.ts';
 import { BKA_KATALOG, BKA_SCHLUESSEL } from '../../_shared/bkaVorlage.ts';
 import { berechneNebenkostenabrechnung, mieterNamenText, type MieterAbrechnung, type NebenkostenAbrechnung } from '../../_shared/nebenkostenAbrechnung.ts';
@@ -172,7 +173,10 @@ function anzeige(x: Entwurf) {
     objekt: x.d.objekt.name,
     empfaenger: daten.empfaengerName,
     anschrift: daten.empfaengerAdresse,
-    nachsendeanschrift: !!x.d.vertraege.find((v) => v.id === a.mietvertragId)?.neue_anschrift?.trim(),
+    // Woher die Anschrift kommt (17.12.2026): Korrespondenzanschrift, Mietsache — nach Auszug ohne neue Anschrift „fehlt“
+    anschrift_herkunft: a.empfaenger ? quelleText(a.empfaenger) : 'Anschrift der Mietsache',
+    anschrift_hinweise: a.empfaenger?.hinweise ?? [],
+    neue_anschrift_fehlt: a.empfaenger?.fehlt ?? false,
     einheit: daten.einheitBezeichnung,
     briefdatum: daten.abrechnungsDatum,
     abrechnungszeitraum: `${daten.abrechnungszeitraumVon} – ${daten.abrechnungszeitraumBis}`,

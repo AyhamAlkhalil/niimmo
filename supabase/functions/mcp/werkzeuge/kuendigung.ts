@@ -7,6 +7,7 @@
 // Kündigung von Wohnraum braucht die Schriftform (§ 568 Abs. 1 BGB): Versendet wird nichts — das Schreiben geht
 // unterschrieben per Bote oder Einschreiben raus. Fristlos wegen Zahlungsverzug bleibt bei der Mahnung (Stufe 3).
 
+import { anschriftAngaben } from '../anschriften.ts';
 import { anredeAusDatenbank } from '../../_shared/kuendigungsbestaetigung.ts';
 import { kuendigungSetzen, type KuendigungPdfData, type KuendigungsTyp } from '../../_shared/kuendigungSchreiben.ts';
 import { istIsoTag, mietartFuerFrist, ueberlassungsbeginn, type Mietart } from '../../_shared/kuendigungsfristen.ts';
@@ -160,6 +161,7 @@ async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entw
     mieter: empfaenger.mieter,
     mieterAdresse: empfaenger.strasse,
     mieterPlzOrt: empfaenger.plzOrt,
+    anschriftZeilen: empfaenger.zeilen,
     einheitBezeichnung: mietsache,
     immobilieAdresse: akte.immobilie ? anschrift(akte.immobilie) : '',
     vertragStart: briefDatum(vertragVom),
@@ -211,6 +213,7 @@ async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entw
           : `Status „gekündigt“, Vertragsende ${briefDatum(vertragsende)} (letzter Monat anteilig).`
         : null,
       unterzeichner: unterzeichner.unterschrift,
+      ...anschriftAngaben(empfaenger.wahl),
       anrede: empfaenger.anrede || (empfaenger.mieter.length > 1 ? 'alle Mieter beim Namen' : 'neutral beim Namen'),
       ...(akte.mieter.length === 1 && !e.anrede && anredeAusDatenbank(akte.mieter[0]?.anrede) === 'ohne'
         ? { hinweis_anrede: 'Am Mieter ist keine Anrede hinterlegt — mit anrede Herr/Frau setzen, falls gewünscht.' }

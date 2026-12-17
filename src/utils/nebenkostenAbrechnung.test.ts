@@ -181,4 +181,44 @@ describe('berechneNebenkostenabrechnung', () => {
     expect(voll.sperrgruende).toEqual([]);
     expect(voll.abrechnungen.map((a) => a.kostenAnteilGesamt)).toEqual([600, 200, 100]);
   });
+
+  // 17.12.2026: Die Abrechnung geht an die Korrespondenzanschrift am Briefdatum — ausgezogene Mieter bekamen sie
+  // vorher an die Mietsache, sofern niemand den Freitext „Neue Anschrift“ am Vertrag gepflegt hatte
+  it('adressiert ausgezogene Mieter an ihre neue Anschrift und markiert eine fehlende', () => {
+    const mieter = (id: string) => [{ mieter: { id, vorname: 'Anna', nachname: 'Muster', hauptmail: null } }];
+    const vertraege = [
+      vertrag('v1', 'e1', { ende_datum: '2025-06-30', mietvertrag_mieter: mieter('m1') }),
+      vertrag('v2', 'e2', { ende_datum: '2025-08-31', mietvertrag_mieter: mieter('m2') }),
+    ];
+    const r = berechneNebenkostenabrechnung(eingabe({
+      vertraege,
+      briefdatum: '2026-06-01',
+      korrespondenzanschriften: [
+        { mieter_id: 'm1', gueltig_ab: '2025-07-01', strasse: 'Ringstraße 1', plz: '1010', ort: 'Wien', land: 'AT' },
+      ],
+    }));
+    const v1 = r.abrechnungen.find((a) => a.mietvertragId === 'v1')!;
+    const v2 = r.abrechnungen.find((a) => a.mietvertragId === 'v2')!;
+    expect(v1.empfaengerAdresse).toEqual(['Ringstraße 1', '1010 Wien', 'ÖSTERREICH']);
+    expect(v1.empfaenger).toMatchObject({ quelle: 'korrespondenz', fehlt: false });
+    // Ohne neue Anschrift: die Mietsache als letzte bekannte Anschrift, aber deutlich als fehlend markiert
+    expect(v2.empfaengerAdresse).toEqual(['Hauptstraße 1', '30159 Hannover']);
+    expect(v2.empfaenger).toMatchObject({ quelle: 'mietsache', fehlt: true, ausgezogen: true });
+    // Leerstand hat keinen Empfänger
+    expect(r.abrechnungen.filter((a) => a.isLeerstand).every((a) => a.empfaenger === null)).toBe(true);
+  });
+
+  it('eine Anschrift, die erst nach dem Briefdatum gilt, ändert eine schon erstellte Abrechnung nicht', () => {
+    const v = vertrag('v1', 'e1', { ende_datum: '2025-06-30', mietvertrag_mieter: [{ mieter: { id: 'm1', vorname: 'A', nachname: 'B', hauptmail: null } }] });
+    const anschriften = [{ mieter_id: 'm1', gueltig_ab: '2026-07-01', strasse: 'Weg 1', plz: '29221', ort: 'Celle', land: 'DE' }];
+    const damals = berechneNebenkostenabrechnung(eingabe({ vertraege: [v], briefdatum: '2026-06-01', korrespondenzanschriften: anschriften }));
+    expect(damals.abrechnungen[0].empfaengerAdresse).toEqual(['Hauptstraße 1', '30159 Hannover']);
+    const spaeter = berechneNebenkostenabrechnung(eingabe({ vertraege: [v], briefdatum: '2026-07-01', korrespondenzanschriften: anschriften }));
+    expect(spaeter.abrechnungen[0].empfaengerAdresse).toEqual(['Weg 1', '29221 Celle']);
+  });
+
+  it('sperrt, wenn die Korrespondenzanschriften nicht geladen werden konnten', () => {
+    const r = berechneNebenkostenabrechnung(eingabe({ ladefehler: { korrespondenz: true } }));
+    expect(r.sperrgruende.join(' ')).toMatch(/Korrespondenzanschriften der Mieter konnten nicht geladen werden/);
+  });
 });

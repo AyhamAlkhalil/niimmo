@@ -15,6 +15,7 @@ import { Separator } from "@/components/ui/separator";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Loader2, AlertTriangle, Download, Mail, Mailbox, Send, ArrowLeft, FileText, Eye, RefreshCw, Plus, Trash2 } from "lucide-react";
+import { BriefAnschriftFeld, anschriftAusText, useBriefAnschrift } from "@/components/dashboard/korrespondenz/BriefAnschriftFeld";
 import { useToast } from "@/hooks/use-toast";
 import { useUnterzeichnerWahl } from "@/hooks/useUnterzeichnerWahl";
 import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
@@ -223,8 +224,8 @@ export function MahnungErstellungModal({
   const versandEmpfaenger = useMemo(() => empfaengerDerAuswahl(ausgewaehlt, adressen), [ausgewaehlt, adressen]);
   // Leer = alle Mieter neutral beim Namen; „Herr“ als Vorgabe sprach jede Mieterin falsch an
   const [anrede, setAnrede] = useState<string>("");
-  const [mieterAdresse, setMieterAdresse] = useState<string>("");
-  const [mieterPlzOrt, setMieterPlzOrt] = useState<string>("");
+  // Anschrift im Brief, je Zeile (17.12.2026: Korrespondenzanschrift statt des am Komma zerlegten Objekt-Freitexts)
+  const [anschriftText, setAnschriftText] = useState<string>("");
   const [einheitBezeichnung, setEinheitBezeichnung] = useState<string>("");
   const [gesamtRueckstand, setGesamtRueckstand] = useState<string>("0.00");
   
@@ -253,6 +254,8 @@ export function MahnungErstellungModal({
 
   // Unterschreibt, wer angemeldet ist; Buchhaltung und Entwicklung wählen. Ohne Wahl entsteht kein Schreiben.
   const { unterzeichner, unterzeichnerId, setUnterzeichnerId } = useUnterzeichnerWahl(isOpen);
+  const anschriftAbfrage = useBriefAnschrift(contractData?.mietvertrag_id, isOpen, anschriftText, setAnschriftText);
+  const anschriftZeilen = useMemo(() => anschriftAusText(anschriftText), [anschriftText]);
 
   // Reset when modal opens
   useEffect(() => {
@@ -281,10 +284,6 @@ export function MahnungErstellungModal({
       setSendungsnummer('');
       setAngebotVerworfen(false);
       setAnrede("");
-      setMieterAdresse(contractData.immobilie_adresse?.split(',')[0]?.trim() || '');
-      setMieterPlzOrt(contractData.immobilie_adresse?.includes(',') 
-        ? contractData.immobilie_adresse.split(',').slice(1).join(',').trim() 
-        : '');
       setEinheitBezeichnung("WE");
       
       // Je Schreiben dieser Mahnfolge einschließlich des jetzigen (Miete ist kalendermäßig fällig,
@@ -427,8 +426,9 @@ export function MahnungErstellungModal({
       mieterName: firstName,
       mieterNachname: nachname,
       mieter: mieterList.map(m => ({ vorname: m.vorname, nachname: m.nachname })),
-      mieterAdresse,
-      mieterPlzOrt,
+      mieterAdresse: anschriftZeilen[0] ?? '',
+      mieterPlzOrt: anschriftZeilen.slice(1).join(', '),
+      anschriftZeilen,
       einheitBezeichnung,
       immobilieAdresse: contractData.immobilie_adresse || '',
       vertragStart,
@@ -454,7 +454,7 @@ export function MahnungErstellungModal({
       freitext: useFreitext ? freitext : undefined,
       unterzeichner,
     };
-  }, [contractData, unterzeichner, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung,
+  }, [contractData, unterzeichner, anrede, anschriftZeilen, einheitBezeichnung,
       betraege, anzahlMonatsmieten, verzugszinsenDetails, postenZeilen, pruefung, mietanteil,
       anzahlMahnschreiben, mahnkostenGesamt,
       zahlungsfristTage, raeumungsfristTage, uebergabeDatum, mahnstufe, useFreitext, freitext]);
@@ -1250,14 +1250,7 @@ export function MahnungErstellungModal({
                           </SelectContent>
                         </Select>
                       </div>
-                      <div>
-                        <Label className="text-xs">Straße</Label>
-                        <Input value={mieterAdresse} onChange={(e) => setMieterAdresse(e.target.value)} className="mt-1 h-9" />
-                      </div>
-                      <div>
-                        <Label className="text-xs">PLZ + Ort</Label>
-                        <Input value={mieterPlzOrt} onChange={(e) => setMieterPlzOrt(e.target.value)} className="mt-1 h-9" />
-                      </div>
+                      <BriefAnschriftFeld id="mahnung-anschrift" wert={anschriftText} onChange={setAnschriftText} abfrage={anschriftAbfrage} />
                       <div>
                         <Label className="text-xs">Einheit-Bezeichnung (z.B. WE 3)</Label>
                         <Input value={einheitBezeichnung} onChange={(e) => setEinheitBezeichnung(e.target.value)} className="mt-1 h-9" />

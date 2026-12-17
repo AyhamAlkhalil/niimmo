@@ -14,6 +14,7 @@
 // Jeder Schreibvorgang an Vorlagen braucht das Recht vorlagen_pflegen (ki_rechte); die Datenbank setzt es selbst noch
 // einmal durch (Trigger schreibvorlagen_ki_recht). Ein Schreiben ablegen braucht dokumente_ablegen (legeSchreibenAb).
 
+import { anschriftAngaben, type AnschriftWahl } from '../anschriften.ts';
 import { mitTextaufnahme, type Unterzeichner } from '../../_shared/briefbogen.ts';
 import { BKA_KATALOG, BKA_SCHLUESSEL } from '../../_shared/bkaVorlage.ts';
 import { EIGEN_KATALOG, eigenesSchreiben, eigenesSchreibenSetzen, type EigenesSchreibenDaten } from '../../_shared/eigenesSchreiben.ts';
@@ -657,6 +658,8 @@ interface BriefEntwurf {
   unterzeichner: Unterzeichner;
   ablage: { vertragId?: string; immobilieId?: string };
   weitereAnlagen: string[];
+  /** Am Vertrag: woher die Anschrift kommt (Korrespondenzanschrift, Mietsache, nach Auszug fehlend; 17.12.2026) */
+  anschriftWahl: AnschriftWahl | null;
 }
 
 async function briefEntwerfen(e: Record<string, unknown>, ctx: Kontext, version?: unknown): Promise<BriefEntwurf> {
@@ -675,6 +678,7 @@ async function briefEntwerfen(e: Record<string, unknown>, ctx: Kontext, version?
 
   let daten: EigenesSchreibenDaten;
   let ablage: BriefEntwurf['ablage'];
+  let anschriftWahl: AnschriftWahl | null = null;
   if (vertragId) {
     if (typeof e.empfaenger_name === 'string') throw new Fachfehler('empfaenger_name gibt es nur ohne Vertrag; am Vertrag gehen Schreiben an dessen Mieter.');
     const akte = await ladeVertragsakte(ctx, vertragId);
@@ -686,7 +690,7 @@ async function briefEntwerfen(e: Record<string, unknown>, ctx: Kontext, version?
       empfaenger: {
         anschrift: anschriftZeile || undefined,
         name: empfaenger.mieter.map((m) => `${m.vorname} ${m.nachname}`.trim()),
-        zeilen: [empfaenger.strasse, empfaenger.plzOrt],
+        zeilen: empfaenger.zeilen,
         gruss,
       },
       vertrag: {
@@ -707,6 +711,7 @@ async function briefEntwerfen(e: Record<string, unknown>, ctx: Kontext, version?
       felder,
     };
     ablage = { vertragId };
+    anschriftWahl = empfaenger.wahl;
   } else {
     if (typeof e.immobilie_id !== 'string') throw new Fachfehler('Ohne Vertrag bitte immobilie_id angeben — unter diesem Objekt wird das Schreiben abgelegt.');
     const objektZeile = genauEine<ImmobilieZeile>(await ctx.db.from('immobilien').select(IMMOBILIE_SPALTEN).eq('id', e.immobilie_id).maybeSingle(), 'Objekt');
@@ -731,7 +736,14 @@ async function briefEntwerfen(e: Record<string, unknown>, ctx: Kontext, version?
     unterzeichner,
     ablage,
     weitereAnlagen,
+    anschriftWahl,
   };
+}
+
+/** Herkunft und Hinweise der Anschrift für Vorschau und Ablage — die Anschrift selbst steht schon unter empfaenger */
+function anschriftHinweise(w: AnschriftWahl) {
+  const { anschrift_herkunft, anschrift_hinweise, neue_anschrift_fehlt } = anschriftAngaben(w);
+  return { anschrift_herkunft, anschrift_hinweise, neue_anschrift_fehlt };
 }
 
 /** Setzt das PDF und zeichnet den gedruckten Text auf */
@@ -768,6 +780,7 @@ const briefVorschau: Werkzeug = {
       vorlage: b.fassung,
       unterzeichner: b.unterzeichner.unterschrift,
       empfaenger: { name: b.daten.empfaenger.name, anschrift: b.daten.empfaenger.zeilen },
+      ...(b.anschriftWahl ? anschriftHinweise(b.anschriftWahl) : {}),
       ablage: b.ablage.vertragId ? 'am Mietvertrag' : 'am Objekt',
       kategorie: b.vorlage.kategorie ?? 'Schriftverkehr',
       seiten: gesetzt.seiten.length,
@@ -808,6 +821,8 @@ const briefAblegen: Werkzeug = {
       link: await linkZu(ctx, ablage.pfad),
       vorlage: { schluessel: b.fassung.schluessel, version: b.fassung.version },
       seiten: gesetzt.seiten.length,
+      // Auch hier: „neue Anschrift fehlt“ soll nicht nur in der Vorschau stehen (Review 17.12.2026)
+      ...(b.anschriftWahl ? anschriftHinweise(b.anschriftWahl) : {}),
       hinweis: 'Abgelegt unter Dokumente; versendet ist nichts.',
     };
   },

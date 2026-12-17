@@ -3,6 +3,7 @@
 
 import type { ServerBeschreibung } from './protokoll.ts';
 import type { Werkzeug } from './werkzeug.ts';
+import { ANSCHRIFTEN_WERKZEUGE } from './werkzeuge/anschriften.ts';
 import { BESTAND_WERKZEUGE } from './werkzeuge/bestand.ts';
 import { BKA_SCHREIBEN_WERKZEUGE } from './werkzeuge/bkaSchreiben.ts';
 import { HOCHLADE_WERKZEUGE } from './werkzeuge/hochladen.ts';
@@ -27,6 +28,7 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...ZAHLUNGS_WERKZEUGE,
   ...VERTRAGS_WERKZEUGE,
   ...PFLEGE_WERKZEUGE,
+  ...ANSCHRIFTEN_WERKZEUGE,
   ...VERWALTUNGS_WERKZEUGE,
   ...HOCHLADE_WERKZEUGE,
   ...VERTRAGSDOKUMENT_WERKZEUGE,
@@ -58,7 +60,9 @@ export const SERVER: ServerBeschreibung = {
   // send-nebenkostenabrechnung) und Kündigung durch den Vermieter (Vorschau mit Freigabe-Code, aussprechen)
   // 1.9.0 am 16.12.2026: Schreibvorlagen (Text der Betriebskostenabrechnung, eigene Vorlagen wie die
   // Vermieterbescheinigung) als Entwurf bearbeiten und aktivieren; eigene Schreiben erstellen und ablegen
-  version: '1.9.0',
+  // 1.10.0 am 17.12.2026: Korrespondenzanschriften (Post an ausgezogene Mieter, In- und Ausland) anzeigen, hinterlegen,
+  // korrigieren, entfernen; alle Schreiben wählen die Anschrift danach
+  version: '1.10.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -104,6 +108,11 @@ export const SERVER: ServerBeschreibung = {
     '  keine Vorlage gibt, als eigene Vorlage anlegen (inhalt mit art „eigen“ und eigenen Feldern) und mit brief_vorschau',
     '  und brief_ablegen erstellen — nie außerhalb nachbauen. Was nur ein Schreiben betrifft (Grundlage der Kosten, weitere',
     '  Anlagen), gehört in zusatztext und weitere_anlagen, nicht in die Vorlage.',
+    '- Anschriften: Die Mietsache (Objekt) und die Anschrift bei Vertragsschluss (mieter_aendern, steht im Mietvertrag)',
+    '  bleiben, wie sie sind. Wohin Post nach dem Auszug geht, ist die Korrespondenzanschrift: mieter_anschriften_anzeigen,',
+    '  korrespondenzanschrift_hinterlegen (ab gueltig_ab, auch im Ausland), korrigieren nur bei Tippfehlern. Jedes',
+    '  Schreiben wählt die am Briefdatum geltende Anschrift; meldet eine Vorschau neue_anschrift_fehlt, den Nutzer nach',
+    '  der neuen Anschrift fragen, statt an die Mietsache zu schreiben. Erstellte Schreiben ändern sich dadurch nie.',
     '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',
     '- Schreiben (Mieterhöhungsverlangen, Mahnung, Kündigungsbestätigung) erstellt Claude im Briefbogen der App: erst',
     '  …_vorschau zeigen (Eckdaten, Sperren, Hinweise, gedruckter Text — den Brieftext im Chat wiedergeben), dann nach',

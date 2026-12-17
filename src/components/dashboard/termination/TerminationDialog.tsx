@@ -13,6 +13,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Card, CardContent } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Loader2, AlertTriangle, Download, FileText, Eye, RefreshCw, Upload, X, Calendar, CalendarCheck, Check, FileCheck, Info } from "lucide-react";
+import { BriefAnschriftFeld, anschriftAusText, useBriefAnschrift } from "@/components/dashboard/korrespondenz/BriefAnschriftFeld";
 import { useToast } from "@/hooks/use-toast";
 import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { supabase } from "@/integrations/supabase/client";
@@ -105,14 +106,16 @@ export const TerminationDialog = ({
   const [zugangMieter, setZugangMieter] = useState("");
   const [bemerkungen, setBemerkungen] = useState("");
   const [anrede, setAnrede] = useState("Herr");
-  const [mieterAdresse, setMieterAdresse] = useState("");
-  const [mieterPlzOrt, setMieterPlzOrt] = useState("");
+  // Anschrift im Brief, je Zeile (17.12.2026: Korrespondenzanschrift statt des am Komma zerlegten Objekt-Freitexts)
+  const [anschriftText, setAnschriftText] = useState("");
   const [einheitBezeichnung, setEinheitBezeichnung] = useState("");
   const [useFreitext, setUseFreitext] = useState(false);
   const [freitext, setFreitext] = useState("");
 
   // Unterschreibt, wer angemeldet ist; Buchhaltung und Entwicklung wählen. Ohne Wahl entsteht kein Schreiben.
   const { unterzeichner, unterzeichnerId, setUnterzeichnerId } = useUnterzeichnerWahl(isOpen);
+  const anschriftAbfrage = useBriefAnschrift(vertragId, isOpen, anschriftText, setAnschriftText);
+  const anschriftZeilen = useMemo(() => anschriftAusText(anschriftText), [anschriftText]);
 
   // PDF preview
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
@@ -234,10 +237,6 @@ export const TerminationDialog = ({
       setUploadProgress(0);
 
       setAnrede("Herr");
-      setMieterAdresse(immobilie?.adresse?.split(',')[0]?.trim() || '');
-      setMieterPlzOrt(immobilie?.adresse?.includes(',')
-        ? immobilie.adresse.split(',').slice(1).join(',').trim()
-        : '');
       setEinheitBezeichnung(einheit?.nummer ? `WE ${einheit.nummer}` : 'WE');
     }
   }, [isOpen, immobilie, einheit]);
@@ -266,8 +265,9 @@ export const TerminationDialog = ({
       mieterName: fullName || 'Mieter',
       mieterNachname: nachname,
       mieter: mieterList.map(m => ({ vorname: m.vorname, nachname: m.nachname })),
-      mieterAdresse,
-      mieterPlzOrt,
+      mieterAdresse: anschriftZeilen[0] ?? '',
+      mieterPlzOrt: anschriftZeilen.slice(1).join(', '),
+      anschriftZeilen,
       einheitBezeichnung,
       immobilieAdresse: immobilie?.adresse || '',
       vertragStart,
@@ -282,7 +282,7 @@ export const TerminationDialog = ({
       bemerkungen: bemerkungen || undefined,
       unterzeichner,
     };
-  }, [unterzeichner, mieterList, startDatum, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung,
+  }, [unterzeichner, mieterList, startDatum, anrede, anschriftZeilen, einheitBezeichnung,
     immobilie, kuendigungsdatum, auszugsdatum, kuendigungsgrund, begruendung, fristVertrag, kuendigungstyp, bemerkungen,
     useFreitext, freitext]);
 
@@ -324,7 +324,7 @@ export const TerminationDialog = ({
     return () => {
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
     };
-  }, [isOpen, activeTab, unterzeichner, anrede, mieterAdresse, mieterPlzOrt, einheitBezeichnung,
+  }, [isOpen, activeTab, unterzeichner, anrede, anschriftZeilen, einheitBezeichnung,
     kuendigungsdatum, auszugsdatum, kuendigungsgrund, begruendung, fristVertrag, kuendigungstyp, bemerkungen, useFreitext, freitext,
     mieterList, startDatum]);
 
@@ -723,14 +723,7 @@ export const TerminationDialog = ({
                             </SelectContent>
                           </Select>
                         </div>
-                        <div>
-                          <Label className="text-xs">Straße</Label>
-                          <Input value={mieterAdresse} onChange={(e) => setMieterAdresse(e.target.value)} className="mt-1 h-9" />
-                        </div>
-                        <div>
-                          <Label className="text-xs">PLZ + Ort</Label>
-                          <Input value={mieterPlzOrt} onChange={(e) => setMieterPlzOrt(e.target.value)} className="mt-1 h-9" />
-                        </div>
+                        <BriefAnschriftFeld id="kuendigung-anschrift" wert={anschriftText} onChange={setAnschriftText} abfrage={anschriftAbfrage} />
                         <div>
                           <Label className="text-xs">Einheit-Bezeichnung</Label>
                           <Input value={einheitBezeichnung} onChange={(e) => setEinheitBezeichnung(e.target.value)} className="mt-1 h-9" />

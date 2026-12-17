@@ -53,7 +53,7 @@ function attrappe(o: { vertrag?: Zeile; rechte?: string[]; updateLeer?: boolean 
     let art: 'select' | 'insert' | 'update' | 'delete' = 'select';
     let werte: Zeile = {};
     let einzeln = false;
-    const passend = () => (daten[tabelle] ?? []).filter((z) => filter.every(([k, v]) => z[k] === v));
+    const passend = () => (daten[tabelle] ?? []).filter((z) => filter.every(([k, v]) => (v instanceof Set ? v.has(z[k]) : z[k] === v)));
     const ausfuehren = () => {
       if (art === 'select') {
         const zeilen = passend();
@@ -77,8 +77,10 @@ function attrappe(o: { vertrag?: Zeile; rechte?: string[]; updateLeer?: boolean 
       update: (w: Zeile) => ((art = 'update'), (werte = w), b),
       delete: () => ((art = 'delete'), b),
       eq: (k: string, v: unknown) => (filter.push([k, v]), b),
+      in: (k: string, v: unknown[]) => (filter.push([k, new Set(v)]), b),
       is: (k: string, v: unknown) => (filter.push([k, v]), b),
       order: () => b,
+      range: () => b,
       maybeSingle: () => ((einzeln = true), b),
       single: () => ((einzeln = true), b),
       then: (ok: (x: unknown) => unknown, fehler: (e: unknown) => unknown) => Promise.resolve(ausfuehren()).then(ok, fehler),

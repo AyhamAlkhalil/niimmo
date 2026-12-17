@@ -22,6 +22,11 @@ export interface KuendigungPdfData {
   mieter?: Array<{ vorname: string; nachname: string }>;
   mieterAdresse: string;
   mieterPlzOrt: string;
+  /**
+   * Anschrift unter dem Namen, je Zeile (seit 17.12.2026, auch für Anschriften im Ausland mit mehr als zwei Zeilen).
+   * Gesetzt geht sie vor mieterAdresse/mieterPlzOrt.
+   */
+  anschriftZeilen?: string[];
 
   // Vertrag
   einheitBezeichnung: string;
@@ -105,7 +110,7 @@ export function kuendigungSetzen(data: KuendigungPdfData, mittel: BriefMittel): 
   const brief = beginneBrief(mittel.neuesPdf(), mittel.bilder, {
     anschrift: anrede.anschrift,
     name: data.mieterName,
-    zeilen: [data.mieterAdresse, data.mieterPlzOrt],
+    zeilen: data.anschriftZeilen?.length ? data.anschriftZeilen : [data.mieterAdresse, data.mieterPlzOrt],
     datum: data.datum,
     betreff: kuendigungBetreff({ ...data, kuendigungstyp: typ }),
     unterzeichner: data.unterzeichner,
@@ -167,7 +172,7 @@ export function kuendigungsbestaetigungSetzen(data: KuendigungsbestaetigungPdfDa
   const brief = beginneBrief(mittel.neuesPdf(), mittel.bilder, {
     // Jede Person mit ihrer Anrede auf einer eigenen Zeile
     name: data.mieter.map(anschriftZeile),
-    zeilen: [data.strasse, data.plzOrt],
+    zeilen: data.anschriftZeilen?.length ? data.anschriftZeilen : [data.strasse, data.plzOrt],
     datum: `${tag}.${monat}.${jahr}`,
     betreff: betreff('Bestätigung Ihrer Kündigung', data.immobilieAdresse),
     unterzeichner: data.unterzeichner,
