@@ -8,8 +8,8 @@
  * fehlten wirklich (Darlehens-Unterkonten und Konten, die frühere Exporte nicht enthielten, Randtage zwischen
  * zwei Exporten), aber rund 45 lagen schon im Bestand — nur anders geschrieben: Abschlusstexte
  * „ABSCHLUSS PER 30.03.2019“ statt „…2026“ oder Kurz- statt Langtext, Umlaute aus 2025 als Steuerzeichen
- * („Stra\x1fe“), führende Leerzeichen, „November+miete“ statt „November miete“, und in 2025 oft das eigene
- * Konto statt der Gegenseite als IBAN. Die bisherige Prüfung verlangte in allen Stufen dieselbe IBAN und
+ * („Stra\x1fe“), führende Leerzeichen, „November+miete“ statt „November miete“, und früher
+ * von Hand aufgeteilte Zahlungen ohne Marke. Die bisherige Prüfung verlangte in allen Stufen dieselbe IBAN und
  * denselben (nur getrimmten) Text und legte diese Buchungen ein zweites Mal an. Umgekehrt galt eine Buchung
  * mit gleichem Betrag, Text und Konto bis zu fünf Tage neben einer Bestandsbuchung still als vorhanden —
  * zwei echte Mieten mit gleichem Text am 28. und 2. gingen so über zwei Uploads hinweg verloren.
@@ -21,11 +21,15 @@
  *      derselben IBAN und demselben Text in lockerer Schreibweise (Umlaut, Groß/klein, Satzzeichen,
  *      Leerraum) im Bestand oder als aufgeteilte Originalbuchung steht.
  *   3. „vorhanden_abweichend“: selber Tag und Betrag, eine einzige freie Bestandsbuchung, und entweder dieselbe
- *      IBAN mit ähnlichem Text oder ein langer, fast gleicher Text mit anderer IBAN. Wird nicht neu angelegt,
- *      aber im Bericht mit Grund genannt.
+ *      IBAN mit ähnlichem Text oder ein langer, fast gleicher Text, wenn einer Seite die IBAN fehlt. Wird nicht
+ *      neu angelegt, aber im Bericht mit Grund genannt. Zwei genannte, verschiedene IBANs sind nie sicher
+ *      dieselbe Buchung (18.12.2026): Wandert eine Miete am selben Tag über zwei eigene Konten (…515 → …500 →
+ *      …501), tragen beide Zugänge denselben Tag, Betrag und Text, aber eine andere Gegenseite.
  *   4. „unsicher“: gleicher Betrag und Text, aber anderer Tag (±5), oder mehrere gleich gute Kandidaten, oder
  *      gleicher Tag und Betrag mit kurzem/abweichendem Text. Nie still verworfen und nie still angelegt — die
  *      Prüfmaske zeigt sie, der Mensch entscheidet.
+ *      Ebenso „unsicher“: Die Zeile ist die Summe mehrerer freier Bestandsbuchungen desselben Tages und Kontos —
+ *      eine früher von Hand aufgeteilte Zahlung ohne Marke (Altbestand, 18.12.2026: 695 € = 595 + 80 + 20).
  *   5. Kennt beide Seiten das Auftragskonto (eigenes Konto der Zeile) und weicht es ab, ist es nicht dieselbe
  *      Buchung.
  */
@@ -62,6 +66,7 @@ export type AbgleichStufe =
   | "darstellung"
   | "iban_abweichend"
   | "datum_abweichend"
+  | "teilsumme"
   | "mehrdeutig";
 
 export interface ZeilenErgebnis {
@@ -265,6 +270,23 @@ function istTeilzahlung(b: BestandsBuchung): boolean {
   return Boolean(b.aufteilung_id) || SPLIT_MARKE.test(b.verwendungszweck ?? "");
 }
 
+/** Zwei bis fünf Beträge, die zusammen genau `ziel` ergeben (Stellen in `cents`); null, wenn es keine gibt. */
+function teilsumme(cents: readonly number[], ziel: number): number[] | null {
+  const suche = (ab: number, rest: number, wahl: number[]): number[] | null => {
+    if (rest === 0 && wahl.length >= 2) return wahl;
+    if (wahl.length === 5) return null;
+    for (let i = ab; i < cents.length; i++) {
+      const treffer = suche(i + 1, rest - cents[i], [...wahl, i]);
+      if (treffer) return treffer;
+    }
+    return null;
+  };
+  return suche(0, ziel, []);
+}
+
+/** Mehr freie Buchungen eines Kontos an einem Tag werden nicht auf Teilsummen durchsucht. */
+const TEILSUMME_MAX_BUCHUNGEN = 15;
+
 /**
  * Gleicht Dateizeilen mit dem Bestand ab. `bestand` muss mindestens `bestandsZeitraum(zeilen)` abdecken;
  * Zeilen außerhalb stören nicht. `aufteilungen` sind Fingerabdrücke aufgeteilter Originalbuchungen.
@@ -384,7 +406,7 @@ export function gleicheAb(
           eindeutig &&
           !nummernWiderspruch(z.roh.verwendungszweck, k.b.v.roh.verwendungszweck) &&
           ((gleicheIban && namePasst && (z.iban !== "" || k.aehnlich >= 0.5) && (k.aehnlich >= 0.5 || leerMitGleichemZahler)) ||
-            (!gleicheIban && k.aehnlich >= 0.8 && langerText(z.roh) && langerText(k.b.v.roh)));
+            (!gleicheIban && (z.iban === "" || k.b.v.iban === "") && k.aehnlich >= 0.8 && langerText(z.roh) && langerText(k.b.v.roh)));
         if (sicher) {
           vergeben.add(k.b.id);
           setze(i, {
@@ -393,7 +415,7 @@ export function gleicheAb(
             stufe: gleicheIban ? "darstellung" : "iban_abweichend",
             grund: gleicheIban
               ? "gleicher Tag, Betrag und Konto; Text im Bestand anders geschrieben"
-              : "gleicher Tag, Betrag und Text; im Bestand mit anderer IBAN",
+              : "gleicher Tag, Betrag und Text; nur eine Seite nennt eine IBAN",
             kandidaten: [],
           });
         } else if (k.aehnlich >= 0.5 || gleicheIban) {
@@ -408,6 +430,32 @@ export function gleicheAb(
           });
         }
       }
+    }
+
+    // Stufe 4b: Summe mehrerer freier Bestandsbuchungen desselben Tages und Kontos — von Hand aufgeteilt, bevor
+    // es aufteilung_id und Marke gab. Ohne diese Stufe legte der Reimport die Originalzahlung zusätzlich an.
+    const nachTagUndKonto = new Map<string, typeof best>();
+    for (const b of best) {
+      if (vergeben.has(b.id) || b.v.iban === "" || !Number.isFinite(b.v.cent) || b.v.cent === 0) continue;
+      const schluessel = `${b.v.tag}|${b.v.iban}|${Math.sign(b.v.cent)}`;
+      const liste = nachTagUndKonto.get(schluessel);
+      if (liste) liste.push(b);
+      else nachTagUndKonto.set(schluessel, [b]);
+    }
+    for (const i of offen()) {
+      const z = datei[i];
+      if (z.iban === "" || !Number.isFinite(z.cent) || z.cent === 0) continue;
+      const teile = (nachTagUndKonto.get(`${z.tag}|${z.iban}|${Math.sign(z.cent)}`) ?? []).filter((b) => !kontoWiderspricht(z, b.v));
+      if (teile.length < 2 || teile.length > TEILSUMME_MAX_BUCHUNGEN) continue;
+      const wahl = teilsumme(teile.map((b) => b.v.cent), z.cent);
+      if (!wahl) continue;
+      setze(i, {
+        status: "unsicher",
+        bestandId: null,
+        stufe: "teilsumme",
+        grund: `Summe von ${wahl.length} Buchungen desselben Tages und Kontos im Bestand — früher aufgeteilt?`,
+        kandidaten: wahl.map((n) => teile[n].id),
+      });
     }
 
     // Stufe 5: gleicher Betrag, IBAN und Text, aber anderer Tag — nie still als vorhanden

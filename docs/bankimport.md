@@ -1,21 +1,28 @@
 # Bankimport: Abgleich, Idempotenz, Prüfmodus
 
-Stand 17.12.2026. Anlass: Beim erneuten Import älterer Kontoauszüge am 14.12.2026 galten 27 von 242 Buchungen
+Stand 18.12.2026 (Altdaten korrigiert, siehe unten). Anlass: Beim erneuten Import älterer Kontoauszüge am 14.12.2026 galten 27 von 242 Buchungen
 (März 2026), 329 (1. Halbjahr 2025) und weitere 484 aus drei anderen Dateien als neu. Zusammen waren es 840 Zeilen
 mit Buchungstag vor dem 01.12.2026.
 
 ## Ursache (aus den Daten belegt)
 
 Die Originaldateien früherer Importe sind nirgends gespeichert. Die Einordnung beruht deshalb auf dem Bestand:
-840 Zeilen vom 14.12. gegen 4210 ältere Zeilen, mit derselben Logik wie der neue Import (`gleicheAb`).
+840 Zeilen vom 14.12. gegen die älteren Zeilen, zuerst mit derselben Logik wie der neue Import (`gleicheAb`), am
+18.12.2026 dann die Verdachtsfälle und alle Zeilen mit Vertrag einzeln gegen die vollständigen Konten.
 
-| Befund | Zeilen | Bedeutung |
+| Befund (nach der Einzelprüfung vom 18.12.2026) | Zeilen | Bedeutung |
 |---|---|---|
-| sicher vorhanden (gleich oder anders geschrieben) | 15 | durch den Reimport entstandene Dubletten |
-| nicht eindeutig (gleicher Betrag, anderer Tag/Text/IBAN) | 30 | von Hand zu entscheiden |
-| ohne jedes Gegenstück | 795 | fehlten vorher im Bestand |
+| echte Dubletten | 15 | 12 Rechnungsabschlüsse, 3 früher von Hand aufgeteilte Zahlungen (695 €) – gelöscht |
+| Dublette mit offener Zuordnung | 1 | 240 € Garagenmiete, siehe „Offen“ |
+| nicht entscheidbar | 1 | 650 € vom 15.08.2025, neue Zeile ohne Verwendungszweck, steht auf Ignorieren |
+| echte, vorher fehlende Buchungen | 823 | bleiben |
 
-Warum fehlten 795 Buchungen?
+Die erste Auswertung vom 17.12.2026 nannte 15 / 30 / 795 und lag in Teilen falsch. Zwei der „sicheren“ Dubletten waren
+Durchläufe derselben Miete über zwei eigene Konten (…515 → …500 → …501): gleicher Tag, Betrag und Text, aber andere
+Gegenseite, also zwei Bankbuchungen. Ebenso waren drei Überträge zu je 500 € und drei Entgelte zu je 6,99 € echt, je
+eines pro Unterkonto (500 − 6,99 − 7,69 = 485,32 € Abschlusssaldo auf jedem Konto).
+
+Warum fehlten diese Buchungen?
 
 1. **Kontoumfang.** Die Reimportdateien enthielten mehrere Konten: Darlehens-Unterkonten (189 Rechnungsabschlüsse
    „ABSCHLUSS PER …“, 199 Gegenbuchungen „ZU LASTEN IBAN …“) und Konten anderer Gesellschaften der Gruppe. Diese
@@ -29,8 +36,9 @@ Warum fehlten 795 Buchungen?
    früher). Ob eine Lücke vom Kontoumfang eines Exports oder von einem stillen Verlust stammt, lässt sich ohne die
    damaligen Dateien nicht mehr unterscheiden.
 3. **Duplikaterkennung zu eng und zu weit zugleich.** Sie verlangte dieselbe IBAN und denselben Text. Ältere Exporte
-   schreiben anders: führendes Leerzeichen, Umlaute als Steuerzeichen (`Stra\x1fe`), Kurz- statt Langtext beim
-   Abschluss, das eigene Konto statt der Gegenseite. Daraus entstanden die 15 Dubletten. Gleichzeitig galt eine
+   schreiben anders: führendes Leerzeichen, Umlaute als Steuerzeichen (`Stra\x1fe`), Kurz- statt Langtext oder ein
+   falsches Jahr beim Abschluss. Daraus entstanden 12 Dubletten, 3 weitere aus Zahlungen, die vor der
+   Aufteilungsfunktion von Hand zerlegt worden waren. Gleichzeitig galt eine
    gleiche Buchung bis zu fünf Tage daneben still als Duplikat und wurde nicht angelegt. Eine echte zweite Zahlung
    ging so unbemerkt verloren.
 4. **Weitere Schwachstellen:** Der Übernahmepfad überschrieb Kategorie und Bezüge einer gleichen Bestandsbuchung.
@@ -59,7 +67,8 @@ CSV ─ kontoauszugLesen (Zeilennummer, Grund je nicht lesbarer Zeile, Auftragsk
 - **Eine Regel:** `supabase/functions/_shared/bankabgleich.ts` (`gleicheAb`), genutzt von der Function, der App,
   dem Prüfmodus und dem Skript. Jede Bestandsbuchung wird höchstens einer Dateizeile zugeordnet. Stufen: gleich →
   Aufteilung → Wertstellung → gleicher Tag und Betrag mit anderer Schreibweise (nur eindeutig und ohne
-  widersprechende Rechnungsnummern sicher) → gleicher Betrag, Text und Konto an anderem Tag (immer unsicher).
+  widersprechende Rechnungsnummern sicher; zwei genannte, verschiedene IBANs sind nie sicher dieselbe Buchung) →
+  Summe mehrerer Buchungen desselben Tages und Kontos (immer unsicher, seit 18.12.2026) → gleicher Betrag, Text und Konto an anderem Tag (immer unsicher).
 - **Teilzahlungen** (`aufteilung_id` oder Altmarke `SPLIT_GROUP_`) zählen nie als Bankumsatz. Die Originalbuchung
   vertritt ihr Fingerabdruck in `zahlungen_aufteilungen`.
 - **Importschlüssel:** SHA-256 über Tag, Cent, IBAN, Text, Name, Auftragskonto und die laufende Nummer gleicher
@@ -79,23 +88,26 @@ CSV ─ kontoauszugLesen (Zeilennummer, Grund je nicht lesbarer Zeile, Auftragsk
 - **Skript:** `npx vite-node scripts/bankabgleich-pruefen.ts -- --bestand abzug.json --bericht bericht.csv a.csv b.csv`.
   Der Abzug muss den Dateizeitraum ±5 Tage abdecken, sonst bricht das Skript ab.
 
-Gegenprobe vom 17.12.2026: Die 840 Zeilen vom 14.12., als CSV gegen den heutigen Bestand geprüft, ergeben
-840 vorhanden und 0 fehlt. Ein erneuter Import legt also nichts an.
+Gegenprobe vom 18.12.2026, nach der Korrektur: Die 840 Zeilen vom 14.12. gegen den heutigen Bestand ergeben
+825 vorhanden, 8 anders geschrieben, 7 nicht eindeutig und 0 neu. Auch die gelöschten Dubletten kommen also nicht
+unbemerkt zurück.
 
-## Auswirkungen und Korrektur der Altdaten
+## Korrektur der Altdaten (ausgeführt am 18.12.2026)
 
-- **Mietkonten:** 16 Verträge. 31 Abgänge zwischen Gesellschaften stehen als Miete oder Kaution am Vertrag. Dadurch
-  sind 9.143,74 € gezahlte Miete zu wenig und 11.158,00 € `kaution_ist` zu wenig ausgewiesen (Stand 17.12.2026).
-  Mahnungen und die § 543-Prüfung sehen dort einen zu hohen Rückstand.
-- **Dubletten:** 13 sichere Dubletten, davon 2 als Miete am selben Vertrag (doppelt gutgeschrieben). Bei 2 weiteren
-  weicht die Zuordnung zwischen alt und neu ab.
-- **Betriebskosten:** keine Dublette unter den Nebenkosten. 7 Kostenpositionen stammen aus Buchungen vom 14.12., die
-  vorher wirklich fehlten. Die einzige Abrechnung 2025 (PDF am 16.12., nicht versandt) betrifft ein anderes Objekt.
-- **Auswertungen:** Abschlüsse und Gegenbuchungen der Unterkonten sowie Umbuchungen zwischen den Gesellschaften
-  stehen als Nichtmiete im Bestand. Ob Unterkonten überhaupt importiert werden sollen, ist eine fachliche
-  Entscheidung (offen).
+- **15 Dubletten gelöscht.** Die ältere Zeile blieb jeweils mit ihrer Zuordnung stehen.
+- **38 Umbuchungen zwischen eigenen Konten vom Vertrag gelöst** und auf „Ignorieren“ gesetzt. Es sind nur Zeilen vom
+  14.12.2026. Ältere, von Hand gemachte Zuordnungen blieben unverändert. Steht ein älterer Zugang am Vertrag
+  (z. B. „Mietzahlung Januar 2025“), blieb der passende Abgang vom 14.12. ebenfalls stehen: Beide heben sich auf.
+- **Regel dahinter:** Am Vertrag zählt, was der Mieter gezahlt hat. Eine Umbuchung darf nur paarweise stehen oder gar
+  nicht. Wer nur den Abgang löst, schreibt die Miete doppelt gut. Genau das hätte die erste Fassung der Korrektur vom
+  17.12.2026 bei sieben Verträgen getan; sie wurde nicht ausgeführt.
+- **Wirkung:** Der Saldo von 10 Mietkonten und `kaution_ist` von 6 Verträgen haben sich geändert, gerechnet mit
+  `berechneMietkontostand`. Keine Forderung und keine andere Zahlung hat sich verändert.
+- **Betriebskosten:** keine betroffene Kostenposition.
+- **Sicherung:** Schema `sicherung`, Tabellen `bankimport_20261218_zahlungen` (75 Zeilen) und `_mietvertrag` (16), über
+  die API nicht erreichbar. Der Rückweg liegt nicht eingecheckt unter `.tmp/bankimport-2026-12-17/03_rueckgaengig.sql`.
+  Protokoll in `activity_logs`, Aktion `bankimport_korrektur_20261218`.
 
-Das Korrekturverfahren liegt **nicht eingecheckt** unter `.tmp/bankimport-2026-12-17/`: Differenzbericht,
-Entscheidungsliste, Sicherung, Korrektur in einer Transaktion mit Prüfung jedes erwarteten Zustands, Rückweg. Ein
-Probelauf in einer zurückgerollten Transaktion lief am 17.12.2026 durch. **Ausgeführt wird es nur nach ausdrücklicher
-Freigabe.**
+**Offen (fachlich, nicht aus den Daten zu klären):** Die Garagenzahlung über 240 € vom 09.01.2025 steht zweimal im
+Bestand, einmal auf „Ignorieren“ und einmal als Miete. Sie gilt für November, Dezember und Januar, das Mietkonto beginnt
+aber erst im Januar 2025. Und: Sollen die Darlehens-Unterkonten überhaupt importiert werden?

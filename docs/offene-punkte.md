@@ -12,9 +12,10 @@ Dieses Dokument ordnet und priorisiert. Die vollständige Liste zum Abarbeiten s
 **17.12.2026 — Bankimport idempotent und prüfbar** ([bankimport.md](bankimport.md)): Ein Reimport am 14.12.2026
 legte 840 Buchungen an, davon 15 Dubletten. Behoben: gemeinsame Abgleichsregel, Importschlüssel mit eindeutigem
 Index, kein Überschreiben bestehender Buchungen, unsichere Treffer zur Entscheidung, Protokoll je Zeile, Prüfmodus
-ohne Speichern, Auftragskonto nicht mehr als Gegen-IBAN. **Offen:** Korrektur der Altdaten (13 Dubletten,
-31 Gegenbuchungen an 16 Verträgen) wartet auf Freigabe; 43 Einzelfälle zur Entscheidung; ob Darlehens-Unterkonten
-importiert werden sollen.
+ohne Speichern, Auftragskonto nicht mehr als Gegen-IBAN. **18.12.2026:** Altdaten korrigiert (15 Dubletten gelöscht,
+38 interne Umbuchungen vom Vertrag gelöst, mit Sicherung und Rückweg); abweichende Gegen-IBAN gilt nie mehr still als
+dieselbe Buchung, früher von Hand aufgeteilte Zahlungen werden erkannt. **Offen:** Zuordnung einer doppelt stehenden
+Garagenzahlung (240 €, 09.01.2025); ob Darlehens-Unterkonten importiert werden sollen.
 
 ## Stand der Umsetzung (30.11.2026)
 

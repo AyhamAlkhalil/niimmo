@@ -147,11 +147,18 @@ describe('Dieselbe Buchung in anderer Darstellung (Reimport 14.12.2026)', () => 
     expect(gleicheAb([datei], [alt]).zeilen[0]).toMatchObject({ status: 'unsicher', kandidaten: [alt.id] });
   });
 
-  it('erkennt die Buchung, wenn 2025 das eigene Konto statt der Gegenseite als IBAN gespeichert wurde', () => {
+  it('hält zwei genannte, verschiedene IBANs nie still für dieselbe Buchung (Durchlauf über zwei eigene Konten)', () => {
+    // Korrektur 18.12.2026: Die Miete lief am selben Tag …515 → …500 → …501; beide Zugänge tragen Tag, Betrag und Text
     const text = 'Mietzinszahlung Beispiel, Peiner Strasse 25, Hildesheim';
     const datei = buchung({ betrag: 600, iban: GEGENKONTO, verwendungszweck: text });
     const alt = bestand({ betrag: 600, iban: EIGENES_KONTO, verwendungszweck: ` ${text}` });
-    expect(gleicheAb([datei], [alt]).zeilen[0]).toMatchObject({ status: 'vorhanden_abweichend', stufe: 'iban_abweichend' });
+    expect(gleicheAb([datei], [alt]).zeilen[0]).toMatchObject({ status: 'unsicher', stufe: 'iban_abweichend', kandidaten: [alt.id] });
+  });
+
+  it('erkennt die Buchung am langen Text, wenn nur eine Seite die IBAN nennt', () => {
+    const text = 'Mietzinszahlung Beispiel, Peiner Strasse 25, Hildesheim';
+    const alt = bestand({ betrag: 600, iban: '', verwendungszweck: ` ${text}` });
+    expect(gleicheAb([buchung({ betrag: 600, verwendungszweck: text })], [alt]).zeilen[0]).toMatchObject({ status: 'vorhanden_abweichend', stufe: 'iban_abweichend' });
   });
 
   it('erkennt eine Zahlung, deren Verwendungszweck in einer Fassung leer ist', () => {
@@ -266,5 +273,40 @@ describe('Stufe 4 bei gemeinsamem Zahlerkonto (Review 17.12.2026)', () => {
     const datei = buchung({ verwendungszweck: '', empfaengername: '' });
     const alt = bestand({ verwendungszweck: 'Miete August' });
     expect(gleicheAb([datei], [alt]).zeilen[0].status).toBe('unsicher');
+  });
+});
+
+describe('Früher von Hand aufgeteilte Zahlung ohne Marke (Korrektur 18.12.2026)', () => {
+  const teil = (id: string, betrag: number, extra: Partial<AbgleichBuchung> = {}) => bestand({ betrag, verwendungszweck: 'MIETE UND GARAGE', ...extra }, id);
+  const original = buchung({ betrag: 695, verwendungszweck: 'MIETE UND GARAGE' });
+
+  it('legt die Originalzahlung nicht still ein zweites Mal an', () => {
+    const e = gleicheAb([original], [teil('wohnung', 595), teil('garage1', 80), teil('garage2', 20)]).zeilen[0];
+    expect(e).toMatchObject({ status: 'unsicher', stufe: 'teilsumme' });
+    expect([...e.kandidaten].sort()).toEqual(['garage1', 'garage2', 'wohnung']);
+  });
+
+  it('schlägt nicht an bei anderer Summe, anderem Tag, anderem Konto oder Vorzeichen', () => {
+    const faelle = [
+      [teil('a', 595), teil('b', 80)],
+      [teil('a', 595), teil('b', 100, { buchungsdatum: '2026-03-20' })],
+      [teil('a', 595), teil('b', 100, { iban: GEGENKONTO })],
+      [teil('a', 795), teil('b', -100)],
+    ];
+    for (const b of faelle) expect(gleicheAb([original], b).zeilen[0].status).toBe('neu');
+  });
+
+  it('zählt Buchungen nicht als Teile, die selbst in der Datei stehen', () => {
+    const datei = [original, buchung({ betrag: 595, verwendungszweck: 'MIETE UND GARAGE' }), buchung({ betrag: 100, verwendungszweck: 'MIETE UND GARAGE' })];
+    expect(gleicheAb(datei, [teil('a', 595), teil('b', 100)]).zeilen.map((z) => z.status)).toEqual(['neu', 'vorhanden', 'vorhanden']);
+  });
+
+  it('erkennt auch Abbuchungen und bleibt bei vielen Buchungen eines Tages schnell', () => {
+    const ab = gleicheAb([buchung({ betrag: -30.3 })], [bestand({ betrag: -10.1 }, 'x'), bestand({ betrag: -20.2 }, 'y')]);
+    expect(ab.zeilen[0].stufe).toBe('teilsumme');
+    const viele = Array.from({ length: 400 }, (_, i) => bestand({ betrag: 1 + i / 100 }, `v${i}`));
+    const start = Date.now();
+    expect(gleicheAb([original], viele).zeilen[0].status).toBe('neu');
+    expect(Date.now() - start).toBeLessThan(1000);
   });
 });
