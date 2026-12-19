@@ -31,9 +31,8 @@ import {
 import { alsLesetext, type Schreibvorlage } from '../../_shared/schreibvorlage.ts';
 import {
   abrechnungsAnhangName,
-  abrechnungsMailBetreff,
-  generateEmailHtml,
-  htmlZuText,
+  ABRECHNUNG_MAIL_SCHLUESSEL,
+  abrechnungsMail,
   type AbrechnungsMailDaten,
 } from '../../_shared/nebenkostenabrechnungMail.ts';
 import { objektAdresseEinzeilig } from '../../_shared/nebenkostenBerechnung.ts';
@@ -49,7 +48,7 @@ import { ID, objekt, TEXT, type Schema } from '../eingabe.ts';
 import { cent, Fachfehler, type Kontext, NUR_ADMIN, pruefeKiRecht, type Werkzeug } from '../werkzeug.ts';
 import { eingabeFuerJahr, IMMOBILIE, JAHR, ladeObjektDaten, type ObjektDaten, type VersandZeile } from './nebenkosten.ts';
 import { BILDER_FEHLEN, briefDatum, ladeUnterzeichner, legeSchreibenAb, linkZu } from './schreiben.ts';
-import { fachlich, vorlageFuerSchreiben } from './schreibvorlagen.ts';
+import { fachlich, FREIGEGEBENE_VERSION, ladeSchreibvorlage, pruefeFreigegebeneVersion, vorlageFuerSchreiben } from '../vorlagen.ts';
 import { freigabeCode, pruefeFreigabe, rufeFunction, waehleEmpfaenger } from './versand.ts';
 
 const PFLICHT = ['immobilie_id', 'jahr', 'mietvertrag_id'];
@@ -330,13 +329,17 @@ const ablegen: Werkzeug = {
     'Betriebskostenabrechnung); vermerkt „PDF erstellt“ wie der Download in Schritt 3 und schreibt die Anteile je ' +
     'Kostenposition fort. Versendet nichts und gilt noch nicht als Mitteilung an den Mieter: per Post schicken und den ' +
     'Zugang mit bka_zugang_bestaetigen erfassen, oder per E-Mail mit bka_abrechnung_versand_vorschau. Vorher ' +
-    'bka_abrechnung_vorschau zeigen.',
-  eingabe: EINGABE,
+    'bka_abrechnung_vorschau zeigen; dieselben Angaben übergeben, dazu die gezeigte Version der Schreibvorlage.',
+  eingabe: objekt(
+    { ...(EINGABE.properties as Record<string, Schema>), freigegebene_vorlage_version: FREIGEGEBENE_VERSION },
+    [...PFLICHT, 'freigegebene_vorlage_version'],
+  ),
   rollen: NUR_ADMIN,
   schreibt: true,
   async ausfuehren(e, ctx) {
     const x = await entwerfen(e, ctx);
     if (x.sperren.length > 0) throw new Fachfehler(x.sperren.join(' '));
+    pruefeFreigegebeneVersion(e.freigegebene_vorlage_version, x.vorlageFassung.version);
     const { bytes, seiten } = await setzePdf(ctx, x);
     const ablage = await legeSchreibenAb(ctx, {
       ordner: 'betriebskostenabrechnungen',
@@ -390,8 +393,8 @@ async function versandEntwerfen(e: Record<string, unknown>, ctx: Kontext) {
     geforderteNachzahlung: a.saldo > 0.01 ? x.forderbar.betrag : 0,
     nachzahlungHinweis: ausschlussText(x.r.jahr, x.forderbar),
   };
-  const betreff = abrechnungsMailBetreff(x.r.jahr, a.einheitName);
-  const text = htmlZuText(generateEmailHtml(mailDaten, ctx.stichtag));
+  const mailvorlage = await ladeSchreibvorlage(ctx, ABRECHNUNG_MAIL_SCHLUESSEL);
+  const { betreff, text } = fachlich(() => abrechnungsMail(mailDaten, mailvorlage.vorlage, ctx.stichtag));
   const anhang = abrechnungsAnhangName(x.r.jahr, mailDaten.recipientName);
   // Über alles, was rausgeht: Empfänger, Mail, Daten des Schreibens (darin Briefdatum, Beträge, Anschrift)
   const code = await freigabeCode({
@@ -405,6 +408,7 @@ async function versandEntwerfen(e: Record<string, unknown>, ctx: Kontext) {
     daten: x.daten,
     // Seit 16.12.2026: Wortlaut, Unterzeichner und Anlagen des Schreibens (eine neue Vorlage ändert den Code)
     vorlage: x.vorlageFassung,
+    mailvorlage: mailvorlage.kennung,
     unterzeichner: x.unterzeichner.email,
     anlagen: x.weitereAnlagen,
   });
@@ -413,11 +417,12 @@ async function versandEntwerfen(e: Record<string, unknown>, ctx: Kontext) {
     x,
     empfaenger,
     mailDaten,
+    mailVorlageVersion: mailvorlage.kennung.version,
     code,
     bereitsPerMail,
     anzeige: {
       ...anzeige(x),
-      mail: { an: empfaenger, hinterlegt, betreff, text, anhang },
+      mail: { an: empfaenger, hinterlegt, betreff, text, anhang, vorlage: mailvorlage.angaben.vorlage },
       hinweise: [
         ...(bereitsPerMail ? [`Diese Abrechnung ging schon am ${briefDatum(berlinerKalendertag(new Date(bereitsPerMail)))} per E-Mail raus.`] : []),
         ...(istLetzterFristtag(x.r.jahr, ctx.stichtag)
@@ -477,6 +482,7 @@ const versenden: Werkzeug = {
       recipientEmails: v.empfaenger,
       pdfBase64: base64(bytes),
       mietvertragId: v.x.abrechnung.mietvertragId,
+      mailVorlageVersion: v.mailVorlageVersion,
     }, 'send-nebenkostenabrechnung antwortete nicht; ob die Mail zugestellt wurde, ist unklar. Nicht erneut versenden — bitte unter System → Mails in der App nachsehen.');
     if ('fehler' in antwort) throw new Fachfehler(antwort.fehler);
     const d = antwort.daten;

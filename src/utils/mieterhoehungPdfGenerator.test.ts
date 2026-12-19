@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { pruefeErhoehungsdaten, erhoehungsAnrede, generateMieterhoehungPdf, mieterhoehungBetreff, BEGRUENDUNGS_BEZEICHNUNG, type MieterhoehungPdfData } from './mieterhoehungPdfGenerator';
+import { pruefeErhoehungsdaten, erhoehungsAnrede, generateMieterhoehungPdf, BEGRUENDUNGS_BEZEICHNUNG, type MieterhoehungPdfData } from './mieterhoehungPdfGenerator';
 import type { Unterzeichner } from './unterzeichner';
+import { MIETERHOEHUNG_KATALOG, MIETERHOEHUNG_STARTVORLAGE, mieterhoehungKontext } from '../../supabase/functions/_shared/mieterhoehungVorlage';
+import { alsLesetext, rendereVorlage } from '../../supabase/functions/_shared/schreibvorlage';
+import { vorschauStand } from '@/hooks/useAktiveSchreibvorlage';
 
 // Erfundene Unterzeichner; die echten stehen seit 02.11.2026 in der Tabelle briefunterzeichner
 const UNTERZEICHNER_A: Unterzeichner = { email: 'muster@niimmo.de', kontaktname: 'Frau Maria Muster, M. A.', unterschrift: 'Maria Muster (M. A.)', funktion: 'Hausverwaltung', telefon: '05138 - 600 72 70' };
@@ -29,7 +32,7 @@ const BASIS: MieterhoehungPdfData = {
 
 /** Textstücke des PDFs; Oktal-Escapes sind WinAnsi-Bytes, „\(“ maskierte Zeichen */
 async function pdfTexte(daten: MieterhoehungPdfData): Promise<string[]> {
-  const roh = Buffer.from(await (await generateMieterhoehungPdf(daten)).arrayBuffer()).toString('latin1');
+  const roh = Buffer.from(await (await generateMieterhoehungPdf(daten, MIETERHOEHUNG_STARTVORLAGE)).arrayBuffer()).toString('latin1');
   return [...roh.matchAll(/\(((?:\\.|[^\\()])*)\) Tj/g)].map(([, t]) => {
     const bytes = t.replace(/\\(\d{3}|.)/g, (_, e: string) => (e.length === 3 ? String.fromCharCode(parseInt(e, 8)) : e));
     return new TextDecoder('windows-1252').decode(Uint8Array.from(bytes, (z) => z.charCodeAt(0)));
@@ -74,7 +77,7 @@ describe('Pflichtangaben des Erhöhungsverlangens (§ 558a BGB)', () => {
 /** Layout nach der Briefvorlage des Kunden wie die Mahnung (31.10.2026) */
 describe('Erhöhungsverlangen im Briefbogen der Vorlage', () => {
   it('Betreff: Art des Schreibens – Anschrift', () => {
-    expect(mieterhoehungBetreff(BASIS)).toBe('Zustimmung zur Mieterhöhung nach § 558 BGB – Musterstraße 1, 31319 Sehnde');
+    expect(rendereVorlage(MIETERHOEHUNG_STARTVORLAGE, mieterhoehungKontext(BASIS), MIETERHOEHUNG_KATALOG).betreff).toBe('Zustimmung zur Mieterhöhung nach § 558 BGB – Musterstraße 1, 31319 Sehnde');
   });
 
   it('Tabelle mit alter und neuer Miete, Prozent mit Dezimalkomma', async () => {
@@ -98,7 +101,8 @@ describe('Erhöhungsverlangen im Briefbogen der Vorlage', () => {
 });
 
 describe('Der Brieftext bildet die Rechtslage ab', () => {
-  const quelle = readFileSync('supabase/functions/_shared/mieterhoehungSchreiben.ts', 'utf-8');
+  // Seit 19.12.2026 an der gefüllten Startfassung der Schreibvorlage statt am Quelltext
+  const quelle = alsLesetext(rendereVorlage(MIETERHOEHUNG_STARTVORLAGE, mieterhoehungKontext(BASIS), MIETERHOEHUNG_KATALOG));
 
   it('behauptet keine einseitige Erhöhung', () => {
     // § 558 BGB gibt nur einen Anspruch auf Zustimmung, kein Gestaltungsrecht.
@@ -117,9 +121,10 @@ describe('Der Brieftext bildet die Rechtslage ab', () => {
     expect(quelle).toContain('bleibt es bei der bisherigen Miete');
   });
 
-  it('druckt die Begründung in das Schreiben', () => {
-    expect(quelle).toContain('BEGRUENDUNGS_BEZEICHNUNG[data.begruendungsart]');
-    expect(quelle).toContain('data.begruendungText');
+  it('druckt die Begründung in das Schreiben', async () => {
+    const gedruckt = (await pdfTexte(BASIS)).join(' ').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ');
+    expect(gedruckt).toContain('Mietspiegel (§ 558a Abs. 2');
+    expect(gedruckt).toContain(BASIS.begruendungText);
   });
 });
 
@@ -199,7 +204,12 @@ describe('erhoehungsAnrede', () => {
     // 27.10.2026: Begründung fehlte in den Abhängigkeiten, ein altes PDF blieb speicherbar
     const modal = readFileSync('src/components/dashboard/rent-increase/RentIncreaseModal.tsx', 'utf-8');
     expect(modal).toMatch(/neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText\]\);/);
-    expect(modal).toMatch(/if \(!pdfBlob \|\| pdfStand !== JSON\.stringify\(buildPdfData\(\)\)\)/);
+    expect(modal).toContain('if (!pdfBlob || pdfStand !== vorschauStand(buildPdfData(), vorlage)) {');
+    // Eine inzwischen aktivierte Fassung der Schreibvorlage macht die Vorschau ebenso alt (19.12.2026)
+    const stand = (version: number) => vorschauStand(BASIS, { version, vorlage: MIETERHOEHUNG_STARTVORLAGE });
+    expect(stand(1)).toBe(stand(1));
+    expect(stand(2)).not.toBe(stand(1));
+    expect(vorschauStand(BASIS, undefined)).not.toBe(stand(1));
     expect(modal).toMatch(/\}, \[isOpen, contractData\?\.mietvertrag_id\]\);/);
   });
 });

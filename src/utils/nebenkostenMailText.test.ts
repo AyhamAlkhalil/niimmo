@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
+  ABRECHNUNG_MAIL_STARTVORLAGE,
   abrechnungsfristEnde,
   absenderAdresse,
   abrechnungsAnhangName,
-  abrechnungsMailBetreff,
+  abrechnungsMail,
   fremdeEmpfaenger,
-  generateEmailHtml,
-  htmlZuText,
+  type AbrechnungsMailDaten,
   geforderteNachzahlung,
   zustellung,
 } from '../../supabase/functions/_shared/nebenkostenabrechnungMail';
@@ -22,6 +22,8 @@ const DATEN = {
   abrechnungsjahr: 2025,
   saldo: 300,
 };
+// Seit 19.12.2026 nach der Schreibvorlage; geprüft wird die Startfassung
+const mail = (d: AbrechnungsMailDaten, jetzt: Date) => abrechnungsMail(d, ABRECHNUNG_MAIL_STARTVORLAGE, jetzt);
 const VOR = new Date('2026-12-20T10:00:00+01:00');
 const NACH = new Date('2027-01-04T10:00:00+01:00');
 
@@ -47,7 +49,7 @@ describe('Frist in der Function', () => {
 
 describe('Mailtext', () => {
   it('trägt die Pflichtangaben nach § 35a GmbHG und die Adresse der Verwaltung', () => {
-    const html = generateEmailHtml(DATEN, VOR);
+    const { html } = mail(DATEN, VOR);
     expect(html).toContain(FIRMA.register.nummer);
     expect(html).toContain('Geschäftsführer');
     expect(html).toContain(FIRMA.email);
@@ -56,14 +58,14 @@ describe('Mailtext', () => {
   });
 
   it('fordert nach Fristablauf ohne rechtzeitige Mitteilung keine Nachzahlung', () => {
-    const html = generateEmailHtml({ ...DATEN, geforderteNachzahlung: 0, nachzahlungHinweis: 'Frist <abgelaufen>' }, NACH);
+    const { html } = mail({ ...DATEN, geforderteNachzahlung: 0, nachzahlungHinweis: 'Frist <abgelaufen>' }, NACH);
     expect(html).toContain('Diese machen wir nicht geltend');
     expect(html).toContain('Frist &lt;abgelaufen&gt;');
     expect(html).not.toContain('Bitte überweisen');
   });
 
   it('nennt bei begrenzter Nachforderung beide Beträge', () => {
-    const html = generateEmailHtml({ ...DATEN, saldo: 450, geforderteNachzahlung: 300 }, NACH);
+    const { html } = mail({ ...DATEN, saldo: 450, geforderteNachzahlung: 300 }, NACH);
     expect(html).toContain('Nachzahlung laut Abrechnung: 450,00 €');
     expect(html).toContain('nur 300,00 €');
   });
@@ -98,7 +100,7 @@ describe('Absender und Zustellung', () => {
 // 11.12.2026: Claude versendet die Abrechnung über dieselbe Function (MCP bka_abrechnung_versenden)
 describe('Versand der Abrechnung über Claude', () => {
   it('Betreff und Anhang wie bisher in der Function', () => {
-    expect(abrechnungsMailBetreff(2025, 'EG links')).toBe('Betriebskostenabrechnung 2025 – EG links');
+    expect(mail(DATEN, VOR).betreff).toBe('Betriebskostenabrechnung 2025 – EG links');
     expect(abrechnungsAnhangName(2025, 'Anna Beispiel & Jörg Müller-Lüdenscheidt')).toBe('Betriebskostenabrechnung_2025_Anna_Beispiel_Jörg_Müller-Lüdenscheidt.pdf');
   });
 
@@ -108,7 +110,7 @@ describe('Versand der Abrechnung über Claude', () => {
   });
 
   it('Klartext der Mail für Protokoll und Vorschau', () => {
-    const text = htmlZuText(generateEmailHtml(DATEN, new Date('2026-06-01T10:00:00Z')));
+    const { text } = mail(DATEN, new Date('2026-06-01T10:00:00Z'));
     expect(text).toContain('Nachzahlungsbetrag: 300,00 €');
     expect(text).not.toMatch(/<[a-z]/i);
   });

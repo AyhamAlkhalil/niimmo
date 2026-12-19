@@ -3,7 +3,14 @@ import { Buffer } from "node:buffer";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
 import { FIRMA } from "../_shared/firma.ts";
-import { anredeDerMail, bestaetigungsMail, lageDerMietsache } from "../_shared/kuendigungsbestaetigungMail.ts";
+import {
+  anredeDerMail,
+  BESTAETIGUNG_MAIL_KATALOG,
+  BESTAETIGUNG_MAIL_SCHLUESSEL,
+  bestaetigungsMail,
+  lageDerMietsache,
+} from "../_shared/kuendigungsbestaetigungMail.ts";
+import { mailNachVorlage, mailvorlageFuerVersand } from "../_shared/vorlageLaden.ts";
 import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 import { kiTokenAusKopf, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
 
@@ -39,6 +46,8 @@ interface Anfrage {
   empfaenger?: string[];
   /** Im Dialog gewählte Briefanrede, z. B. „Sehr geehrte Frau Beispiel," */
   briefanrede?: string;
+  /** Nur Claude (19.12.2026): Version der Mailvorlage aus der freigegebenen Vorschau; weicht sie ab, geht nichts raus */
+  mailVorlageVersion?: unknown;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -132,25 +141,6 @@ async function mailAbschliessen(
   } catch (fehler) {
     console.error('[mails] Abschluss fehlgeschlagen:', fehler instanceof Error ? fehler.message : 'unbekannt');
   }
-}
-
-/** Grobe Klartextfassung des HTML-Briefs, damit das Protokoll lesbar ist. */
-function htmlZuText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|tr|h[1-6]|li)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }
 
 serve(async (req: Request) => {
@@ -273,13 +263,17 @@ serve(async (req: Request) => {
     const einheit = (vertrag as { einheiten?: { bezeichnung?: string | null; einheitentyp?: string | null; immobilien?: { name?: string | null; adresse?: string | null } | null } | null }).einheiten;
     // Betreff, Text und HTML seit 06.12.2026 aus _shared/kuendigungsbestaetigungMail.ts: Der MCP-Server zeigt vor dem
     // Versand dieselbe Mail. Die Anrede ist die einzige Textstelle vom Client — einzeilig, begrenzt, im HTML maskiert.
-    const mail = bestaetigungsMail({
+    // Wortlaut nach der aktiven Schreibvorlage (19.12.2026); ohne sie wird nichts versendet.
+    const mailvorlage = await mailvorlageFuerVersand(supabase, BESTAETIGUNG_MAIL_SCHLUESSEL, BESTAETIGUNG_MAIL_KATALOG, anfrage.mailVorlageVersion);
+    if ('fehler' in mailvorlage) return json({ error: mailvorlage.fehler }, mailvorlage.status, corsHeaders);
+    const mail = mailNachVorlage(() => bestaetigungsMail({
       anrede: anredeDerMail(anfrage.briefanrede),
       vertragsart: vertrag.vertragsart,
       einheitentyp: einheit?.einheitentyp,
       lage: lageDerMietsache(einheit?.bezeichnung, einheit?.immobilien?.adresse),
       vertragsende,
-    });
+    }, mailvorlage.vorlage));
+    if ('fehler' in mail) return json({ error: mail.fehler }, mail.status, corsHeaders);
     const { betreff, html: htmlBody, anhangName } = mail;
     const klartext = mail.text;
     const ende = vertragsende.slice(0, 10).split('-').reverse().join('.');

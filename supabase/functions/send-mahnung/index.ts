@@ -4,7 +4,8 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import nodemailer from "npm:nodemailer@6.9.10";
 import { kuendigungsSperrgrund, pruefeKuendigungsrueckstand, type KuendigungsPruefung } from '../_shared/mietkonto.ts';
 import { FIRMA } from '../_shared/firma.ts';
-import { berlinerTag, generateMahnungHtml, mahnungMailBetreff, mahnungText, mailDatenAusVormerkung } from '../_shared/mahnungMail.ts';
+import { berlinerTag, MAHNUNG_MAIL_KATALOG, MAHNUNG_MAIL_SCHLUESSEL, mahnungMail, mailDatenAusVormerkung } from '../_shared/mahnungMail.ts';
+import { mailNachVorlage, mailvorlageFuerVersand } from '../_shared/vorlageLaden.ts';
 import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 import { kiTokenAusKopf, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
 
@@ -104,6 +105,8 @@ interface MahnungEmailRequest {
   bestaetigtNichtVersendet?: unknown;
   /** Nur 'freigeben' (E-Mail ohne Beleg): ausdrücklich bestätigt, dass die Mail versendet wurde */
   bestaetigtVersendet?: unknown;
+  /** Nur Claude (19.12.2026): Version der Mailvorlage aus der freigegebenen Vorschau; weicht sie ab, geht nichts raus */
+  mailVorlageVersion?: unknown;
 }
 
 interface Vormerkung {
@@ -1226,10 +1229,15 @@ serve(async (req) => {
       gespeicherteBetraege && !('fehler' in gespeicherteBetraege) ? gespeicherteBetraege : null,
     );
 
-    // Generate HTML email
-    const htmlBody = generateMahnungHtml(inhalt, fristDatum);
-    const betreff = mahnungMailBetreff(stufe, data.immobilieName);
-    const textBody = mahnungText(htmlBody);
+    // Wortlaut nach der aktiven Schreibvorlage (19.12.2026). Ohne sie wird nichts versendet -- geladen, bevor die
+    // Vormerkung beansprucht ist, damit ein Fehler hier nichts zurueckzunehmen hat.
+    const mailvorlage = await mailvorlageFuerVersand(supabase, MAHNUNG_MAIL_SCHLUESSEL, MAHNUNG_MAIL_KATALOG, data.mailVorlageVersion);
+    if ('fehler' in mailvorlage) {
+      return antwort({ error: `${mailvorlage.fehler} Die Mahnstufe wurde nicht erhöht.` }, mailvorlage.status);
+    }
+    const mail = mailNachVorlage(() => mahnungMail(inhalt, fristDatum, mailvorlage.vorlage));
+    if ('fehler' in mail) return antwort({ error: `${mail.fehler} Die Mahnstufe wurde nicht erhöht.` }, mail.status);
+    const { betreff, html: htmlBody, text: textBody } = mail;
 
     // Create nodemailer transporter
     const transporter = nodemailer.createTransport({

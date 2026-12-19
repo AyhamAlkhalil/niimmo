@@ -1,16 +1,14 @@
 // Mail zur Kündigungsbestätigung: Betreff, Textteil, HTML und Anhangname. Seit 06.12.2026 hier statt in
 // send-kuendigungsbestaetigung: Der MCP-Server zeigt dem Nutzer vor dem Versand genau die Mail, die die Function danach
 // verschickt. Ohne Bibliotheksimporte.
-import { FIRMA, pflichtangabenHtml, pflichtangabenText } from './firma.ts';
+//
+// Seit 19.12.2026 steht der Wortlaut in der Schreibvorlage „kuendigungsbestaetigung_mail“; hier Katalog, Startfassung
+// und Werte, der Rahmen mit den Pflichtangaben in mailRahmen.ts.
 import { mietobjekt } from './kuendigungsbestaetigung.ts';
+import { FIRMA_PLATZHALTER, type FertigeMail, firmaWerte, KASTEN_BESCHREIBUNG, kasten, MAIL_TEXTE, mailWerte, setzeMail } from './mailRahmen.ts';
+import { rendereVorlage, type Schreibvorlage, type VorlagenKatalog, type VorlagenKontext } from './schreibvorlage.ts';
 
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+export const BESTAETIGUNG_MAIL_SCHLUESSEL = 'kuendigungsbestaetigung_mail';
 
 function datumDeutsch(iso: string): string {
   const [jahr, monat, tag] = iso.slice(0, 10).split('-');
@@ -34,72 +32,79 @@ export function anredeDerMail(roh: unknown): string {
   return anrede.length > 0 && anrede.length <= 200 && anrede.endsWith(',') ? anrede : 'Sehr geehrte Damen und Herren,';
 }
 
-export interface BestaetigungsMail {
-  betreff: string;
-  text: string;
-  html: string;
-  anhangName: string;
-}
-
-/**
- * Die Mail zur Bestätigung. `vertragsende` ist das maßgebliche Ende (JJJJ-MM-TT); `objekt` folgt dem Einheitentyp,
- * die Vertragsart zählt nur, wenn sie bewusst anders gesetzt ist (mietobjekt).
- */
-export function bestaetigungsMail(p: {
+export interface BestaetigungsMailDaten {
   anrede: string;
   vertragsart: string | null | undefined;
   einheitentyp: string | null | undefined;
   lage: string;
+  /** Das maßgebliche Ende (JJJJ-MM-TT) */
   vertragsende: string;
-}): BestaetigungsMail {
-  const ende = datumDeutsch(p.vertragsende);
-  const objekt = mietobjekt(p.vertragsart, p.einheitentyp).akkusativ;
-  const { anrede, lage } = p;
-  const betreff = `Bestätigung Ihrer Kündigung${lage ? ` – ${lage}` : ''}`;
-  const text =
-    `${anrede}\n\n` +
-    `anbei erhalten Sie unsere schriftliche Bestätigung Ihrer Kündigung. ` +
-    `Das Mietverhältnis über ${objekt}${lage ? ` ${lage}` : ''} endet zum ${ende}.\n\n` +
-    `Das Bestätigungsschreiben mit allen Hinweisen zur Rückgabe ist dieser E-Mail als PDF beigefügt. ` +
-    `Für die Übergabe vereinbaren wir rechtzeitig vorher einen Termin mit Ihnen.\n\n` +
-    `Mit freundlichen Grüßen\n${FIRMA.name}\n\n` +
-    `Tel. ${FIRMA.telefon} · ${FIRMA.email}\n` +
-    `${pflichtangabenText()}\n`;
+}
+
+export interface BestaetigungsMail extends FertigeMail {
+  anhangName: string;
+}
+
+export const BESTAETIGUNG_MAIL_KATALOG: VorlagenKatalog = {
+  art: 'kuendigungsbestaetigung_mail',
+  titel: 'E-Mail zur Kündigungsbestätigung',
+  mail: true,
+  eigeneFelder: false,
+  platzhalter: {
+    anrede: { beschreibung: 'Briefanrede mit Komma, wie im Schreiben', beispiel: 'Sehr geehrte Frau Mustermann,' },
+    mietobjekt: { beschreibung: 'Mietsache mit Artikel („die Wohnung“, „den Stellplatz“)', beispiel: 'die Wohnung' },
+    lage: { beschreibung: 'Bezeichnung der Einheit und Anschrift', beispiel: 'WE 03, Musterweg 12, 30159 Hannover', nurWenn: 'lage' },
+    vertragsende: { beschreibung: 'Ende des Mietverhältnisses', beispiel: '31.03.2027' },
+    ...FIRMA_PLATZHALTER,
+  },
+  bedingungen: { lage: { beschreibung: 'Bezeichnung oder Anschrift der Einheit ist eingetragen', beispiel: true } },
+  bloecke: { kasten: { beschreibung: KASTEN_BESCHREIBUNG, beispiel: [] } },
+  texte: MAIL_TEXTE,
+  einstellungen: {},
+  pflicht: [{ was: 'Das Ende des Mietverhältnisses', platzhalter: ['vertragsende'] }],
+  probeKontexte: () =>
+    ['WE 03, Musterweg 12', ''].map((lage) =>
+      bestaetigungsMailKontext({ anrede: 'Sehr geehrte Damen und Herren,', vertragsart: 'wohnraum', einheitentyp: 'Wohnung', lage, vertragsende: '2027-03-31' }),
+    ),
+};
+
+/** Version 1 (Migration 20261219100000 spielt genau diesen Inhalt ein) */
+export const BESTAETIGUNG_MAIL_STARTVORLAGE: Schreibvorlage = {
+  format: 1,
+  art: 'kuendigungsbestaetigung_mail',
+  name: 'E-Mail zur Kündigungsbestätigung',
+  beschreibung: 'E-Mail, mit der die Bestätigung einer Mieterkündigung als PDF verschickt wird.',
+  betreff: 'Bestätigung Ihrer Kündigung{{#lage}} – {{lage}}{{/lage}}',
+  anrede: '{{anrede}}',
+  abschnitte: [
+    { id: 'bestaetigung', text: 'anbei erhalten Sie unsere schriftliche Bestätigung Ihrer Kündigung. Das Mietverhältnis über {{mietobjekt}}{{#lage}} {{lage}}{{/lage}} endet zum **{{vertragsende}}**.' },
+    { id: 'anhang', text: 'Das Bestätigungsschreiben mit allen Hinweisen zur Rückgabe ist dieser E-Mail als PDF beigefügt. Für die Übergabe vereinbaren wir rechtzeitig vorher einen Termin mit Ihnen.' },
+  ],
+  gruss: 'Mit freundlichen Grüßen',
+  texte: { kopfzeile: 'Bestätigung Ihrer Kündigung' },
+};
+
+export function bestaetigungsMailKontext(p: BestaetigungsMailDaten): VorlagenKontext {
   return {
-    betreff,
-    text,
-    html: mailHtml({ anrede, objekt, lage, ende }),
-    anhangName: `Kuendigungsbestaetigung_${ende.replace(/\./g, '-')}.pdf`,
+    werte: mailWerte({
+      anrede: p.anrede,
+      // Das Objekt folgt dem Einheitentyp, die Vertragsart zählt nur, wenn sie bewusst anders gesetzt ist
+      mietobjekt: mietobjekt(p.vertragsart, p.einheitentyp).akkusativ,
+      lage: p.lage || undefined,
+      vertragsende: datumDeutsch(p.vertragsende),
+      ...firmaWerte(),
+    }),
+    bedingungen: { lage: !!p.lage },
   };
 }
 
-function mailHtml(p: { anrede: string; objekt: string; lage: string; ende: string }): string {
-  const logoUrl = 'https://dashboard.niimmo.de/nilimmo-logo.png';
-  const lage = escapeHtml(p.lage);
-  return `<!DOCTYPE html>
-<html lang="de">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
-<body style="margin:0;padding:0;background-color:#f4f4f4;font-family:Arial,Helvetica,sans-serif;color:#333;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f4;padding:20px 0;">
-<tr><td align="center">
-<table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
-  <tr><td style="background-color:#3a3a3a;padding:24px 32px;text-align:center;">
-    <img src="${logoUrl}" alt="NiImmo" height="40" style="margin-bottom:12px;display:inline-block;" />
-    <h1 style="color:#ffffff;margin:0;font-size:20px;font-weight:700;">Bestätigung Ihrer Kündigung</h1>
-  </td></tr>
-  <tr><td style="padding:32px;font-size:15px;line-height:1.6;">
-    <p style="margin:0 0 16px;">${escapeHtml(p.anrede)}</p>
-    <p style="margin:0 0 16px;">anbei erhalten Sie unsere schriftliche Bestätigung Ihrer Kündigung. Das Mietverhältnis über ${p.objekt}${lage ? ` ${lage}` : ''} endet zum <strong>${p.ende}</strong>.</p>
-    <p style="margin:0 0 16px;">Das Bestätigungsschreiben mit allen Hinweisen zur Rückgabe ist dieser E-Mail als PDF beigefügt. Für die Übergabe vereinbaren wir rechtzeitig vorher einen Termin mit Ihnen.</p>
-    <p style="margin:24px 0 0;">Mit freundlichen Grüßen<br><strong>${FIRMA.name}</strong></p>
-  </td></tr>
-  <tr><td style="background-color:#f8f9fa;padding:16px 32px;border-top:1px solid #eee;text-align:center;">
-    <p style="margin:0 0 6px;font-size:12px;color:#999;">Tel. ${FIRMA.telefon} • ${FIRMA.email}</p>
-    ${pflichtangabenHtml()}
-  </td></tr>
-</table>
-</td></tr>
-</table>
-</body>
-</html>`;
+/** Die Mail zur Bestätigung nach der Vorlage */
+export function bestaetigungsMail(p: BestaetigungsMailDaten, vorlage: Schreibvorlage): BestaetigungsMail {
+  return {
+    ...setzeMail(rendereVorlage(vorlage, bestaetigungsMailKontext(p), BESTAETIGUNG_MAIL_KATALOG), {
+      farbe: '#3a3a3a',
+      bloecke: { kasten: kasten('background-color:#f7f7f7;border-left:4px solid #3a3a3a;padding:12px 16px;margin-bottom:20px;') },
+    }),
+    anhangName: `Kuendigungsbestaetigung_${datumDeutsch(p.vertragsende).replace(/\./g, '-')}.pdf`,
+  };
 }

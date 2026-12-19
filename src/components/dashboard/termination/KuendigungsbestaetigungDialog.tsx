@@ -20,7 +20,10 @@ import { useActivityLog } from "@/hooks/useActivityLog";
 import { supabase } from "@/integrations/supabase/client";
 import { getVertragsende } from "@/utils/contractUtils";
 import { formatDatum } from "@/utils/pdf/briefLayout";
-import { generateKuendigungsbestaetigungPdf, type KuendigungsbestaetigungPdfData } from "@/utils/kuendigungPdfGenerator";
+import { SchreibvorlageStand } from "../SchreibvorlageStand";
+import { useAktiveSchreibvorlage, vorschauFehlerText, vorschauStand } from "@/hooks/useAktiveSchreibvorlage";
+import { bestaetigungStandardtext, generateKuendigungsbestaetigungPdf, type KuendigungsbestaetigungPdfData } from "@/utils/kuendigungPdfGenerator";
+import { BESTAETIGUNG_KATALOG, BESTAETIGUNG_SCHLUESSEL } from "../../../../supabase/functions/_shared/kuendigungVorlage.ts";
 import {
   abweichendeFristMoeglich, abweichendeFristText, abweichungTraegt, fristArtDerMieterkuendigung, istIsoTag, mietartFuerFrist,
   pruefeVertragsende, type EndePruefung, type FristAbweichung, type MieterKuendigungsart,
@@ -29,7 +32,6 @@ import { useUnterzeichnerWahl } from "@/hooks/useUnterzeichnerWahl";
 import { UnterzeichnerAuswahl } from "../UnterzeichnerAuswahl";
 import {
   anredeAusDatenbank,
-  bestaetigungsAbsaetze,
   briefanrede,
   empfaengerDerAuswahl,
   mailadressenDerMieter,
@@ -194,8 +196,11 @@ export const KuendigungsbestaetigungDialog = ({
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   /** Formularstand, aus dem `pdfBlob` erzeugt wurde. */
   const [blobSignatur, setBlobSignatur] = useState("");
+  // Wortlaut aus der aktiven Schreibvorlage (19.12.2026); nicht ladbar heißt: kein Schreiben, kein Rückfall auf Code
+  const vorlageAbfrage = useAktiveSchreibvorlage(BESTAETIGUNG_SCHLUESSEL, BESTAETIGUNG_KATALOG, isOpen);
+  const vorlage = vorlageAbfrage.data;
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
-  const [vorschauFehler, setVorschauFehler] = useState(false);
+  const [vorschauFehler, setVorschauFehler] = useState<string | null>(null);
   const [erzeugt, setErzeugt] = useState(false);
   const [gespeichert, setGespeichert] = useState<{ pfad: string; signatur: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -305,11 +310,11 @@ export const KuendigungsbestaetigungDialog = ({
     vorzeitig, abweichung, abweichungBestaetigt, frist]);
 
   const vorschauErzeugen = useCallback(async () => {
-    if (!pdfDaten) return;
+    if (!pdfDaten || !vorlage) return;
     const lauf = ++laufNummer.current;
-    const stand = JSON.stringify(pdfDaten);
+    const stand = vorschauStand(pdfDaten, vorlage);
     try {
-      const blob = await generateKuendigungsbestaetigungPdf(pdfDaten);
+      const blob = await generateKuendigungsbestaetigungPdf(pdfDaten, vorlage.vorlage);
       // Ein älterer Lauf, der später fertig wird, darf den neueren nicht überschreiben.
       if (lauf !== laufNummer.current) return;
       setPdfBlob(blob);
@@ -318,26 +323,26 @@ export const KuendigungsbestaetigungDialog = ({
         if (alt) URL.revokeObjectURL(alt);
         return URL.createObjectURL(blob);
       });
-      setVorschauFehler(false);
+      setVorschauFehler(null);
     } catch (err) {
       console.error("Kündigungsbestätigung konnte nicht erzeugt werden:", err);
       if (lauf !== laufNummer.current) return;
       setPdfBlob(null);
       setBlobSignatur("");
-      setVorschauFehler(true);
+      setVorschauFehler(vorschauFehlerText(err, "Das Schreiben konnte nicht erzeugt werden."));
     } finally {
       setErzeugt(true);
     }
-  }, [pdfDaten]);
+  }, [pdfDaten, vorlage]);
 
   useEffect(() => {
-    if (!isOpen || !pdfDaten) return;
+    if (!isOpen || !pdfDaten || !vorlage) return;
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(vorschauErzeugen, 400);
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [isOpen, pdfDaten, vorschauErzeugen]);
+  }, [isOpen, pdfDaten, vorlage, vorschauErzeugen]);
 
   useEffect(() => {
     if (isOpen) return;
@@ -350,7 +355,7 @@ export const KuendigungsbestaetigungDialog = ({
     });
   }, [isOpen]);
 
-  const signatur = pdfDaten ? JSON.stringify(pdfDaten) : "";
+  const signatur = pdfDaten ? vorschauStand(pdfDaten, vorlage) : "";
   // Die Vorschau läuft 400 ms hinter dem Formular her. Wer in dieser Zeit
   // speichert, würde sonst das alte PDF ablegen und versenden, während der
   // Dialog den neuen Stand als gespeichert meldet (Review 17.09.2026).
@@ -463,9 +468,9 @@ export const KuendigungsbestaetigungDialog = ({
   };
 
   const umschaltenFreitext = () => {
-    if (!useFreitext && !freitext.trim() && pdfDaten) {
+    if (!useFreitext && !freitext.trim() && pdfDaten && vorlage) {
       // Standardtext als Ausgangspunkt übernehmen, statt mit leerem Feld zu beginnen
-      setFreitext(bestaetigungsAbsaetze({ ...pdfDaten, freitext: undefined, bemerkungen: undefined }).join("\n\n"));
+      setFreitext(bestaetigungStandardtext(pdfDaten, vorlage.vorlage));
     }
     setUseFreitext(v => !v);
   };
@@ -725,7 +730,7 @@ export const KuendigungsbestaetigungDialog = ({
                 <div>
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">Brieftext</h3>
-                    <Button variant={useFreitext ? "default" : "outline"} size="sm" className="h-7 text-xs" onClick={umschaltenFreitext}>
+                    <Button variant={useFreitext ? "default" : "outline"} size="sm" className="h-7 text-xs" onClick={umschaltenFreitext} disabled={!useFreitext && !freitext.trim() && !vorlage}>
                       {useFreitext ? "Standard verwenden" : "Text anpassen"}
                     </Button>
                   </div>
@@ -741,6 +746,9 @@ export const KuendigungsbestaetigungDialog = ({
                       Standardtext mit Vertragsende, Widerspruch gegen stillschweigende Verlängerung (§ 545 BGB) und Hinweisen zur Rückgabe.
                     </p>
                   )}
+                  <div className="mt-2">
+                    <SchreibvorlageStand abfrage={vorlageAbfrage} />
+                  </div>
                 </div>
 
                 <Separator />
@@ -816,10 +824,14 @@ export const KuendigungsbestaetigungDialog = ({
                   <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
                     <p className="text-sm">Bitte zuerst wählen, wer unterzeichnet.</p>
                   </div>
+                ) : vorlageAbfrage.isError && !vorlage ? (
+                  <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
+                    <p className="text-sm">Die Schreibvorlage ist nicht ladbar — Grund und „Erneut laden“ stehen beim Brieftext.</p>
+                  </div>
                 ) : vorschauFehler ? (
                   <div className="flex flex-col items-center justify-center h-full gap-2 text-center">
                     <AlertTriangle className="h-8 w-8 text-destructive" />
-                    <p className="text-sm">Das Schreiben konnte nicht erzeugt werden.</p>
+                    <p className="text-sm">{vorschauFehler}</p>
                     <Button variant="outline" size="sm" onClick={vorschauErzeugen}>
                       <RefreshCw className="h-4 w-4 mr-1.5" />Erneut versuchen
                     </Button>

@@ -291,12 +291,12 @@ describe('Eigenes Schreiben erstellen', () => {
     await expect(werkzeug('brief_vorschau').ausfuehren({ ...EINGABE, felder: {} }, ctx)).rejects.toThrow(/Pflichtfeld „stelle“/);
     await expect(werkzeug('brief_vorschau').ausfuehren({ ...EINGABE, felder: { stelle: 'x', quatsch: 'y' } }, ctx)).rejects.toThrow(/„quatsch“/);
     await expect(werkzeug('brief_vorschau').ausfuehren({ schluessel: 'vermieterbescheinigung', felder: { stelle: 'x' } }, ctx)).rejects.toThrow(/mietvertrag_id/);
-    await expect(werkzeug('brief_vorschau').ausfuehren({ ...EINGABE, schluessel: 'betriebskostenabrechnung' }, ctx)).rejects.toThrow(/bka_abrechnung_vorschau/);
+    await expect(werkzeug('brief_vorschau').ausfuehren({ ...EINGABE, schluessel: 'betriebskostenabrechnung' }, ctx)).rejects.toThrow(/keine eigene Vorlage.*bka_abrechnung_/);
   });
 
   it('legt nach der aktiven Fassung unter Dokumente ab, in der Kategorie der Vorlage', async () => {
     const { ctx, vorgaenge, speicher } = attrappe();
-    const r = (await werkzeug('brief_ablegen').ausfuehren(EINGABE, ctx)) as { ok: boolean; dokument_pfad: string };
+    const r = (await werkzeug('brief_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ctx)) as { ok: boolean; dokument_pfad: string };
     expect(r.ok).toBe(true);
     expect(r.dokument_pfad).toMatch(new RegExp(`^schreiben/${VERTRAG}/vermieterbescheinigung_2026-12-16_\\d{6}\\.pdf$`));
     expect(speicher).toHaveLength(1);
@@ -305,8 +305,12 @@ describe('Eigenes Schreiben erstellen', () => {
     expect(dokument).not.toHaveProperty('immobilie_id');
     expect(werkzeug('brief_ablegen').eingabe.properties).not.toHaveProperty('vorlage_version');
 
+    const spaeter = attrappe();
+    await expect(werkzeug('brief_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 2 }, spaeter.ctx)).rejects.toThrow(/Aktiv ist Version 1.*freigegeben wurde Version 2/);
+    expect(spaeter.speicher).toEqual([]);
+
     const ohneRecht = attrappe({ rechte: ['vorlagen_pflegen'] });
-    await expect(werkzeug('brief_ablegen').ausfuehren(EINGABE, ohneRecht.ctx)).rejects.toBeInstanceOf(Fachfehler);
+    await expect(werkzeug('brief_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ohneRecht.ctx)).rejects.toBeInstanceOf(Fachfehler);
     expect(ohneRecht.speicher).toEqual([]);
   });
 
@@ -325,7 +329,7 @@ describe('Eigenes Schreiben erstellen', () => {
     const v = (await werkzeug('brief_vorschau').ausfuehren(eingabe, ctx)) as { text: string; ablage: string };
     expect(v.text).toContain('Hiermit bestätigen wir Max Beispiel den Eingang.');
     expect(v.ablage).toBe('am Objekt');
-    await werkzeug('brief_ablegen').ausfuehren(eingabe, ctx);
+    await werkzeug('brief_ablegen').ausfuehren({ ...eingabe, freigegebene_vorlage_version: 1 }, ctx);
     const dokument = vorgaenge.find((x) => x.tabelle === 'dokumente')?.daten as Zeile;
     expect(dokument).toMatchObject({ immobilie_id: OBJEKT, kategorie: 'Schriftverkehr' });
     expect(dokument).not.toHaveProperty('mietvertrag_id');
@@ -336,7 +340,7 @@ describe('Eigenes Schreiben erstellen', () => {
 describe('Meldungen (Review 16.12.2026)', () => {
   it('eine nur als Entwurf angelegte Vorlage nennt den Entwurf statt „stillgelegt“', async () => {
     const { ctx } = attrappe({ vorlagen: [fassung('vermieterbescheinigung', 1, 'entwurf', BESCHEINIGUNG)] });
-    await expect(werkzeug('brief_ablegen').ausfuehren({ schluessel: 'vermieterbescheinigung', mietvertrag_id: VERTRAG, felder: { stelle: 'x' } }, ctx))
+    await expect(werkzeug('brief_ablegen').ausfuehren({ freigegebene_vorlage_version: 1, schluessel: 'vermieterbescheinigung', mietvertrag_id: VERTRAG, felder: { stelle: 'x' } }, ctx))
       .rejects.toThrow(/noch nicht aktiviert — es gibt nur den Entwurf \(Version 1\)/);
     const r = (await werkzeug('brief_vorschau').ausfuehren({ schluessel: 'vermieterbescheinigung', mietvertrag_id: VERTRAG, felder: { stelle: 'x' }, vorlage_version: 1 }, ctx)) as { hinweis: string };
     expect(r.hinweis).toContain('nicht aktiv');

@@ -7,6 +7,8 @@
 // Kündigung von Wohnraum braucht die Schriftform (§ 568 Abs. 1 BGB): Versendet wird nichts — das Schreiben geht
 // unterschrieben per Bote oder Einschreiben raus. Fristlos wegen Zahlungsverzug bleibt bei der Mahnung (Stufe 3).
 
+import { KUENDIGUNG_SCHLUESSEL } from '../../_shared/kuendigungVorlage.ts';
+import { type GewaehlteVorlage, ladeSchreibvorlage, VORLAGE_VERSION } from '../vorlagen.ts';
 import { anschriftAngaben } from '../anschriften.ts';
 import { anredeAusDatenbank } from '../../_shared/kuendigungsbestaetigung.ts';
 import { kuendigungSetzen, type KuendigungPdfData, type KuendigungsTyp } from '../../_shared/kuendigungSchreiben.ts';
@@ -99,12 +101,13 @@ interface Entwurf {
   daten: KuendigungPdfData;
   sperre: string | null;
   code: string;
+  vorlage: GewaehlteVorlage;
   eckdaten: Record<string, unknown>;
 }
 
 const text = (wert: unknown): string => (typeof wert === 'string' ? wert.trim() : '');
 
-async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entwurf> {
+async function entwerfen(e: Record<string, unknown>, ctx: Kontext, vorlageVersion?: unknown): Promise<Entwurf> {
   const akte = await ladeVertragsakte(ctx, e.mietvertrag_id as string);
   const v = akte.vertrag;
   // Strenger als der Dialog: Ein gekündigter oder beendeter Vertrag wird hier nicht noch einmal gekündigt
@@ -165,6 +168,8 @@ async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entw
     einheitBezeichnung: mietsache,
     immobilieAdresse: akte.immobilie ? anschrift(akte.immobilie) : '',
     vertragStart: briefDatum(vertragVom),
+    vertragsart: f.vertragsart,
+    einheitentyp: akte.einheit?.einheitentyp ?? null,
     kuendigungsdatum: istIsoTag(kuendigungsdatum) ? briefDatum(kuendigungsdatum) : 'TT.MM.JJJJ',
     kuendigungsgrund: grund,
     begruendung: begruendung || undefined,
@@ -180,7 +185,9 @@ async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entw
   const felderOhneZeit = istIsoTag(vertragsende)
     ? (({ aktualisiert_am: _zeit, ...rest }) => rest)(vertragsfelderDerKuendigung(typ, vertragsende))
     : null;
-  const code = await freigabeCode({ art: 'vermieterkuendigung', tag: ctx.heute, vertrag: v.id, daten, felder: felderOhneZeit });
+  // Mit Fassung der Vorlage: Ändert sich der Wortlaut nach der Vorschau, gilt der Code nicht mehr (19.12.2026)
+  const vorlage = await ladeSchreibvorlage(ctx, KUENDIGUNG_SCHLUESSEL, vorlageVersion);
+  const code = await freigabeCode({ art: 'vermieterkuendigung', tag: ctx.heute, vertrag: v.id, daten, felder: felderOhneZeit, vorlage: vorlage.kennung });
   const frist = pruefung.frist;
   return {
     vertragId: v.id,
@@ -191,6 +198,7 @@ async function entwerfen(e: Record<string, unknown>, ctx: Kontext): Promise<Entw
     daten,
     sperre,
     code,
+    vorlage,
     eckdaten: {
       mietvertrag_id: v.id,
       art: TYP_TEXT[typ],
@@ -232,16 +240,18 @@ const vorschau: Werkzeug = {
     'wird. Liefert einen Freigabe-Code. Dem Nutzer alles zeigen — Gründe nie selbst ausdenken — und ausdrücklich fragen; ' +
     'erst nach seinem Ja kuendigung_aussprechen mit denselben Angaben und diesem Code. Fristlos wegen Zahlungsverzug ' +
     'nur über die Mahnung (Stufe 3). Für eine Kündigung des Mieters kuendigung_erfassen.',
-  eingabe: EINGABE,
+  eingabe: objekt({ ...(EINGABE.properties as Record<string, Schema>), vorlage_version: VORLAGE_VERSION }, EINGABE.required ?? []),
   rollen: NUR_ADMIN,
   schreibt: false,
   async ausfuehren(e, ctx) {
-    const x = await entwerfen(e, ctx);
-    const satz = await setzeSchreiben(ctx, kuendigungSetzen, x.daten);
+    const x = await entwerfen(e, ctx, e.vorlage_version);
+    const satz = await setzeSchreiben(ctx, kuendigungSetzen, x.daten, x.vorlage.vorlage);
     return {
       ...x.eckdaten,
       gesperrt: !!x.sperre,
-      ...(x.sperre ? { sperre: x.sperre } : { freigabe_code: x.code }),
+      ...x.vorlage.angaben,
+      // Ausgesprochen wird nur nach der aktiven Fassung — für einen Entwurf der Vorlage gibt es keinen Code
+      ...(x.sperre ? { sperre: x.sperre } : x.vorlage.aktiv ? { freigabe_code: x.code } : {}),
       brieftext: satz.seiten,
       seiten: satz.seiten.length,
       zustellung: SCHRIFTFORM,
@@ -270,7 +280,7 @@ const aussprechen: Werkzeug = {
     const x = await entwerfen(e, ctx);
     if (x.sperre) throw new Fachfehler(`${x.sperre} Es wurde nichts gekündigt.`);
     pruefeFreigabe(e.freigabe_code, x.code);
-    const satz = await setzeSchreiben(ctx, kuendigungSetzen, x.daten);
+    const satz = await setzeSchreiben(ctx, kuendigungSetzen, x.daten, x.vorlage.vorlage);
     if (!satz.bilderVollstaendig) throw new Fachfehler(BILDER_FEHLEN);
     // TerminationDialog.tsx (handleManualTermination): Schreiben ablegen, dann der Vertrag; scheitert der Vertrag,
     // verschwindet das Schreiben wieder (ohne Kündigung gehört es nirgends hin)
@@ -304,6 +314,7 @@ const aussprechen: Werkzeug = {
     const fristlos = x.typ === 'ausserordentlich_fristlos';
     return {
       ok: true,
+      ...x.vorlage.angaben,
       mietvertrag_id: x.vertragId,
       status: data[0].status,
       ...(fristlos ? { raeumungsfrist_bis: x.vertragsende } : { vertragsende: x.vertragsende }),

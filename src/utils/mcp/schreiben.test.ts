@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 import { WERKZEUGE } from '../../../supabase/functions/mcp/server.ts';
 import { Fachfehler, type Kontext } from '../../../supabase/functions/mcp/werkzeug.ts';
+import { STARTVORLAGEN } from '../../../supabase/functions/_shared/vorlagenKataloge.ts';
 import { mitTextaufnahme, type BriefMittel } from '../../../supabase/functions/_shared/briefbogen.ts';
 import { mieterhoehungSetzen, type MieterhoehungPdfData } from '../../../supabase/functions/_shared/mieterhoehungSchreiben.ts';
 
@@ -59,6 +60,10 @@ function attrappe(o: {
       { id: 'b1', email: 'muster@niimmo.de', kontaktname: 'Frau Maria Muster, M. A.', unterschrift: 'Maria Muster (M. A.)', funktion: 'Hausverwaltung', telefon: '05138 - 600 72 70' },
       { id: 'b2', email: 'vogel@niimmo.de', kontaktname: 'Herr Bernd Vogel', unterschrift: 'Bernd Vogel', funktion: 'Prokurist', telefon: '05138 - 600 72 77' },
     ],
+    schreibvorlagen: Object.entries(STARTVORLAGEN).map(([schluessel, inhalt]) => ({
+      id: `sv-${schluessel}`, schluessel, art: schluessel, version: 1, status: 'aktiv', notiz: null, kanal: 'app',
+      created_at: '2026-12-19T10:00:00Z', updated_at: '2026-12-19T10:00:00Z', aktiviert_am: '2026-12-19T10:00:00Z', inhalt,
+    })),
     ki_rechte: o.ohneRecht ? [] : [{ user_id: 'u1', recht: 'dokumente_ablegen' }],
     dokumente: [],
   };
@@ -172,8 +177,8 @@ describe('Textaufnahme der Vorschau', () => {
       .replace(/\/CreationDate \(D:[^)]*\)/g, '').replace(/\/ID \[ <[0-9A-F]+> <[0-9A-F]+> \]/g, '');
     const mittel = await MITTEL();
     const aufnahme = mitTextaufnahme(mittel.neuesPdf);
-    const mit = await norm(mieterhoehungSetzen(daten, { ...mittel, neuesPdf: aufnahme.neuesPdf }));
-    const ohne = await norm(mieterhoehungSetzen(daten, mittel));
+    const mit = await norm(mieterhoehungSetzen(daten, { ...mittel, neuesPdf: aufnahme.neuesPdf }, { vorlage: STARTVORLAGEN.mieterhoehung }));
+    const ohne = await norm(mieterhoehungSetzen(daten, mittel, { vorlage: STARTVORLAGEN.mieterhoehung }));
     expect(mit).toBe(ohne);
     const zeilen = aufnahme.seiten().flat();
     expect(zeilen).toContain('Sehr geehrte Frau Beispiel,');
@@ -285,7 +290,7 @@ describe('mieterhoehungsverlangen_vorschau', () => {
 describe('mieterhoehungsverlangen_ablegen', () => {
   it('legt PDF, Dokumentzeile und Vorgang an wie der Dialog', async () => {
     const { ctx, vorgaenge, speicher } = attrappe();
-    const r = await ablegen.ausfuehren({ ...EINGABE, neue_betriebskosten: 130 }, ctx) as Record<string, unknown>;
+    const r = await ablegen.ausfuehren({ freigegebene_vorlage_version: 1, ...EINGABE, neue_betriebskosten: 130 }, ctx) as Record<string, unknown>;
     expect(r.ok).toBe(true);
     const upload = speicher.find((s) => s.art === 'upload')?.daten as { pfad: string; laenge: number; opt: unknown };
     expect(upload.pfad).toMatch(new RegExp(`^mieterhoehungen/${VERTRAG}/Mieterhoehung_2026-12-06_\\d{6}\\.pdf$`));
@@ -309,7 +314,7 @@ describe('mieterhoehungsverlangen_ablegen', () => {
 
   it('legt ohne Briefbilder nichts ab; die Vorschau sagt es', async () => {
     const { ctx, speicher } = attrappe({ briefMittel: OHNE_BILDER });
-    await expect(ablegen.ausfuehren(EINGABE, ctx)).rejects.toThrow('nicht abrufbar');
+    await expect(ablegen.ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ctx)).rejects.toThrow('nicht abrufbar');
     expect(speicher).toEqual([]);
     const r = await vorschau.ausfuehren(EINGABE, ctx) as Record<string, unknown>;
     expect(r.hinweis_briefbogen).toContain('nicht abrufbar');
@@ -317,7 +322,7 @@ describe('mieterhoehungsverlangen_ablegen', () => {
 
   it('meldet eine liegengebliebene Datei mit Pfad, wenn das Aufräumen scheitert', async () => {
     const { ctx, daten } = attrappe({ vorgangFehler: { message: 'nope', code: '23514' }, dateiBleibt: true });
-    const fehler = await ablegen.ausfuehren(EINGABE, ctx).then(() => null, (e: Error) => e);
+    const fehler = await ablegen.ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ctx).then(() => null, (e: Error) => e);
     expect(fehler?.message).toContain('Die Werte verletzen eine Regel der Datenbank.');
     expect(fehler?.message).toMatch(/PDF-Datei blieb im Speicher \(mieterhoehungen\//);
     expect(daten.dokumente).toEqual([]);
@@ -325,26 +330,26 @@ describe('mieterhoehungsverlangen_ablegen', () => {
 
   it('prüft das Recht für Claude vor dem Hochladen', async () => {
     const { ctx, speicher } = attrappe({ ohneRecht: true });
-    await expect(ablegen.ausfuehren(EINGABE, ctx)).rejects.toBeInstanceOf(Fachfehler);
+    await expect(ablegen.ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ctx)).rejects.toBeInstanceOf(Fachfehler);
     expect(speicher).toEqual([]);
   });
 
   it('legt über der Kappungsgrenze nur nach ausdrücklicher Bestätigung ab', async () => {
     const ohne = attrappe();
-    await expect(ablegen.ausfuehren({ ...EINGABE, neue_kaltmiete: 620 }, ohne.ctx)).rejects.toThrow('trotz_kappungsgrenze');
+    await expect(ablegen.ausfuehren({ freigegebene_vorlage_version: 1, ...EINGABE, neue_kaltmiete: 620 }, ohne.ctx)).rejects.toThrow('trotz_kappungsgrenze');
     expect(ohne.speicher).toEqual([]);
     const mit = attrappe();
-    const r = await ablegen.ausfuehren({ ...EINGABE, neue_kaltmiete: 620, trotz_kappungsgrenze: true }, mit.ctx) as Record<string, unknown>;
+    const r = await ablegen.ausfuehren({ freigegebene_vorlage_version: 1, ...EINGABE, neue_kaltmiete: 620, trotz_kappungsgrenze: true }, mit.ctx) as Record<string, unknown>;
     expect(r.ok).toBe(true);
   });
 
   it('ersetzt ein offenes Verlangen nur nach Bestätigung und zieht es zurück', async () => {
     const offen = [{ id: 'm1', status: 'verlangt', wirksam_ab: '2027-02-01', alte_kaltmiete: 500, neue_kaltmiete: 540, neue_betriebskosten: 120, verlangt_am: '2026-11-02' }];
     const ohne = attrappe({ erhoehungen: offen });
-    await expect(ablegen.ausfuehren(EINGABE, ohne.ctx)).rejects.toThrow('offene_verlangen_ersetzen');
+    await expect(ablegen.ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ohne.ctx)).rejects.toThrow('offene_verlangen_ersetzen');
     expect(ohne.speicher).toEqual([]);
     const mit = attrappe({ erhoehungen: structuredClone(offen) });
-    const r = await ablegen.ausfuehren({ ...EINGABE, offene_verlangen_ersetzen: true }, mit.ctx) as Record<string, unknown>;
+    const r = await ablegen.ausfuehren({ freigegebene_vorlage_version: 1, ...EINGABE, offene_verlangen_ersetzen: true }, mit.ctx) as Record<string, unknown>;
     expect(r.zurueckgezogene_verlangen).toBe(1);
     const rueckzug = mit.vorgaenge.find((v) => v.art === 'update' && v.tabelle === 'mieterhoehungen');
     expect(rueckzug?.daten).toMatchObject({ status: 'zurueckgezogen' });
@@ -354,7 +359,7 @@ describe('mieterhoehungsverlangen_ablegen', () => {
 
   it('nimmt Datei und Dokumentzeile zurück, wenn der Vorgang scheitert', async () => {
     const { ctx, speicher, daten } = attrappe({ vorgangFehler: { message: 'nope', code: 'P0001', hint: 'STAFFEL_ODER_INDEX' } });
-    await expect(ablegen.ausfuehren(EINGABE, ctx)).rejects.toThrow('Staffel- oder Indexmiete');
+    await expect(ablegen.ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ctx)).rejects.toThrow('Staffel- oder Indexmiete');
     expect(daten.dokumente).toEqual([]);
     const entfernt = speicher.find((s) => s.art === 'remove')?.daten as string[];
     expect(entfernt[0]).toMatch(/^mieterhoehungen\//);

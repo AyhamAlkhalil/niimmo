@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { WERKZEUGE, SERVER } from '../../../supabase/functions/mcp/server.ts';
 import { Fachfehler, type Kontext } from '../../../supabase/functions/mcp/werkzeug.ts';
 import type { BriefMittel } from '../../../supabase/functions/_shared/briefbogen.ts';
+import { ABRECHNUNG_MAIL_STARTVORLAGE } from '../../../supabase/functions/_shared/nebenkostenabrechnungMail.ts';
 import { BKA_STARTVORLAGE } from '../../../supabase/functions/_shared/bkaVorlage.ts';
 
 // Betriebskostenabrechnung als Schreiben und Versand über Claude (11.12.2026). Gerechnet wird wie Schritt 3 (die Rechnung
@@ -72,7 +73,10 @@ function attrappe(o: { versand?: Zeile[]; rechte?: string[]; ohneBilder?: boolea
       { id: 'b1', email: 'muster@niimmo.de', kontaktname: 'Frau Maria Muster', unterschrift: 'Maria Muster', funktion: 'Hausverwaltung', telefon: '05138 - 600 72 70' },
       { id: 'b2', email: 'chef@niimmo.de', kontaktname: 'Herr Max Chef', unterschrift: 'Max Chef', funktion: 'Geschäftsführer', telefon: '05138 - 600 72 71' },
     ],
-    schreibvorlagen: o.vorlagen ?? [vorlageZeile(1, 'aktiv')],
+    schreibvorlagen: [
+      ...(o.vorlagen ?? [vorlageZeile(1, 'aktiv')]),
+      { ...vorlageZeile(1, 'aktiv', ABRECHNUNG_MAIL_STARTVORLAGE), id: 'svm', schluessel: 'betriebskostenabrechnung_mail', art: 'betriebskostenabrechnung_mail' },
+    ],
   };
   const vorgaenge: Vorgang[] = [];
   const speicher: Vorgang[] = [];
@@ -169,7 +173,7 @@ describe('Katalog', () => {
     for (const name of ['bka_abrechnung_vorschau', 'bka_abrechnung_ablegen', 'bka_abrechnung_versand_vorschau', 'bka_abrechnung_versenden']) {
       expect(werkzeug(name).rollen, name).toEqual(['admin']);
     }
-    expect(SERVER.version).toBe('1.11.0');
+    expect(SERVER.version).toBe('1.12.0');
     expect(SERVER.hinweise).toContain('bka_abrechnung_versand_vorschau');
     expect(SERVER.hinweise).not.toContain('Betriebskostenabrechnung als Schreiben');
   });
@@ -208,7 +212,7 @@ describe('bka_abrechnung_vorschau', () => {
     const r = await werkzeug('bka_abrechnung_vorschau').ausfuehren(EINGABE, ctx) as Record<string, unknown>;
     expect(r.gesperrt).toBe(true);
     expect((r.sperren as string[]).join(' ')).toMatch(/Vorauszahlung/);
-    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ctx)).rejects.toThrow(/vorauszahlung_feststellen/);
+    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ctx)).rejects.toThrow(/vorauszahlung_feststellen/);
   });
 
   it('lehnt einen Vertrag aus einem anderen Objekt ab', async () => {
@@ -221,7 +225,7 @@ describe('bka_abrechnung_vorschau', () => {
 describe('bka_abrechnung_ablegen', () => {
   it('legt das PDF unter Dokumente ab, vermerkt „PDF erstellt“ und schreibt die Anteile fort', async () => {
     const { ctx, vorgaenge, speicher } = attrappe();
-    const r = await werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ctx) as Record<string, unknown>;
+    const r = await werkzeug('bka_abrechnung_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ctx) as Record<string, unknown>;
     expect(r.ok).toBe(true);
     expect(String(r.dokument_pfad)).toMatch(new RegExp(`^betriebskostenabrechnungen/${V1}/Betriebskostenabrechnung_2025_2026-12-11_\\d{6}\\.pdf$`));
     expect(r.dateiname).toBe('Betriebskostenabrechnung_2025_Anna_Muster.pdf');
@@ -238,10 +242,10 @@ describe('bka_abrechnung_ablegen', () => {
 
   it('ohne Briefbilder und ohne Recht wird nichts abgelegt', async () => {
     const ohneBilder = attrappe({ ohneBilder: true });
-    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ohneBilder.ctx)).rejects.toThrow(/Briefbogens/);
+    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ohneBilder.ctx)).rejects.toThrow(/Briefbogens/);
     expect(ohneBilder.speicher).toEqual([]);
     const ohneRecht = attrappe({ rechte: [] });
-    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ohneRecht.ctx)).rejects.toThrow(/Recht/);
+    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ohneRecht.ctx)).rejects.toThrow(/Recht/);
     expect(ohneRecht.speicher).toEqual([]);
   });
 });
@@ -366,7 +370,7 @@ describe('Schreibvorlage der Abrechnung (16.12.2026)', () => {
   it('ohne aktive Vorlage entsteht nichts; ein Entwurf nur in der Vorschau', async () => {
     const ohne = attrappe({ vorlagen: [vorlageZeile(1, 'abgeloest')] });
     await expect(werkzeug('bka_abrechnung_vorschau').ausfuehren(EINGABE, ohne.ctx)).rejects.toThrow(/keine aktive Fassung/);
-    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren(EINGABE, ohne.ctx)).rejects.toThrow(/keine aktive Fassung/);
+    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, ohne.ctx)).rejects.toThrow(/keine aktive Fassung/);
     expect(ohne.speicher).toEqual([]);
 
     const entwurf = { ...BKA_STARTVORLAGE, schlusssatz: 'Mit Dank für die gute Zusammenarbeit.' };
@@ -377,6 +381,14 @@ describe('Schreibvorlage der Abrechnung (16.12.2026)', () => {
     const aktiv = await werkzeug('bka_abrechnung_vorschau').ausfuehren(EINGABE, ctx) as Record<string, unknown>;
     expect(String(aktiv.brief)).not.toContain('Mit Dank');
     expect(werkzeug('bka_abrechnung_ablegen').eingabe.properties).not.toHaveProperty('vorlage_version');
+
+    // Abgelegt wird nur die Fassung, die der Nutzer gesehen hat (Review 19.12.2026)
+    expect(aktiv.vorlage).toMatchObject({ version: 1 });
+    expect(werkzeug('bka_abrechnung_ablegen').eingabe.required).toContain('freigegebene_vorlage_version');
+    const spaeter = attrappe({ vorlagen: [vorlageZeile(1, 'abgeloest'), vorlageZeile(2, 'aktiv', entwurf)] });
+    await expect(werkzeug('bka_abrechnung_ablegen').ausfuehren({ ...EINGABE, freigegebene_vorlage_version: 1 }, spaeter.ctx)).rejects.toThrow(/Aktiv ist Version 2.*nichts abgelegt/);
+    expect(spaeter.speicher).toEqual([]);
+    expect(spaeter.vorgaenge).toEqual([]);
   });
 
   it('ein unbekannter Unterzeichner sperrt', async () => {

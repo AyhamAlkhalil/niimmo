@@ -13,7 +13,10 @@
 // etwas, passt er nicht mehr. Was versendet wird, hat der Nutzer also vorher im Chat gesehen. Versenden braucht das Recht
 // schreiben_versenden (ki_rechte); die Functions prüfen es mit dem Token des Nutzers selbst noch einmal.
 
-import { generateMahnungHtml, mahnungMailBetreff, mahnungText, mailDatenAusVormerkung } from '../../_shared/mahnungMail.ts';
+import { MAHNUNG_MAIL_SCHLUESSEL, mahnungMail, mailDatenAusVormerkung } from '../../_shared/mahnungMail.ts';
+import { MAHNUNG_SCHLUESSEL } from '../../_shared/mahnungVorlage.ts';
+import { BESTAETIGUNG_SCHLUESSEL } from '../../_shared/kuendigungVorlage.ts';
+import { fachlich, FREIGEGEBENE_VERSION, ladeSchreibvorlage, pruefeFreigegebeneVersion, VORLAGE_VERSION } from '../vorlagen.ts';
 import { mahnungSetzen, type MahnungPdfData } from '../../_shared/mahnungSchreiben.ts';
 import { mahnfolgeAusgeglichen } from '../../_shared/mahnfolge.ts';
 import {
@@ -63,7 +66,7 @@ import {
   vorausgewaehlteEmpfaenger,
   type Anrede,
 } from '../../_shared/kuendigungsbestaetigung.ts';
-import { anredeDerMail, bestaetigungsMail, lageDerMietsache } from '../../_shared/kuendigungsbestaetigungMail.ts';
+import { anredeDerMail, BESTAETIGUNG_MAIL_SCHLUESSEL, bestaetigungsMail, lageDerMietsache } from '../../_shared/kuendigungsbestaetigungMail.ts';
 import { kuendigungsbestaetigungSetzen, type KuendigungsbestaetigungPdfData } from '../../_shared/kuendigungSchreiben.ts';
 import {
   abweichendeFristMoeglich,
@@ -395,6 +398,8 @@ async function mahnungEntwerfen(e: Record<string, unknown>, ctx: Kontext): Promi
     einheitBezeichnung: mietsache,
     immobilieAdresse: immobilie ? anschrift(immobilie) : '',
     vertragStart: vertrag.start_datum ? briefDatum(vertrag.start_datum) : 'N/A',
+    vertragsart: vertrag.vertragsart,
+    einheitentyp: einheit?.einheitentyp ?? null,
     mahnstufe: stufe,
     datum: briefDatum(ctx.heute),
     offeneForderungen: postenZeilen,
@@ -466,14 +471,16 @@ const mahnungVorschau: Werkzeug = {
     'erinnerung, 2 Mahnung, 3 Mahnung mit fristloser Kündigung), Rückstand mit offenen Posten, Verzugszinsen, Mahnkosten, ' +
     'Frist, Sperren und den Text, wie er gedruckt wird. Dem Nutzer zeigen; ist nichts gesperrt, mit denselben Angaben ' +
     'mahnung_ablegen.',
-  eingabe: MAHNUNG_EINGABE,
+  eingabe: objekt({ ...(MAHNUNG_EINGABE.properties as Record<string, Schema>), vorlage_version: VORLAGE_VERSION }, MAHNUNG_EINGABE.required ?? []),
   rollen: NUR_ADMIN,
   schreibt: false,
   async ausfuehren(e, ctx) {
     const entwurf = await mahnungEntwerfen(e, ctx);
-    const satz = await setzeSchreiben(ctx, mahnungSetzen, entwurf.daten);
+    const vorlage = await ladeSchreibvorlage(ctx, MAHNUNG_SCHLUESSEL, e.vorlage_version);
+    const satz = await setzeSchreiben(ctx, mahnungSetzen, entwurf.daten, vorlage.vorlage);
     return {
       ...entwurf.eckdaten,
+      ...vorlage.angaben,
       gesperrt: entwurf.sperren.length > 0,
       sperren: entwurf.sperren,
       hinweise: entwurf.hinweise,
@@ -490,14 +497,20 @@ const mahnungAblegen: Werkzeug = {
   beschreibung:
     'Erstellt die Mahnung als PDF, legt sie unter Dokumente ab (Schriftverkehr) und merkt sie bei send-mahnung zum ' +
     'Versand vor — wie „Speichern“ im Mahnungsdialog. Versendet nichts und ändert die Mahnstufe nicht; danach ' +
-    'mahnung_versand_vorschau. Vorher mahnung_vorschau zeigen; dieselben Angaben verwenden.',
-  eingabe: MAHNUNG_EINGABE,
+    'mahnung_versand_vorschau. Vorher mahnung_vorschau zeigen; dieselben Angaben verwenden, dazu die gezeigte Version der ' +
+    'Schreibvorlage.',
+  eingabe: objekt(
+    { ...(MAHNUNG_EINGABE.properties as Record<string, Schema>), freigegebene_vorlage_version: FREIGEGEBENE_VERSION },
+    [...(MAHNUNG_EINGABE.required ?? []), 'freigegebene_vorlage_version'],
+  ),
   rollen: NUR_ADMIN,
   schreibt: true,
   async ausfuehren(e, ctx) {
     const entwurf = await mahnungEntwerfen(e, ctx);
     if (entwurf.sperren.length > 0) throw new Fachfehler(entwurf.sperren.join(' '));
-    const satz = await setzeSchreiben(ctx, mahnungSetzen, entwurf.daten);
+    const vorlage = await ladeSchreibvorlage(ctx, MAHNUNG_SCHLUESSEL);
+    pruefeFreigegebeneVersion(e.freigegebene_vorlage_version, vorlage.kennung.version);
+    const satz = await setzeSchreiben(ctx, mahnungSetzen, entwurf.daten, vorlage.vorlage);
     if (!satz.bilderVollstaendig) throw new Fachfehler(BILDER_FEHLEN);
     const vertragId = entwurf.akte.vertrag.id;
     const ablage = await legeSchreibenAb(ctx, {
@@ -531,6 +544,7 @@ const mahnungAblegen: Werkzeug = {
       ok: true,
       dokument_id: ablage.dokumentId,
       dokument_pfad: ablage.pfad,
+      ...vorlage.angaben,
       mahnstufe: entwurf.stufe,
       gesamtbetrag: entwurf.eckdaten.gesamtbetrag,
       zahlungsfrist: briefDatum(entwurf.fristIso),
@@ -669,9 +683,8 @@ async function mahnungVersandEntwerfen(e: Record<string, unknown>, ctx: Kontext)
       immobilieName,
       immobilieAdresse,
     };
-    const html = generateMahnungHtml(mailDatenAusVormerkung(anfrage, stufe, gespeichert), fristIso);
-    const betreff = mahnungMailBetreff(stufe, immobilieName);
-    const text = mahnungText(html);
+    const mailvorlage = await ladeSchreibvorlage(ctx, MAHNUNG_MAIL_SCHLUESSEL);
+    const { betreff, text } = fachlich(() => mahnungMail(mailDatenAusVormerkung(anfrage, stufe, gespeichert), fristIso, mailvorlage.vorlage));
     const body = {
       versandart: 'email',
       recipientEmails: empfaenger,
@@ -680,8 +693,10 @@ async function mahnungVersandEntwerfen(e: Record<string, unknown>, ctx: Kontext)
       fristDatum: fristIso,
       pdfPath: v.dokument_pfad,
       mietvertragId: vertrag.id,
+      // send-mahnung versendet nur, wenn diese Fassung noch aktiv ist — der Nutzer hat genau ihren Text gesehen
+      mailVorlageVersion: mailvorlage.kennung.version,
     };
-    const code = await freigabeCode({ art: 'mahnung_email', tag: ctx.heute, pfad: v.dokument_pfad, empfaenger, kopie, betreff, text });
+    const code = await freigabeCode({ art: 'mahnung_email', tag: ctx.heute, pfad: v.dokument_pfad, empfaenger, kopie, betreff, text, vorlage: mailvorlage.kennung });
     return {
       vormerkung: v,
       body,
@@ -689,7 +704,7 @@ async function mahnungVersandEntwerfen(e: Record<string, unknown>, ctx: Kontext)
       anzeige: {
         ...kern,
         versandart: 'email',
-        mail: { an: empfaenger, kopie, betreff, text, anhang: v.dokument_pfad.split('/').pop() },
+        mail: { an: empfaenger, kopie, betreff, text, anhang: v.dokument_pfad.split('/').pop(), vorlage: mailvorlage.angaben.vorlage },
         folgen: `Nach dem Versand steht der Vertrag auf Mahnstufe ${stufe}; Zugang heute.`,
         hinweise,
       },
@@ -995,14 +1010,16 @@ const bestaetigungVorschau: Werkzeug = {
     'Entwirft die Bestätigung einer Mieterkündigung wie der Dialog der App und speichert nichts: Fristprüfung ab dem ' +
     'Eingang, Sperren und den Text, wie er gedruckt wird. Dem Nutzer zeigen; ist nichts gesperrt, mit denselben Angaben ' +
     'kuendigungsbestaetigung_ablegen.',
-  eingabe: BESTAETIGUNG_EINGABE,
+  eingabe: objekt({ ...(BESTAETIGUNG_EINGABE.properties as Record<string, Schema>), vorlage_version: VORLAGE_VERSION }, BESTAETIGUNG_EINGABE.required ?? []),
   rollen: NUR_ADMIN,
   schreibt: false,
   async ausfuehren(e, ctx) {
     const entwurf = await bestaetigungEntwerfen(e, ctx);
-    const satz = await setzeSchreiben(ctx, kuendigungsbestaetigungSetzen, entwurf.daten);
+    const vorlage = await ladeSchreibvorlage(ctx, BESTAETIGUNG_SCHLUESSEL, e.vorlage_version);
+    const satz = await setzeSchreiben(ctx, kuendigungsbestaetigungSetzen, entwurf.daten, vorlage.vorlage);
     return {
       ...entwurf.eckdaten,
+      ...vorlage.angaben,
       gesperrt: entwurf.sperren.length > 0,
       sperren: entwurf.sperren,
       brieftext: satz.seiten,
@@ -1018,14 +1035,19 @@ const bestaetigungAblegen: Werkzeug = {
   beschreibung:
     'Erstellt die Kündigungsbestätigung als PDF und legt sie unter Dokumente ab (Kategorie Kündigung) — wie „Speichern“ im ' +
     'Dialog. Versendet nichts; danach kuendigungsbestaetigung_versand_vorschau (oder per Post schicken). Vorher ' +
-    'kuendigungsbestaetigung_vorschau zeigen; dieselben Angaben verwenden.',
-  eingabe: BESTAETIGUNG_EINGABE,
+    'kuendigungsbestaetigung_vorschau zeigen; dieselben Angaben verwenden, dazu die gezeigte Version der Schreibvorlage.',
+  eingabe: objekt(
+    { ...(BESTAETIGUNG_EINGABE.properties as Record<string, Schema>), freigegebene_vorlage_version: FREIGEGEBENE_VERSION },
+    [...(BESTAETIGUNG_EINGABE.required ?? []), 'freigegebene_vorlage_version'],
+  ),
   rollen: NUR_ADMIN,
   schreibt: true,
   async ausfuehren(e, ctx) {
     const entwurf = await bestaetigungEntwerfen(e, ctx);
     if (entwurf.sperren.length > 0) throw new Fachfehler(entwurf.sperren.join(' '));
-    const satz = await setzeSchreiben(ctx, kuendigungsbestaetigungSetzen, entwurf.daten);
+    const vorlage = await ladeSchreibvorlage(ctx, BESTAETIGUNG_SCHLUESSEL);
+    pruefeFreigegebeneVersion(e.freigegebene_vorlage_version, vorlage.kennung.version);
+    const satz = await setzeSchreiben(ctx, kuendigungsbestaetigungSetzen, entwurf.daten, vorlage.vorlage);
     if (!satz.bilderVollstaendig) throw new Fachfehler(BILDER_FEHLEN);
     const ablage = await legeSchreibenAb(ctx, {
       ordner: 'kuendigungen',
@@ -1039,6 +1061,7 @@ const bestaetigungAblegen: Werkzeug = {
       ok: true,
       dokument_id: ablage.dokumentId,
       dokument_pfad: ablage.pfad,
+      ...vorlage.angaben,
       link: await linkZu(ctx, ablage.pfad),
       hinweis: 'Gespeichert, noch nicht versendet. Per E-Mail: kuendigungsbestaetigung_versand_vorschau mit diesem dokument_pfad.',
     };
@@ -1093,26 +1116,29 @@ async function bestaetigungVersandEntwerfen(e: Record<string, unknown>, ctx: Kon
     ? e.briefanrede
     : briefanrede(g.mieter.map((m) => ({ vorname: m.vorname ?? '', nachname: m.nachname ?? '', anrede: anredeAusDatenbank(m.anrede) })));
   const anrede = anredeDerMail(roheAnrede);
-  const mail = bestaetigungsMail({
+  const mailvorlage = await ladeSchreibvorlage(ctx, BESTAETIGUNG_MAIL_SCHLUESSEL);
+  const vertragsende = g.vertragsende;
+  const mail = fachlich(() => bestaetigungsMail({
     anrede,
     vertragsart: g.vertrag.vertragsart,
     einheitentyp: g.einheit?.einheitentyp,
     lage: lageDerMietsache(g.einheit?.bezeichnung, g.einheit?.immobilien?.adresse),
-    vertragsende: g.vertragsende,
-  });
-  const code = await freigabeCode({ art: 'kuendigungsbestaetigung', tag: ctx.heute, pfad, empfaenger, betreff: mail.betreff, text: mail.text });
+    vertragsende,
+  }, mailvorlage.vorlage));
+  const code = await freigabeCode({ art: 'kuendigungsbestaetigung', tag: ctx.heute, pfad, empfaenger, betreff: mail.betreff, text: mail.text, vorlage: mailvorlage.kennung });
   return {
     vertragId: g.vertrag.id,
     pfad,
     empfaenger,
     anrede,
     code,
+    mailVorlageVersion: mailvorlage.kennung.version,
     frueher,
     anzeige: {
       mietvertrag_id: g.vertrag.id,
       dokument_pfad: pfad,
       link: await linkZu(ctx, pfad),
-      mail: { an: empfaenger, betreff: mail.betreff, text: mail.text, anhang: mail.anhangName },
+      mail: { an: empfaenger, betreff: mail.betreff, text: mail.text, anhang: mail.anhangName, vorlage: mailvorlage.angaben.vorlage },
       ...(frueher ? { hinweis: `Diese Bestätigung wurde schon am ${briefDatum(berlinerKalendertag(new Date(frueher.created_at)))} per E-Mail versendet.` } : {}),
     },
   };
@@ -1161,6 +1187,7 @@ const bestaetigungVersenden: Werkzeug = {
       pdfPath: entwurf.pfad,
       empfaenger: entwurf.empfaenger,
       briefanrede: entwurf.anrede,
+      mailVorlageVersion: entwurf.mailVorlageVersion,
     }, 'send-kuendigungsbestaetigung antwortete nicht; ob die Mail zugestellt wurde, ist unklar. Bitte im Postfach bzw. beim Mieter nachfragen, nicht einfach wiederholen.');
     if ('fehler' in antwort) throw new Fachfehler(antwort.fehler);
     // Wie logActivity im Dialog, dazu der Pfad: Daran erkennt der nächste Versuch, dass diese Datei schon raus ist

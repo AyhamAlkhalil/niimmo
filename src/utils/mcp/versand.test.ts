@@ -5,8 +5,9 @@ import { readFileSync } from 'node:fs';
 import { WERKZEUGE, SERVER } from '../../../supabase/functions/mcp/server.ts';
 import { verarbeite } from '../../../supabase/functions/mcp/protokoll.ts';
 import { Fachfehler, type Kontext } from '../../../supabase/functions/mcp/werkzeug.ts';
+import { STARTVORLAGEN } from '../../../supabase/functions/_shared/vorlagenKataloge.ts';
 import type { BriefMittel } from '../../../supabase/functions/_shared/briefbogen.ts';
-import { generateMahnungHtml, mahnungText, mailDatenAusVormerkung } from '../../../supabase/functions/_shared/mahnungMail.ts';
+import { mahnungMail, mailDatenAusVormerkung } from '../../../supabase/functions/_shared/mahnungMail.ts';
 import { ohneKiRechtMeldung, kiTokenAusKopf } from '../../../supabase/functions/_shared/kiRechte.ts';
 
 // Versand über Claude (06.12.2026): Mahnung und Kündigungsbestätigung erstellen, ablegen und — nur mit dem Freigabe-Code
@@ -64,6 +65,10 @@ function attrappe(o: {
     briefunterzeichner: [
       { id: 'b1', email: 'muster@niimmo.de', kontaktname: 'Frau Maria Muster, M. A.', unterschrift: 'Maria Muster (M. A.)', funktion: 'Hausverwaltung', telefon: '05138 - 600 72 70' },
     ],
+    schreibvorlagen: Object.entries(STARTVORLAGEN).map(([schluessel, inhalt]) => ({
+      id: `sv-${schluessel}`, schluessel, art: schluessel, version: 1, status: 'aktiv', notiz: null, kanal: 'app',
+      created_at: '2026-12-19T10:00:00Z', updated_at: '2026-12-19T10:00:00Z', aktiviert_am: '2026-12-19T10:00:00Z', inhalt,
+    })),
     ki_rechte: (o.rechte ?? ['dokumente_ablegen', 'schreiben_versenden']).map((recht) => ({ user_id: 'u1', recht })),
     dokumente: (o.dokumente ?? []).map((z) => ({ mietvertrag_id: VERTRAG, geloescht: false, ...z })),
     activity_logs: o.logs ?? [],
@@ -183,7 +188,7 @@ describe('Katalog', () => {
     const liste = await verarbeite({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, WERKZEUGE, ctx, SERVER) as { result: { tools: { name: string; annotations: Record<string, unknown> }[] } };
     expect(liste.result.tools.find((t) => t.name === 'mahnung_versenden')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     expect(SERVER.hinweise).toContain('freigabe_code');
-    expect(SERVER.version).toBe('1.11.0');
+    expect(SERVER.version).toBe('1.12.0');
   });
 });
 
@@ -227,7 +232,7 @@ describe('mahnung_vorschau', () => {
     const unklar = attrappe({ versand: [{ id: 'x', stufe: 1, status: 'wird_versendet', dokument_pfad: PFAD_MAHNUNG, versandart: 'email', erstellt_am: '2026-12-06T08:00:00Z', aktualisiert_am: '2026-12-06T08:00:00Z' }] });
     const r2 = await werkzeug('mahnung_vorschau').ausfuehren({ mietvertrag_id: VERTRAG }, unklar.ctx) as Record<string, unknown>;
     expect((r2.sperren as string[]).join(' ')).toContain('unklar');
-    await expect(werkzeug('mahnung_ablegen').ausfuehren({ mietvertrag_id: VERTRAG }, unklar.ctx)).rejects.toThrow(/unklar/);
+    await expect(werkzeug('mahnung_ablegen').ausfuehren({ freigegebene_vorlage_version: 1, mietvertrag_id: VERTRAG }, unklar.ctx)).rejects.toThrow(/unklar/);
     expect(unklar.speicher).toEqual([]);
 
     // Stufe 3 mit nur einer offenen Monatsmiete: keine fristlose Kündigung (§ 543 Abs. 2 Satz 1 Nr. 3 BGB)
@@ -259,7 +264,7 @@ describe('mahnung_vorschau', () => {
 describe('mahnung_ablegen', () => {
   it('legt das Schreiben ab und merkt es bei send-mahnung vor, ohne die Mahnstufe zu ändern', async () => {
     const { ctx, daten, speicher, aufrufe, vorgaenge } = attrappe();
-    const r = await werkzeug('mahnung_ablegen').ausfuehren({ mietvertrag_id: VERTRAG }, ctx) as Record<string, unknown>;
+    const r = await werkzeug('mahnung_ablegen').ausfuehren({ freigegebene_vorlage_version: 1, mietvertrag_id: VERTRAG }, ctx) as Record<string, unknown>;
     const pfad = r.dokument_pfad as string;
     expect(pfad).toMatch(new RegExp(`^mahnungen/${VERTRAG}/Mahnung_Stufe1_2026-12-06_\\d{6}\\.pdf$`));
     expect(speicher[0]).toMatchObject({ art: 'upload', daten: { pfad } });
@@ -276,7 +281,7 @@ describe('mahnung_ablegen', () => {
 
   it('nimmt das Schreiben wieder heraus, wenn send-mahnung das Vormerken ablehnt', async () => {
     const { ctx, daten, speicher, aufrufe } = attrappe({ antwort: () => abgelehnt(409, 'Dieses Schreiben ist bereits mit anderen Werten vorgemerkt.') });
-    await expect(werkzeug('mahnung_ablegen').ausfuehren({ mietvertrag_id: VERTRAG }, ctx)).rejects.toThrow('bereits mit anderen Werten vorgemerkt. Das Schreiben wurde wieder entfernt.');
+    await expect(werkzeug('mahnung_ablegen').ausfuehren({ freigegebene_vorlage_version: 1, mietvertrag_id: VERTRAG }, ctx)).rejects.toThrow('bereits mit anderen Werten vorgemerkt. Das Schreiben wurde wieder entfernt.');
     expect(aufrufe).toHaveLength(1);
     expect(daten.dokumente).toEqual([]);
     expect(speicher.map((s) => s.art)).toEqual(['upload', 'remove']);
@@ -284,14 +289,28 @@ describe('mahnung_ablegen', () => {
 
   it('wiederholt bei unklarem Ausgang einmal (Vormerken ist idempotent)', async () => {
     const { ctx, aufrufe, daten } = attrappe({ antwort: (_n, _b, nr) => (nr === 1 ? abgelehnt(503, 'kurz weg') : { data: { success: true }, error: null }) });
-    await werkzeug('mahnung_ablegen').ausfuehren({ mietvertrag_id: VERTRAG }, ctx);
+    await werkzeug('mahnung_ablegen').ausfuehren({ freigegebene_vorlage_version: 1, mietvertrag_id: VERTRAG }, ctx);
     expect(aufrufe).toHaveLength(2);
     expect(daten.dokumente).toHaveLength(1);
   });
 
+  it('legt nur nach der Fassung ab, die der Nutzer in der Vorschau gesehen hat (Review 19.12.2026)', async () => {
+    const { ctx, speicher, aufrufe } = attrappe({ vertrag: { ende_datum: '2027-02-28', kuendigungsdatum: '2027-02-28' } });
+    const gezeigt = await werkzeug('mahnung_vorschau').ausfuehren({ mietvertrag_id: VERTRAG }, ctx) as { vorlage: { version: number } };
+    expect(gezeigt.vorlage.version).toBe(1);
+    for (const [name, eingabe] of [['mahnung_ablegen', {}], ['kuendigungsbestaetigung_ablegen', { eingang_am: '2026-11-25' }]] as const) {
+      expect(werkzeug(name).eingabe.required, name).toContain('freigegebene_vorlage_version');
+      for (const version of [2, undefined]) {
+        await expect(werkzeug(name).ausfuehren({ mietvertrag_id: VERTRAG, ...eingabe, freigegebene_vorlage_version: version }, ctx), name).rejects.toThrow(/Aktiv ist Version 1.*nichts abgelegt/);
+      }
+    }
+    expect(speicher).toEqual([]);
+    expect(aufrufe).toEqual([]);
+  });
+
   it('legt ohne Recht für Dokumente nichts ab', async () => {
     const { ctx, speicher, aufrufe } = attrappe({ rechte: ['schreiben_versenden'] });
-    await expect(werkzeug('mahnung_ablegen').ausfuehren({ mietvertrag_id: VERTRAG }, ctx)).rejects.toThrow(ohneKiRechtMeldung('dokumente_ablegen'));
+    await expect(werkzeug('mahnung_ablegen').ausfuehren({ freigegebene_vorlage_version: 1, mietvertrag_id: VERTRAG }, ctx)).rejects.toThrow(ohneKiRechtMeldung('dokumente_ablegen'));
     expect(speicher).toEqual([]);
     expect(aufrufe).toEqual([]);
   });
@@ -306,18 +325,20 @@ describe('mahnung_versand_vorschau und mahnung_versenden', () => {
     expect(mail.an).toEqual(['erika@beispiel.de']);
     expect(mail.betreff).toBe('1. Mahnung — Mietrückstand | Haus A');
     expect(mail.text).toContain('Erika Beispiel');
-    expect(mail.text).toContain('1258.50 €');
+    expect(mail.text).toContain('1.258,50 €');
     expect(mail.text).toContain('13.12.2026');
     expect(mail.anhang).toBe('Mahnung_Stufe1_2026-12-06_101010.pdf');
     expect(r.freigabe_code).toMatch(/^[0-9A-F]{8}$/);
     expect(aufrufe).toEqual([]);
     expect(vorgaenge).toEqual([]);
 
-    // So setzt send-mahnung die Mail aus der Anfrage zusammen (mailDatenAusVormerkung, generateMahnungHtml, mahnungText)
+    // So setzt send-mahnung die Mail aus der Anfrage zusammen (mailDatenAusVormerkung, mahnungMail mit der aktiven Vorlage)
     await werkzeug('mahnung_versenden').ausfuehren({ mietvertrag_id: VERTRAG, versandart: 'email', freigabe_code: r.freigabe_code }, ctx);
     const body = aufrufe[0].body as Record<string, unknown> & Parameters<typeof mailDatenAusVormerkung>[0];
     const inhalt = mailDatenAusVormerkung(body, 1, VORMERKUNG.betraege);
-    expect(mahnungText(generateMahnungHtml(inhalt, body.fristDatum as string))).toBe(mail.text);
+    expect(mahnungMail(inhalt, body.fristDatum as string, STARTVORLAGEN.mahnung_mail).text).toBe(mail.text);
+    // Die Function versendet nur nach der Fassung, die der Nutzer gesehen hat
+    expect(body.mailVorlageVersion).toBe(1);
   });
 
   it('versendet nur mit passendem Code und mit dem Recht schreiben_versenden', async () => {
@@ -428,7 +449,7 @@ describe('Kündigungsbestätigung', () => {
     const { ctx } = attrappe({ vertrag: { ...ENDE, ende_datum: '2027-01-31', kuendigungsdatum: '2027-01-31' } });
     const r = await werkzeug('kuendigungsbestaetigung_vorschau').ausfuehren({ mietvertrag_id: VERTRAG, eingang_am: '2026-11-25' }, ctx) as Record<string, unknown>;
     expect((r.sperren as string[])[0]).toContain('frühestens 28.02.2027');
-    await expect(werkzeug('kuendigungsbestaetigung_ablegen').ausfuehren({ mietvertrag_id: VERTRAG, eingang_am: '2026-11-25' }, ctx)).rejects.toThrow(/Kündigungsfrist/);
+    await expect(werkzeug('kuendigungsbestaetigung_ablegen').ausfuehren({ freigegebene_vorlage_version: 1, mietvertrag_id: VERTRAG, eingang_am: '2026-11-25' }, ctx)).rejects.toThrow(/Kündigungsfrist/);
     const ok = await werkzeug('kuendigungsbestaetigung_vorschau').ausfuehren({ mietvertrag_id: VERTRAG, eingang_am: '2026-11-25', abweichung: 'einvernehmlich' }, ctx) as Record<string, unknown>;
     expect(ok.gesperrt).toBe(false);
   });
@@ -443,7 +464,7 @@ describe('Kündigungsbestätigung', () => {
 
   it('legt unter Kündigung ab, zeigt die Mail und versendet einmal mit Code', async () => {
     const a = attrappe({ vertrag: ENDE });
-    const abgelegt = await werkzeug('kuendigungsbestaetigung_ablegen').ausfuehren({ mietvertrag_id: VERTRAG, eingang_am: '2026-11-25' }, a.ctx) as Record<string, unknown>;
+    const abgelegt = await werkzeug('kuendigungsbestaetigung_ablegen').ausfuehren({ freigegebene_vorlage_version: 1, mietvertrag_id: VERTRAG, eingang_am: '2026-11-25' }, a.ctx) as Record<string, unknown>;
     const pfad = abgelegt.dokument_pfad as string;
     expect(pfad).toMatch(new RegExp(`^kuendigungen/${VERTRAG}/Kuendigungsbestaetigung_2026-12-06_\\d{6}\\.pdf$`));
     expect(a.daten.dokumente[0]).toMatchObject({ kategorie: 'Kündigung', titel: 'Kündigungsbestätigung 06.12.2026', kanal: 'claude' });
@@ -460,7 +481,7 @@ describe('Kündigungsbestätigung', () => {
     await werkzeug('kuendigungsbestaetigung_versenden').ausfuehren({ mietvertrag_id: VERTRAG, dokument_pfad: pfad, freigabe_code: v.freigabe_code }, a.ctx);
     expect(a.aufrufe[0]).toEqual({
       name: 'send-kuendigungsbestaetigung',
-      body: { mietvertragId: VERTRAG, pdfPath: pfad, empfaenger: ['erika@beispiel.de'], briefanrede: 'Sehr geehrte Frau Beispiel,' },
+      body: { mietvertragId: VERTRAG, pdfPath: pfad, empfaenger: ['erika@beispiel.de'], briefanrede: 'Sehr geehrte Frau Beispiel,', mailVorlageVersion: 1 },
     });
     expect(a.daten.activity_logs[0]).toMatchObject({ action: 'kuendigungsbestaetigung_versendet', entity_id: VERTRAG, details: { dokument_pfad: pfad, empfaenger: 1 } });
 
@@ -519,10 +540,8 @@ describe('Versand-Functions prüfen das Recht selbst', () => {
 });
 
 describe('Mailtexte', () => {
-  it('hält den Betreff der Bestätigung einzeilig und dekodiert &amp; zuletzt', async () => {
+  it('hält den Betreff der Bestätigung einzeilig', async () => {
     const { lageDerMietsache } = await import('../../../supabase/functions/_shared/kuendigungsbestaetigungMail.ts');
-    const { htmlZuText } = await import('../../../supabase/functions/_shared/mahnungMail.ts');
     expect(lageDerMietsache('WE 3\r\nBcc: x@y.de', ' Musterstraße 1,\n31319 Sehnde ')).toBe('WE 3 Bcc: x@y.de, Musterstraße 1, 31319 Sehnde');
-    expect(htmlZuText('<p>A &amp;lt; B &amp;amp; C</p>')).toBe('A &lt; B &amp; C');
   });
 });

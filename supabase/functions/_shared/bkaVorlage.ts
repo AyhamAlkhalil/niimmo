@@ -18,6 +18,11 @@ export const BKA_KATALOG: VorlagenKatalog = {
   art: 'betriebskostenabrechnung',
   titel: 'Betriebskostenabrechnung',
   eigeneFelder: false,
+  gruppen: [
+    ['nachzahlung', 'guthaben', 'ausgeglichen'],
+    ['nachzahlung_voll', 'nachzahlung_teilweise', 'nachzahlung_entfaellt', 'guthaben', 'ausgeglichen'],
+    ['wohnraum', 'gewerbe'],
+  ],
   platzhalter: {
     jahr: { beschreibung: 'Abrechnungsjahr', beispiel: '2025' },
     briefdatum: { beschreibung: 'Datum des Schreibens', beispiel: '16.12.2026' },

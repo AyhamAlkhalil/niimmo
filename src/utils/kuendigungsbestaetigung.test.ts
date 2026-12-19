@@ -10,7 +10,6 @@ import {
   anschriftZeile,
   auszugNachKuendigungsdatum,
   briefanrede,
-  bestaetigungsAbsaetze,
   empfaengerDerAuswahl,
   mailadressenDerMieter,
   mietobjekt,
@@ -18,7 +17,12 @@ import {
   vorausgewaehlteEmpfaenger,
   type BestaetigungsDaten,
 } from './kuendigungsbestaetigung';
-import { generateKuendigungPdf, generateKuendigungsbestaetigungPdf, kuendigungBetreff, kuendigungsgruendeEinleitung } from './kuendigungPdfGenerator';
+import { generateKuendigungPdf, generateKuendigungsbestaetigungPdf, type KuendigungPdfData } from './kuendigungPdfGenerator';
+import { BESTAETIGUNG_MAIL_STARTVORLAGE } from '../../supabase/functions/_shared/kuendigungsbestaetigungMail';
+import {
+  BESTAETIGUNG_KATALOG, BESTAETIGUNG_STARTVORLAGE, KUENDIGUNG_KATALOG, KUENDIGUNG_STARTVORLAGE, bestaetigungKontext, kuendigungKontext,
+} from '../../supabase/functions/_shared/kuendigungVorlage';
+import { rendereVorlage } from '../../supabase/functions/_shared/schreibvorlage';
 import type { Unterzeichner } from './unterzeichner';
 
 // Erfundene Unterzeichner; die echten stehen seit 02.11.2026 in der Tabelle briefunterzeichner
@@ -41,6 +45,19 @@ const BASIS: BestaetigungsDaten = {
   hatKaution: true,
   neueAnschriftBekannt: false,
 };
+
+/** Absätze des Schreibens nach der Startfassung der Schreibvorlage (seit 19.12.2026, vorher fest im Code) */
+const absaetzeAus = (s: ReturnType<typeof rendereVorlage>) =>
+  s.teile.flatMap((t) => (t.art === 'absatz' ? [t.text] : t.art === 'liste' ? t.punkte : []));
+const bestaetigungsAbsaetze = (d: BestaetigungsDaten) =>
+  absaetzeAus(rendereVorlage(BESTAETIGUNG_STARTVORLAGE, bestaetigungKontext(d), BESTAETIGUNG_KATALOG));
+const KUENDIGUNG: KuendigungPdfData = {
+  anrede: '', mieterName: 'Max Probe', mieterNachname: 'Probe', mieterAdresse: 'Musterstraße 1', mieterPlzOrt: '31319 Sehnde',
+  einheitBezeichnung: 'WE 03', immobilieAdresse: 'Musterstraße 1, 31319 Sehnde', vertragStart: '01.02.2020', kuendigungsdatum: '31.05.2027',
+  kuendigungsgrund: '', kuendigungstyp: 'ordentlich', datum: '16.11.2026', auszugsdatum: '31.05.2027', unterzeichner: UNTERZEICHNER_A,
+};
+const kuendigung = (d: Partial<KuendigungPdfData>) =>
+  rendereVorlage(KUENDIGUNG_STARTVORLAGE, kuendigungKontext({ ...KUENDIGUNG, ...d }), KUENDIGUNG_KATALOG);
 
 describe('Anrede', () => {
   it('beugt je Person und setzt „Herrn" in die Anschrift', () => {
@@ -141,17 +158,15 @@ describe('Brieftext', () => {
     expect(mit).toContain('neue Anschrift');
   });
 
-  it('ersetzt mit Freitext den Standardtext und behält die Hinweise', () => {
-    const absaetze = bestaetigungsAbsaetze({
+  it('ersetzt mit Freitext den Standardtext und behält die Hinweise', async () => {
+    const text = textAusPdf(await bytesVon(await generateKuendigungsbestaetigungPdf({
       ...BASIS,
+      unterzeichner: UNTERZEICHNER_A,
       freitext: 'Erster Absatz\nmit Umbruch.\n\n\nZweiter Absatz.',
       bemerkungen: 'Schlüssel bitte im Büro abgeben.',
-    });
-    expect(absaetze).toEqual([
-      'Erster Absatz mit Umbruch.',
-      'Zweiter Absatz.',
-      'Ergänzende Hinweise: Schlüssel bitte im Büro abgeben.',
-    ]);
+    }, BESTAETIGUNG_STARTVORLAGE)));
+    expect(text).toContain('Erster Absatz mit Umbruch. Zweiter Absatz. Ergänzende Hinweise: Schlüssel bitte im Büro abgeben.');
+    expect(text).not.toContain('§ 545');
   });
 });
 
@@ -204,7 +219,7 @@ describe('Kündigungsbestätigung als PDF', () => {
         { vorname: 'Anna', nachname: 'Beispiel', anrede: 'Frau' },
         { vorname: 'Max', nachname: 'Probe', anrede: 'Herr' },
       ],
-    })));
+    }, BESTAETIGUNG_STARTVORLAGE)));
     // Betreff seit 31.10.2026 wie in der Briefvorlage; die Einheit steht im Text
     expect(text).toContain('Bestätigung Ihrer Kündigung – Musterstraße 1, 31319 Sehnde');
     expect(text).toContain('WE 03, Musterstraße 1, 31319 Sehnde');
@@ -223,7 +238,7 @@ describe('Kündigungsbestätigung als PDF', () => {
 
   it('schreibt nach einem Seitenumbruch in Brieftextschrift weiter, nicht in der Fußzeilenschrift', async () => {
     const lang = Array.from({ length: 45 }, (_, i) => `Absatz ${i} mit etwas Text, der eine Zeile füllt.`).join('\n\n');
-    const roh = rohtext(await bytesVon(await generateKuendigungsbestaetigungPdf({ ...BASIS, unterzeichner: UNTERZEICHNER_A, freitext: lang })));
+    const roh = rohtext(await bytesVon(await generateKuendigungsbestaetigungPdf({ ...BASIS, unterzeichner: UNTERZEICHNER_A, freitext: lang }, BESTAETIGUNG_STARTVORLAGE)));
     const seiten = roh.split(/\bstream\b/).filter(s => s.includes(' Tf'));
     expect(seiten.length).toBeGreaterThan(1);
     // Briefschrift der Vorlage seit 31.10.2026: 11 pt
@@ -248,7 +263,7 @@ describe('Kündigungsbestätigung als PDF', () => {
       datum: '16.09.2026',
       auszugsdatum: '31.12.2026',
       unterzeichner: UNTERZEICHNER_A,
-    })));
+    }, KUENDIGUNG_STARTVORLAGE)));
     expect(text).toContain('Kündigung des Mietvertrages – Musterstraße 1, 31319 Sehnde');
     // Seit 27.10.2026 gebeugt statt „Sehr geehrte/r Herr Probe,“, Anschrift „Herrn“ (anredeFuerSchreiben)
     expect(text).toContain('Herrn Max Probe');
@@ -274,15 +289,17 @@ describe('Kündigungsbestätigung als PDF', () => {
       auszugsdatum: '31.05.2027', unterzeichner: UNTERZEICHNER_A,
       begruendung: 'Unsere Tochter Erika Muster zieht mit ihrer Familie nach Sehnde und benötigt die Wohnung.',
     };
-    const text = textAusPdf(await bytesVon(await generateKuendigungPdf(basis)));
+    const text = textAusPdf(await bytesVon(await generateKuendigungPdf(basis, KUENDIGUNG_STARTVORLAGE)));
     expect(text).toContain('Die Kündigung stützen wir auf folgende Gründe (§ 573 Abs. 3 BGB) — Eigenbedarf:');
     expect(text).toContain('Unsere Tochter Erika Muster zieht');
-    const frei = textAusPdf(await bytesVon(await generateKuendigungPdf({ ...basis, freitext: 'Eigener Text zur Kündigung.' })));
+    const frei = textAusPdf(await bytesVon(await generateKuendigungPdf({ ...basis, freitext: 'Eigener Text zur Kündigung.' }, KUENDIGUNG_STARTVORLAGE)));
     expect(frei).toContain('Eigener Text zur Kündigung.');
     expect(frei).toContain('Unsere Tochter Erika Muster zieht');
   });
 
   it('nennt die Vorschrift nach Kündigungsart und nur bei Wohnraum', () => {
+    const kuendigungsgruendeEinleitung = (d: Partial<KuendigungPdfData>) =>
+      absaetzeAus(kuendigung(d)).find((a) => a.startsWith('Die Kündigung stützen wir')) ?? null;
     const g = { kuendigungsgrund: 'Vertragsverletzung', begruendung: 'Wiederholte Ruhestörung.' };
     expect(kuendigungsgruendeEinleitung({ ...g, kuendigungstyp: 'ausserordentlich_fristlos' })).toContain('(§ 569 Abs. 4 BGB)');
     expect(kuendigungsgruendeEinleitung({ ...g, kuendigungstyp: 'ausserordentlich_mit_frist' })).toContain('(§ 573d Abs. 1, § 573 Abs. 3 BGB)');
@@ -294,9 +311,9 @@ describe('Kündigungsbestätigung als PDF', () => {
   });
 
   it('Betreff wie in der Vorlage: Art der Kündigung – Anschrift', () => {
-    expect(kuendigungBetreff({ kuendigungstyp: 'ausserordentlich_fristlos', immobilieAdresse: 'Musterweg 2, 31319 Sehnde' }))
+    expect(kuendigung({ kuendigungstyp: 'ausserordentlich_fristlos', immobilieAdresse: 'Musterweg 2, 31319 Sehnde' }).betreff)
       .toBe('Außerordentliche fristlose Kündigung des Mietvertrages – Musterweg 2, 31319 Sehnde');
-    expect(kuendigungBetreff({ kuendigungstyp: 'ordentlich', immobilieAdresse: ' ' })).toBe('Kündigung des Mietvertrages');
+    expect(kuendigung({ kuendigungstyp: 'ordentlich', immobilieAdresse: ' ' }).betreff).toBe('Kündigung des Mietvertrages');
   });
 
   it('nennt die Mietsache ohne leere Teile', () => {
@@ -345,16 +362,15 @@ describe('send-kuendigungsbestaetigung hält die Versandregeln ein', () => {
 
   it('trägt die Pflichtangaben im HTML- und im Textteil', () => {
     expect(quelle).toContain('from "../_shared/kuendigungsbestaetigungMail.ts"');
-    expect(mailQuelle).toContain("from './firma.ts'");
-    expect(mailQuelle).toContain('${pflichtangabenHtml()}');
-    expect(mailQuelle).toContain('${pflichtangabenText()}');
+    // Seit 19.12.2026 steht der Wortlaut in der Vorlage, die Firmendaten kommen als Platzhalter aus firma.ts
+    expect(quelle).toContain('mailvorlageFuerVersand(');
     for (const q of [quelle, mailQuelle]) {
       expect(q).not.toContain('Egestorffstraße 11');
       expect(q).not.toContain('NilImmo');
     }
     const mail = bestaetigungsMail({
       anrede: 'Sehr geehrte Frau <b>Probe</b>,', vertragsart: 'wohnraum', einheitentyp: 'Garage', lage: 'Weg 1', vertragsende: '2027-01-31',
-    });
+    }, BESTAETIGUNG_MAIL_STARTVORLAGE);
     expect(mail.betreff).toBe('Bestätigung Ihrer Kündigung – Weg 1');
     expect(mail.text).toContain('Das Mietverhältnis über die Garage Weg 1 endet zum 31.01.2027.');
     expect(mail.text).toContain(pflichtangabenText());
@@ -373,7 +389,6 @@ describe('send-kuendigungsbestaetigung hält die Versandregeln ein', () => {
   it('liest das Vertragsende aus der Datenbank und pinnt supabase-js', () => {
     expect(quelle).toMatch(/ende_datum \|\| .*kuendigungsdatum/);
     expect(quelle).toContain('supabase-js@2.49.1');
-    expect(mailQuelle).toContain('escapeHtml(');
   });
 });
 

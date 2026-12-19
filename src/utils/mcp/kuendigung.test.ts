@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 import { WERKZEUGE } from '../../../supabase/functions/mcp/server.ts';
 import { Fachfehler, type Kontext } from '../../../supabase/functions/mcp/werkzeug.ts';
+import { STARTVORLAGEN } from '../../../supabase/functions/_shared/vorlagenKataloge.ts';
 import type { BriefMittel } from '../../../supabase/functions/_shared/briefbogen.ts';
 import { fruehestesVertragsende } from '../../../supabase/functions/_shared/kuendigungsfristen.ts';
 import { zugangBeiPost } from '../../../supabase/functions/_shared/mahnungVersand.ts';
@@ -41,6 +42,10 @@ function attrappe(o: { vertrag?: Zeile; rechte?: string[]; updateLeer?: boolean 
     briefunterzeichner: [
       { id: 'b1', email: 'muster@niimmo.de', kontaktname: 'Frau Maria Muster', unterschrift: 'Maria Muster', funktion: 'Hausverwaltung', telefon: '05138 - 600 72 70' },
     ],
+    schreibvorlagen: Object.entries(STARTVORLAGEN).map(([schluessel, inhalt]) => ({
+      id: `sv-${schluessel}`, schluessel, art: schluessel, version: 1, status: 'aktiv', notiz: null, kanal: 'app',
+      created_at: '2026-12-19T10:00:00Z', updated_at: '2026-12-19T10:00:00Z', aktiviert_am: '2026-12-19T10:00:00Z', inhalt,
+    })),
     ki_rechte: (o.rechte ?? ['dokumente_ablegen']).map((recht) => ({ user_id: 'u1', recht })),
     dokumente: [],
   };

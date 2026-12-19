@@ -2,14 +2,23 @@
 // die Bilder kommen als BriefMittel von außen; die App reicht sie in src/utils/kuendigungPdfGenerator.ts herein. Ohne Bibliotheksimporte.
 import { beginneBrief, type BriefMittel, type Unterzeichner } from './briefbogen.ts';
 import type { Mietart } from './kuendigungsfristen.ts';
+import { anredeFuerSchreiben, anschriftZeile, type BestaetigungsDaten } from './kuendigungsbestaetigung.ts';
 import {
-  anschriftDerMietsache,
-  anschriftZeile,
-  briefanrede,
-  anredeFuerSchreiben,
-  bestaetigungsAbsaetze,
-  type BestaetigungsDaten,
-} from './kuendigungsbestaetigung.ts';
+  BESTAETIGUNG_KATALOG,
+  bestaetigungKontext,
+  KUENDIGUNG_KATALOG,
+  kuendigungKontext,
+  type KuendigungKontextDaten,
+} from './kuendigungVorlage.ts';
+import {
+  blockTitel,
+  type GerendertesSchreiben,
+  rendereVorlage,
+  type SchreibenSatz,
+  type Schreibvorlage,
+  setzeBrieftext,
+  standardtext,
+} from './schreibvorlage.ts';
 
 export type KuendigungsTyp = 'ordentlich' | 'ausserordentlich_fristlos' | 'ausserordentlich_mit_frist';
 
@@ -32,6 +41,9 @@ export interface KuendigungPdfData {
   einheitBezeichnung: string;
   immobilieAdresse: string;
   vertragStart: string;
+  /** Für {{mietobjekt}} der Vorlage (19.12.2026); ohne Angabe Wohnung */
+  vertragsart?: string | null;
+  einheitentyp?: string | null;
 
   // Kuendigung
   kuendigungsdatum: string;
@@ -63,122 +75,73 @@ export interface KuendigungPdfData {
 /** Die Bestätigung trägt dieselbe Person wie Rückfragenblock und Unterschrift. */
 export type KuendigungsbestaetigungPdfData = BestaetigungsDaten & { unterzeichner: Unterzeichner };
 
-const RUECKFRAGEN = 'Für Rückfragen stehen wir Ihnen gerne unter den oben genannten Kontaktdaten zur Verfügung.';
-
-/** Betreff wie in der Briefvorlage: Art des Schreibens – Anschrift des Objekts */
-function betreff(art: string, adresse: string | null | undefined): string {
-  return adresse?.trim() ? `${art} – ${adresse.trim()}` : art;
+/** Die Kündigung nach der Vorlage, mit Platzhaltern gefüllt (auch für die Vorschau im Chat) */
+export function kuendigungSchreiben(data: KuendigungKontextDaten, vorlage: Schreibvorlage): GerendertesSchreiben {
+  return rendereVorlage(vorlage, kuendigungKontext(data), KUENDIGUNG_KATALOG);
 }
 
-export function kuendigungBetreff(data: Pick<KuendigungPdfData, 'kuendigungstyp' | 'immobilieAdresse'>): string {
-  const art = data.kuendigungstyp === 'ausserordentlich_fristlos'
-    ? 'Außerordentliche fristlose Kündigung des Mietvertrages'
-    : data.kuendigungstyp === 'ausserordentlich_mit_frist'
-      ? 'Außerordentliche Kündigung des Mietvertrages'
-      : 'Kündigung des Mietvertrages';
-  return betreff(art, data.immobilieAdresse);
-}
-
-/**
- * Einleitung des Begründungsabsatzes, null ohne Grund. Bei Wohnraum mit der Vorschrift, die die Angabe der Gründe
- * verlangt: § 573 Abs. 3 (ordentlich), § 573d Abs. 1 mit § 573 Abs. 3 (außerordentlich mit Frist), § 569 Abs. 4
- * (fristlos). Bei Gewerbe, Garage und Stellplatz braucht die ordentliche Kündigung keinen Grund.
- */
-export function kuendigungsgruendeEinleitung(
-  data: Pick<KuendigungPdfData, 'kuendigungsgrund' | 'begruendung' | 'kuendigungstyp' | 'mietart'>
-): string | null {
-  // „Sonstiges“ ist kein Grund, den der Brief nennen sollte — dann sprechen allein die ausgeführten Gründe
-  const stichwort = data.kuendigungsgrund?.trim() === 'Sonstiges' ? '' : data.kuendigungsgrund?.trim();
-  const text = data.begruendung?.trim();
-  if (!stichwort && !text) return null;
-  const wohnraum = (data.mietart ?? 'wohnraum') === 'wohnraum';
-  const vorschrift = !wohnraum
-    ? ''
-    : data.kuendigungstyp === 'ausserordentlich_fristlos'
-      ? ' (§ 569 Abs. 4 BGB)'
-      : data.kuendigungstyp === 'ausserordentlich_mit_frist'
-        ? ' (§ 573d Abs. 1, § 573 Abs. 3 BGB)'
-        : ' (§ 573 Abs. 3 BGB)';
-  if (!text) return `Grund der Kündigung: ${stichwort}`;
-  return `Die Kündigung stützen wir auf folgende Gründe${vorschrift}${stichwort ? ` — ${stichwort}` : ''}:`;
-}
-
-/** Layout nach der Briefvorlage des Kunden wie die Mahnung (31.10.2026); bis dahin eigener Kopf mit Kontaktkasten. */
-export function kuendigungSetzen(data: KuendigungPdfData, mittel: BriefMittel): Blob {
-  const typ = data.kuendigungstyp || 'ordentlich';
-  const anrede = anredeFuerSchreiben(data.anrede, data.mieter ?? [{ vorname: '', nachname: data.mieterNachname }]);
+/** Layout nach der Briefvorlage des Kunden wie die Mahnung (31.10.2026), Wortlaut nach der Schreibvorlage (seit 19.12.2026). */
+export function kuendigungSetzen(data: KuendigungPdfData, mittel: BriefMittel, satz: SchreibenSatz): Blob {
+  const s = kuendigungSchreiben(data, satz.vorlage);
   const brief = beginneBrief(mittel.neuesPdf(), mittel.bilder, {
-    anschrift: anrede.anschrift,
+    anschrift: anredeFuerSchreiben(data.anrede, data.mieter ?? [{ vorname: '', nachname: data.mieterNachname }]).anschrift,
     name: data.mieterName,
     zeilen: data.anschriftZeilen?.length ? data.anschriftZeilen : [data.mieterAdresse, data.mieterPlzOrt],
     datum: data.datum,
-    betreff: kuendigungBetreff({ ...data, kuendigungstyp: typ }),
+    betreff: s.betreff,
     unterzeichner: data.unterzeichner,
   });
-  brief.anrede(anrede.gruss);
-
-  if (data.freitext?.trim()) {
-    brief.freitext(data.freitext);
+  setzeBrieftext(brief, s, {
+    freitext: (b, titel) => {
+      blockTitel(b, titel);
+      b.freitext(data.freitext ?? '');
+    },
     // Auch mit eigenem Brieftext stehen die Gründe im Schreiben (§ 573 Abs. 3 BGB) — sie kommen aus ihrem eigenen Feld
-    const einleitung = data.begruendung?.trim() ? kuendigungsgruendeEinleitung({ ...data, kuendigungstyp: typ }) : null;
-    if (einleitung) {
-      brief.absatz(einleitung);
-      brief.freitext((data.begruendung as string).trim());
-    }
-  } else {
-    const mietsache = anschriftDerMietsache(data.immobilieAdresse, data.einheitBezeichnung);
-    // „hilfsweise zum nächstzulässigen Termin“ (30.11.2026, Abnahmeprüfung Befund 1.8): Ist der genannte Termin doch
-    // zu früh, wirkt die Kündigung ausdrücklich zum nächsten zulässigen — ohne den Zusatz ist die Umdeutung umstritten.
-    const art = typ === 'ausserordentlich_fristlos'
-      ? 'außerordentlich fristlos'
-      : typ === 'ausserordentlich_mit_frist'
-        ? `außerordentlich zum ${data.kuendigungsdatum}, hilfsweise zum nächstzulässigen Termin`
-        : `ordentlich zum ${data.kuendigungsdatum}, hilfsweise zum nächstzulässigen Termin`;
-    brief.absatz(`hiermit kündigen wir das bestehende Mietverhältnis über die Wohnung${mietsache ? ` ${mietsache}` : ''}, begründet durch den Mietvertrag vom ${data.vertragStart}, ${art}.`);
-
-    const einleitung = kuendigungsgruendeEinleitung({ ...data, kuendigungstyp: typ });
-    if (einleitung) {
-      brief.absatz(einleitung);
-      if (data.begruendung?.trim()) brief.freitext(data.begruendung.trim());
-    }
-
-    if (typ === 'ausserordentlich_fristlos') {
-      brief.absatz(`Wir fordern Sie auf, die Wohnung unverzüglich, spätestens jedoch bis zum ${data.auszugsdatum}, zu räumen und in ordnungsgemäßem Zustand zu übergeben.`);
-    } else {
-      brief.absatz(`Wir bitten Sie, die Wohnung bis zum ${data.auszugsdatum} geräumt und in ordnungsgemäßem Zustand zu übergeben. Bitte vereinbaren Sie rechtzeitig einen Übergabetermin mit uns.`);
-      // Hinweis auf den Widerspruch (§ 568 Abs. 2 BGB) gehört zur Kündigung mit Frist; bei einer berechtigten fristlosen
-      // Kündigung gibt es ihn nicht (§ 574 Abs. 1 S. 2 BGB). Bis zum 29.10.2026 stand er umgekehrt nur dort (Prüfung).
-      brief.absatz('Der Kündigung können Sie gemäß §§ 574 bis 574b BGB schriftlich widersprechen und die Fortsetzung des Mietverhältnisses verlangen, wenn dessen Beendigung für Sie oder Ihre Familie eine nicht zu rechtfertigende Härte bedeuten würde. Der Widerspruch muss uns spätestens zwei Monate vor der Beendigung des Mietverhältnisses zugehen.');
-    }
-
-    brief.absatz('Die Abrechnung der Mietkaution erfolgt nach Beendigung des Mietverhältnisses und Prüfung des Wohnungszustandes gemäß den gesetzlichen Bestimmungen.');
-    brief.absatz('Wir bitten Sie, am Tag der Übergabe alle Zählerstände (Strom, Gas, Wasser) abzulesen und uns mitzuteilen. Bitte kündigen Sie eigenständig Ihre Versorgungsverträge (Strom, Gas, Internet, etc.) zum Auszugsdatum.');
-  }
-
-  if (data.bemerkungen?.trim()) {
-    brief.freitext(`Ergänzende Hinweise: ${data.bemerkungen.trim()}`);
-  }
-
-  brief.schluss({ satz: RUECKFRAGEN });
+    begruendung: (b, titel) => {
+      blockTitel(b, titel);
+      b.freitext((data.begruendung ?? '').trim());
+    },
+    bemerkungen: (b, titel) => b.freitext([titel, (data.bemerkungen ?? '').trim()].filter(Boolean).join(' ')),
+  });
   return brief.fertig();
 }
 
-/**
- * Bestätigung einer Kündigung durch den Mieter. Text aus
- * `kuendigungsbestaetigung.ts`, Layout wie das Kündigungsschreiben.
- */
-export function kuendigungsbestaetigungSetzen(data: KuendigungsbestaetigungPdfData, mittel: BriefMittel): Blob {
+/** Die Bestätigung nach der Vorlage, mit Platzhaltern gefüllt (auch für die Vorschau im Chat) */
+export function bestaetigungSchreiben(data: BestaetigungsDaten, vorlage: Schreibvorlage): GerendertesSchreiben {
+  return rendereVorlage(vorlage, bestaetigungKontext(data), BESTAETIGUNG_KATALOG);
+}
+
+/** Bestätigung einer Kündigung durch den Mieter; Layout wie das Kündigungsschreiben, Wortlaut nach der Schreibvorlage. */
+export function kuendigungsbestaetigungSetzen(data: KuendigungsbestaetigungPdfData, mittel: BriefMittel, satz: SchreibenSatz): Blob {
+  const s = bestaetigungSchreiben(data, satz.vorlage);
   const [jahr, monat, tag] = data.datum.slice(0, 10).split('-');
   const brief = beginneBrief(mittel.neuesPdf(), mittel.bilder, {
     // Jede Person mit ihrer Anrede auf einer eigenen Zeile
     name: data.mieter.map(anschriftZeile),
     zeilen: data.anschriftZeilen?.length ? data.anschriftZeilen : [data.strasse, data.plzOrt],
     datum: `${tag}.${monat}.${jahr}`,
-    betreff: betreff('Bestätigung Ihrer Kündigung', data.immobilieAdresse),
+    betreff: s.betreff,
     unterzeichner: data.unterzeichner,
   });
-  brief.anrede(briefanrede(data.mieter));
-  for (const absatz of bestaetigungsAbsaetze(data)) brief.absatz(absatz);
-  brief.schluss({ satz: RUECKFRAGEN });
+  setzeBrieftext(brief, s, {
+    freitext: (b, titel) => {
+      blockTitel(b, titel);
+      for (const absatz of freitextAbsaetze(data.freitext)) b.absatz(absatz);
+    },
+    bemerkungen: (b, titel) => b.absatz([titel, (data.bemerkungen ?? '').trim()].filter(Boolean).join(' ')),
+  });
   return brief.fertig();
+}
+
+/** Absätze eines eigenen Textes: durch Leerzeilen getrennt, einzelne Umbrüche werden Leerzeichen */
+function freitextAbsaetze(text: string | undefined): string[] {
+  return (text ?? '')
+    .split(/\n\s*\n/)
+    .map((a) => a.replace(/\s*\n\s*/g, ' ').trim())
+    .filter(Boolean);
+}
+
+/** Vorbelegung von „Text anpassen“ im Dialog der Bestätigung, Absätze durch Leerzeilen getrennt */
+export function bestaetigungStandardtext(data: BestaetigungsDaten, vorlage: Schreibvorlage): string {
+  return standardtext(vorlage, bestaetigungKontext({ ...data, freitext: undefined, bemerkungen: undefined }), BESTAETIGUNG_KATALOG, {}).join('\n\n');
 }

@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fristloseKuendigungFelder } from './contractUtils';
-import { generateMahnungPdf, mahnungBetreff, type MahnungPdfData } from './mahnungPdfGenerator';
+import { generateMahnungPdf, mahnungStandardtext, type MahnungPdfData } from './mahnungPdfGenerator';
+import { MAHNUNG_KATALOG, MAHNUNG_STARTVORLAGE, mahnungKontext } from '../../supabase/functions/_shared/mahnungVorlage';
+import { rendereVorlage } from '../../supabase/functions/_shared/schreibvorlage';
 import { jsPDF } from 'jspdf';
 import { anredeZeilen, beginneBrief, druckBreite, freitextBloecke, geschuetzt, ladeBriefbilder } from './pdf/briefbogen';
 import type { Unterzeichner } from './unterzeichner';
@@ -20,11 +22,18 @@ const UNTERZEICHNER_B: Unterzeichner = { email: 'vogel@niimmo.de', kontaktname: 
  */
 describe('Kündigungsmahnung setzt den Vertragsstatus', () => {
   const modal = readFileSync('src/components/dashboard/MahnungErstellungModal.tsx', 'utf-8');
-  const generator = readFileSync('supabase/functions/_shared/mahnungSchreiben.ts', 'utf-8');
 
   it('das Schreiben kündigt ab Stufe 3 tatsächlich', () => {
-    expect(generator).toContain('data.mahnstufe >= 3');
-    expect(generator).toContain('außerordentlich fristlos');
+    // Seit 19.12.2026 steht der Text in der Schreibvorlage; die Kündigungserklärung ist dort Pflichtangabe der Stufe 3
+    const daten = {
+      anrede: '', mieterName: 'Erika Muster', mieterNachname: 'Muster', mieterAdresse: '', mieterPlzOrt: '', einheitBezeichnung: 'WE', immobilieAdresse: 'Weg 1',
+      vertragStart: '01.03.2024', datum: '30.10.2026', offeneForderungen: [], gesamtRueckstand: 100, anzahlMonatsmieten: 2, verzugszinsenDetails: [],
+      verzugszinsenGesamt: 0, mahnkostenProSchreiben: 0, anzahlMahnschreiben: 0, mahnkostenGesamt: 0, zahlungsfristDatum: '', zahlungsfristTage: 7,
+      raeumungsfristDatum: '13.11.2026', unterzeichner: UNTERZEICHNER_A,
+    };
+    const text = (mahnstufe: number) => JSON.stringify(rendereVorlage(MAHNUNG_STARTVORLAGE, mahnungKontext({ ...daten, mahnstufe }), MAHNUNG_KATALOG));
+    expect(text(3)).toContain('außerordentlich fristlos');
+    expect(text(2)).not.toContain('außerordentlich fristlos');
   });
 
   it('der Versand setzt den Vertrag auf gekündigt', () => {
@@ -93,7 +102,7 @@ describe('Mahnung im Layout der Briefvorlage', () => {
 
   /** Seiteninhalte mit Schriftgröße je Textstück; in Node lädt kein Bild, die Streams sind nur Seiten */
   async function seiten(daten: MahnungPdfData): Promise<Array<Array<{ text: string; groesse: number }>>> {
-    return seitenAus(await generateMahnungPdf(daten));
+    return seitenAus(await generateMahnungPdf(daten, MAHNUNG_STARTVORLAGE));
   }
 
   async function seitenAus(pdf: Blob): Promise<Array<Array<{ text: string; groesse: number }>>> {
@@ -114,10 +123,20 @@ describe('Mahnung im Layout der Briefvorlage', () => {
   }
 
   it('Betreff wie in der Vorlage: Art des Schreibens – Anschrift', () => {
+    const mahnungBetreff = (d: Partial<MahnungPdfData>) =>
+      rendereVorlage(MAHNUNG_STARTVORLAGE, mahnungKontext({ ...basis, ...d }), MAHNUNG_KATALOG).betreff;
     expect(mahnungBetreff({ mahnstufe: 1, immobilieAdresse: 'Musterweg 12 B, 29221 Celle' }))
       .toBe('Erste Mahnung wegen Mietrückstand – Musterweg 12 B, 29221 Celle');
     expect(mahnungBetreff({ mahnstufe: 2, immobilieAdresse: ' ' })).toBe('Zweite Mahnung wegen Mietrückstand');
     expect(mahnungBetreff({ mahnstufe: 3, immobilieAdresse: 'A' })).toContain('fristlose Kündigung');
+  });
+
+  it('„Freitext“ beginnt mit dem Text der Vorlage, ohne Summen und Fristen, die das Schreiben selbst ergänzt', () => {
+    const text = mahnungStandardtext(basis, MAHNUNG_STARTVORLAGE);
+    expect(text).toContain('  09/2026: 924,00');
+    expect(text).not.toContain('{{');
+    const geaendert = { ...MAHNUNG_STARTVORLAGE, abschnitte: MAHNUNG_STARTVORLAGE.abschnitte.map((a) => ('text' in a && a.text?.startsWith('trotz unserer') ? { ...a, text: 'Neuer Einstieg.' } : a)) };
+    expect(mahnungStandardtext(basis, geaendert)).toContain('Neuer Einstieg.');
   });
 
   it('mehrere Personen in der Anrede stehen je auf einer Zeile', () => {
@@ -217,6 +236,9 @@ describe('Mahnung im Layout der Briefvorlage', () => {
     expect(modal).toContain('if (!contractData || !unterzeichner) return null;');
     // Herunterladen nur, was zu den jetzigen Eingaben passt; beim Öffnen wird das alte Schreiben verworfen
     expect(modal).toContain('disabled={!pdfBlobUrl || !vorschauAktuell}');
+    // Ohne ladbare Schreibvorlage auch keins, und der Stand der Vorschau trägt deren Version (19.12.2026)
+    expect(modal).toContain('if (!pdfData || !vorlage) return;');
+    expect(modal).toContain('const aktuellerStand = vorschauStand(buildPdfData(), vorlage);');
     expect(modal).toMatch(/setGespeichert\(null\);[\s\S]{0,400}vorschauLauf\.current\+\+;[\s\S]{0,200}setPdfBlobUrl\(null\);/);
   });
 

@@ -37,6 +37,14 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.34.0",
+    datum: "2026-12-19",
+    aenderungen: [
+      { art: "neu", titel: "Claude kann den Text von Mahnung, Mieterhöhung, Kündigung und Kündigungsbestätigung ändern; jede Änderung ist eine Version, die erst nach Freigabe gilt" },
+      { art: "neu", titel: "Ebenso die E-Mails zu Mahnung, Kündigungsbestätigung und Betriebskostenabrechnung" },
+    ],
+  },
+  {
     version: "1.33.0",
     datum: "2026-12-17",
     aenderungen: [

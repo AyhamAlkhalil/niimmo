@@ -4,7 +4,7 @@ import ts from 'typescript';
 import { fristloseKuendigungFelder } from './contractUtils';
 import { FIRMA, pflichtangabenText } from '../../supabase/functions/_shared/firma';
 import { STUFE3_SCHRIFTFORM_HINWEIS } from './mahnungVersand';
-import { generateMahnungHtml, mahnungText } from '../../supabase/functions/_shared/mahnungMail';
+import { MAHNUNG_MAIL_STARTVORLAGE, berlinerTag, mahnungMail } from '../../supabase/functions/_shared/mahnungMail';
 
 /**
  * Prüfung 28.10.2026: Stufe 3 setzte den Vertragsstatus nur im Browser nach der Antwort von
@@ -101,9 +101,14 @@ describe('send-mahnung: Frist als Datum und kein Zurückholen beendeter Verträg
   });
 
   it('nennt in der Mail das geprüfte Datum und rechnet nur ohne es ab heute', () => {
-    expect(mailQuelle).toContain("const fristFormatted = fristDatum ? fristDatum.split('-').reverse().join('.') : berlinerTag(fristTage);");
+    const daten = {
+      mahnstufe: 1, recipientName: 'A', immobilieName: 'Haus', immobilieAdresse: 'Weg 1', rueckstandBetrag: 500, mahngebuehren: 0,
+      verzugszinsen: 0, zusaetzlicheKosten: 0, gesamtbetrag: 500, zahlungsfristTage: 7,
+    };
+    expect(mahnungMail(daten, '2026-11-04', MAHNUNG_MAIL_STARTVORLAGE).text).toContain('bis spätestens zum 04.11.2026');
+    expect(mahnungMail(daten, null, MAHNUNG_MAIL_STARTVORLAGE).text).toContain(`bis spätestens zum ${berlinerTag(7)}`);
     // Mit Vormerkung nennt die Mail Stufe und Betraege des gespeicherten Schreibens (28.10.2026)
-    expect(handler).toContain('const htmlBody = generateMahnungHtml(inhalt, fristDatum);');
+    expect(handler).toMatch(/mahnungMail\(inhalt, fristDatum, \w+(\.vorlage)?\)/);
     expect(handler.indexOf('pruefeFristDatum(fristRoh')).toBeGreaterThan(0);
     expect(handler.indexOf('pruefeFristDatum(fristRoh')).toBeLessThan(handler.indexOf('transporter.sendMail('));
   });
@@ -243,18 +248,16 @@ describe('send-mahnung: Schriftform, Räumungsfrist und Pflichtangaben (30.11.20
     expect(quelle).not.toMatch(/NilImmo/);
     expect(mailQuelle).not.toMatch(/NilImmo/);
     // Seit 06.12.2026 in _shared/mahnungMail.ts: send-mahnung und der MCP-Server bauen dieselbe Mail
-    expect(mailQuelle).toContain("import { FIRMA, pflichtangabenHtml, pflichtangabenText } from './firma.ts';");
     expect(quelle).toContain("from '../_shared/mahnungMail.ts';");
-    const html = generateMahnungHtml({
+    const { html, text } = mahnungMail({
       mahnstufe: 2, recipientName: 'A <b>B</b>', immobilieName: 'Haus', immobilieAdresse: 'Weg 1', rueckstandBetrag: 500,
       mahngebuehren: 22, verzugszinsen: 0, zusaetzlicheKosten: 0, gesamtbetrag: 522, zahlungsfristTage: 7,
-    }, '2026-12-07');
+    }, '2026-12-07', MAHNUNG_MAIL_STARTVORLAGE);
     for (const wert of [FIRMA.name, FIRMA.register.gericht, FIRMA.register.nummer, FIRMA.geschaeftsfuehrer]) {
       expect(html).toContain(wert);
     }
     expect(html).toContain('A &lt;b&gt;B&lt;/b&gt;');
     expect(html).toContain('07.12.2026');
-    const text = mahnungText(html);
     expect(text).toContain(pflichtangabenText());
     // Pflichtangaben nur einmal, auch im Textteil
     expect(text.split(FIRMA.register.nummer)).toHaveLength(2);

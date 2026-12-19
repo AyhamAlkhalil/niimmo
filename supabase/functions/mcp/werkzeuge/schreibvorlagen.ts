@@ -4,19 +4,18 @@
 // Vorlagen liegen versioniert in schreibvorlagen (Migration 20261216100000), je Schlüssel höchstens eine aktive und ein
 // Entwurf — dieselbe Mechanik wie das Vertragsgerüst (vertragsgeruest.ts). Claude legt einen Entwurf an, bearbeitet ihn,
 // zeigt die Vorschau mit Beispielwerten und aktiviert ihn nach Rückfrage; danach setzt die App und der Konnektor das
-// Schreiben nach dieser Fassung. Format, Prüfung und Rendern stehen in _shared/schreibvorlage.ts, die Kataloge in
-// _shared/bkaVorlage.ts und _shared/eigenesSchreiben.ts.
+// Schreiben nach dieser Fassung. Format, Prüfung und Rendern stehen in _shared/schreibvorlage.ts, die Kataloge sammelt
+// _shared/vorlagenKataloge.ts, geladen wird über ../vorlagen.ts.
 //
-// Zwei Sorten: die Betriebskostenabrechnung (Schlüssel betriebskostenabrechnung; erstellt wird sie mit
-// bka_abrechnung_*) und eigene Vorlagen (Art eigen, z. B. Vermieterbescheinigung), die Claude neu anlegt und mit
-// brief_vorschau / brief_ablegen für einen Vertrag oder eine freie Anschrift erstellt.
+// Zwei Sorten: feste Schreiben der App (Betriebskostenabrechnung, seit 19.12.2026 auch Mahnung, Mieterhöhungsverlangen,
+// Kündigung, Kündigungsbestätigung und die Mailtexte dazu; Schlüssel = Art) und eigene Vorlagen (Art eigen, z. B.
+// Vermieterbescheinigung), die Claude neu anlegt und mit brief_vorschau / brief_ablegen erstellt.
 //
 // Jeder Schreibvorgang an Vorlagen braucht das Recht vorlagen_pflegen (ki_rechte); die Datenbank setzt es selbst noch
 // einmal durch (Trigger schreibvorlagen_ki_recht). Ein Schreiben ablegen braucht dokumente_ablegen (legeSchreibenAb).
 
 import { anschriftAngaben, type AnschriftWahl } from '../anschriften.ts';
 import { mitTextaufnahme, type Unterzeichner } from '../../_shared/briefbogen.ts';
-import { BKA_KATALOG, BKA_SCHLUESSEL } from '../../_shared/bkaVorlage.ts';
 import { EIGEN_KATALOG, eigenesSchreiben, eigenesSchreibenSetzen, type EigenesSchreibenDaten } from '../../_shared/eigenesSchreiben.ts';
 import { anredeFuerSchreiben } from '../../_shared/kuendigungsbestaetigung.ts';
 import { getVertragsende, istLaufenderVertrag } from '../../_shared/mietkonto.ts';
@@ -28,6 +27,7 @@ import {
   benutzteBausteine,
   EIGENE_KATEGORIEN,
   einstellungenMitVorgabe,
+  pflichtText,
   pruefeVorlage,
   pruefeVorSpeichern,
   rendereVorlage,
@@ -37,9 +37,23 @@ import {
   schluesselAusName,
   vergleicheVorlagen,
   type VorlagenAenderung,
-  VorlagenFehler,
   type VorlagenKatalog,
 } from '../../_shared/schreibvorlage.ts';
+import { KATALOGE } from '../../_shared/vorlagenKataloge.ts';
+import {
+  FREIGEGEBENE_VERSION,
+  fachlich,
+  geprueft,
+  katalogDer,
+  ladeFassung,
+  SPALTEN,
+  TABELLE,
+  pruefeFreigegebeneVersion,
+  VERSION,
+  vorlageFuerSchreiben,
+  type VorlagenFassung,
+  waehleFassung,
+} from '../vorlagen.ts';
 import { anschrift, einheitText, IMMOBILIE_SPALTEN, objektName, type ImmobilieZeile } from '../daten.ts';
 import { ID, objekt, TEXT, type Schema } from '../eingabe.ts';
 import { ergebnis, Fachfehler, genauEine, type Kontext, loescheZeile, NUR_ADMIN, pruefeKiRecht, schreibfehler, type Werkzeug } from '../werkzeug.ts';
@@ -55,44 +69,28 @@ import {
   titelDatum,
 } from './schreiben.ts';
 
-const TABELLE = 'schreibvorlagen';
-const SPALTEN = 'id, schluessel, art, version, status, name, notiz, basis_version, kanal, created_at, updated_at, aktiviert_am';
-
-export const KATALOGE: Record<Schreibart, VorlagenKatalog> = {
-  betriebskostenabrechnung: BKA_KATALOG,
-  eigen: EIGEN_KATALOG,
-};
-
+/** Feste Schreiben heißen wie ihre Art; der Mietvertrag hat sein eigenes Vertragsgerüst */
+const FESTE_ARTEN = SCHREIBARTEN.filter((a) => a !== 'eigen');
 /** Schlüssel, die eine eigene Vorlage nicht tragen darf (wie die CHECK-Regel der Migration) */
-const RESERVIERT = ['betriebskostenabrechnung', 'mahnung', 'mieterhoehung', 'kuendigung', 'kuendigungsbestaetigung', 'mietvertrag'];
+const RESERVIERT: readonly string[] = [...FESTE_ARTEN, 'mietvertrag'];
 
 /** Wo eine Vorlage verwendet wird — für die Liste und die Hinweise nach dem Aktivieren */
 const VERWENDUNG: Record<Schreibart, string> = {
   betriebskostenabrechnung: 'Betriebskostenabrechnung: Schritt 3 der App und bka_abrechnung_* im Konnektor',
+  mahnung: 'Mahnschreiben aller Stufen: Mahnungsdialog der App und mahnung_vorschau, mahnung_ablegen im Konnektor',
+  mieterhoehung: 'Mieterhöhungsverlangen nach § 558 BGB: Dialog Mieterhöhung der App und mieterhoehungsverlangen_* im Konnektor',
+  kuendigung: 'Kündigung durch den Vermieter: Kündigungsdialog der App und kuendigung_vorschau, kuendigung_aussprechen im Konnektor',
+  kuendigungsbestaetigung: 'Bestätigung einer Mieterkündigung: Dialog der App und kuendigungsbestaetigung_vorschau, _ablegen im Konnektor',
+  betriebskostenabrechnung_mail: 'E-Mail mit der Betriebskostenabrechnung: Versand aus der App und bka_abrechnung_versenden',
+  mahnung_mail: 'E-Mail mit der Mahnung (Stufe 1 und 2): Versand aus der App und mahnung_versenden',
+  kuendigungsbestaetigung_mail: 'E-Mail mit der Kündigungsbestätigung: Versand aus der App und kuendigungsbestaetigung_versenden',
   eigen: 'Eigenes Schreiben: brief_vorschau und brief_ablegen im Konnektor',
 };
 
-export interface VorlagenFassung {
-  id: string;
-  schluessel: string;
-  art: Schreibart;
-  version: number;
-  status: 'entwurf' | 'aktiv' | 'abgeloest';
-  name: string | null;
-  notiz: string | null;
-  basis_version: number | null;
-  kanal: string;
-  created_at: string;
-  updated_at: string;
-  aktiviert_am: string | null;
-  inhalt?: unknown;
-}
-
-const VERSION = (description: string): Schema => ({ type: 'integer', minimum: 1, maximum: 100_000, description });
 const SCHLUESSEL: Schema = {
   type: 'string',
   pattern: '^[a-z][a-z0-9_]{0,49}$',
-  description: 'Schlüssel der Vorlage (aus schreibvorlagen_auflisten), z. B. betriebskostenabrechnung oder vermieterbescheinigung',
+  description: 'Schlüssel der Vorlage (aus schreibvorlagen_auflisten), z. B. mahnung, kuendigung, betriebskostenabrechnung, mahnung_mail oder vermieterbescheinigung',
 };
 const NAMENSLISTE = (description: string): Schema => ({
   type: 'array',
@@ -111,36 +109,9 @@ const WEITERE_ANLAGEN: Schema = {
   description: 'Weitere Anlagen nur für dieses Schreiben (stehen unter denen der Vorlage im Anlagenvermerk)',
 };
 
-/** Fehler der Vorlage (Prüfung, Ändern, Rendern) gehen im Wortlaut an Claude — sie nennen Stelle und Grund */
-export function fachlich<T>(f: () => T): T {
-  try {
-    return f();
-  } catch (e) {
-    if (e instanceof VorlagenFehler) throw new Fachfehler(e.message);
-    throw e;
-  }
-}
-
 function ohneInhalt(f: VorlagenFassung): Omit<VorlagenFassung, 'inhalt'> {
   const { inhalt: _inhalt, ...rest } = f;
   return rest;
-}
-
-function katalogDer(f: Pick<VorlagenFassung, 'art'>): VorlagenKatalog {
-  const k = (SCHREIBARTEN as readonly string[]).includes(f.art) ? KATALOGE[f.art] : undefined;
-  if (!k) throw new Fachfehler(`Die Art „${f.art}“ kennt dieser Server nicht.`);
-  return k;
-}
-
-async function ladeFassung(
-  ctx: Kontext,
-  schluessel: string,
-  wahl: { version: number } | { status: 'aktiv' | 'entwurf' },
-  mitInhalt: boolean,
-): Promise<VorlagenFassung | null> {
-  let q = ctx.db.from(TABELLE).select(mitInhalt ? `${SPALTEN}, inhalt` : SPALTEN).eq('schluessel', schluessel);
-  q = 'version' in wahl ? q.eq('version', wahl.version) : q.eq('status', wahl.status);
-  return ergebnis<VorlagenFassung | null>(await q.maybeSingle(), 'Lesen: Schreibvorlage');
 }
 
 async function gibtSchluessel(ctx: Kontext, schluessel: string): Promise<boolean> {
@@ -151,63 +122,10 @@ async function gibtSchluessel(ctx: Kontext, schluessel: string): Promise<boolean
   return (zeilen ?? []).length > 0;
 }
 
-/** Bestimmte Version, sonst der Entwurf (wenn gewünscht und vorhanden), sonst die aktive Fassung */
-export async function waehleFassung(ctx: Kontext, schluessel: string, version: unknown, entwurfZuerst: boolean): Promise<VorlagenFassung> {
-  if (typeof version === 'number') {
-    const f = await ladeFassung(ctx, schluessel, { version }, true);
-    if (!f) throw new Fachfehler(`Version ${version} der Vorlage „${schluessel}“ gibt es nicht. Die Versionen nennt schreibvorlagen_auflisten mit schluessel.`);
-    return f;
-  }
-  const entwurf = entwurfZuerst ? await ladeFassung(ctx, schluessel, { status: 'entwurf' }, true) : null;
-  const f = entwurf ?? (await ladeFassung(ctx, schluessel, { status: 'aktiv' }, true));
-  if (f) return f;
-  const alle = ergebnis<Array<{ version: number; status: string }> | null>(
-    await ctx.db.from(TABELLE).select('version, status').eq('schluessel', schluessel).limit(2),
-    'Lesen: Schreibvorlagen',
-  ) ?? [];
-  const nurEntwurf = alle.length === 1 && alle[0].status === 'entwurf' ? alle[0] : null;
-  if (nurEntwurf) {
-    throw new Fachfehler(
-      `Die Vorlage „${schluessel}“ ist noch nicht aktiviert — es gibt nur den Entwurf (Version ${nurEntwurf.version}). Ansehen mit version ${nurEntwurf.version}, ` +
-        'nach Zustimmung des Nutzers schreibvorlage_aktivieren.',
-    );
-  }
-  throw new Fachfehler(
-    alle.length > 0
-      ? `Die Vorlage „${schluessel}“ hat keine aktive Fassung (stillgelegt). Eine ältere Version mit version wählen oder einen Entwurf daraus anlegen.`
-      : `Eine Vorlage „${schluessel}“ gibt es nicht. Die Vorlagen nennt schreibvorlagen_auflisten.`,
-  );
-}
-
 async function offenerEntwurf(ctx: Kontext, schluessel: string): Promise<VorlagenFassung> {
   const f = await ladeFassung(ctx, schluessel, { status: 'entwurf' }, true);
   if (!f) throw new Fachfehler(`Die Vorlage „${schluessel}“ hat keinen offenen Entwurf. Zuerst schreibvorlage_entwurf_anlegen aufrufen.`);
   return f;
-}
-
-/** Eine gespeicherte Vorlage, geprüft; bei Fehlern mit Liste statt Absturz */
-export function geprueft(f: VorlagenFassung): Schreibvorlage {
-  const p = pruefeVorlage(f.inhalt, katalogDer(f));
-  if (p.fehler.length > 0) {
-    throw new Fachfehler(
-      `Version ${f.version} der Vorlage „${f.schluessel}“ besteht die Prüfung nicht: ${p.fehler.slice(0, 10).join(' ')}${p.fehler.length > 10 ? ` (und ${p.fehler.length - 10} weitere)` : ''}`,
-    );
-  }
-  return f.inhalt as Schreibvorlage;
-}
-
-/**
- * Die Vorlage, nach der ein Schreiben entsteht: die aktive Fassung, für eine Vorschau auch eine bestimmte Version (etwa
- * der Entwurf, um ihn mit echten Daten zu sehen). Ohne aktive Fassung entsteht kein Schreiben — es gibt keinen Rückfall
- * auf einen Text im Code (wie beim Vertragsgerüst).
- */
-export async function vorlageFuerSchreiben(
-  ctx: Kontext,
-  schluessel: string,
-  version?: unknown,
-): Promise<{ fassung: VorlagenFassung; vorlage: Schreibvorlage }> {
-  const fassung = await waehleFassung(ctx, schluessel, version, false);
-  return { fassung, vorlage: geprueft(fassung) };
 }
 
 function beispielBlock(katalog: VorlagenKatalog): (name: string) => string[] {
@@ -220,9 +138,10 @@ const auflisten: Werkzeug = {
   name: 'schreibvorlagen_auflisten',
   titel: 'Schreibvorlagen auflisten',
   beschreibung:
-    'Alle Vorlagen für Schreiben: die Betriebskostenabrechnung und eigene Vorlagen (z. B. Vermieterbescheinigung), je ' +
+    'Alle Vorlagen für Schreiben und E-Mails: Mahnung, Mieterhöhungsverlangen, Kündigung, Kündigungsbestätigung, ' +
+    'Betriebskostenabrechnung, die E-Mails dazu (…_mail) und eigene Vorlagen (z. B. Vermieterbescheinigung), je ' +
     'Schlüssel mit Name, Art, aktiver Version und offenem Entwurf. Mit schluessel alle Versionen dieser Vorlage, ' +
-    'neueste zuerst. Mahnung, Mieterhöhungsverlangen und Kündigung haben (noch) keine Vorlage, ihr Text steht im Programm.',
+    'neueste zuerst. Den Text des Mietvertrags ändern die Werkzeuge vertragsgeruest_*.',
   eingabe: objekt({ schluessel: SCHLUESSEL }),
   rollen: NUR_ADMIN,
   schreibt: false,
@@ -271,8 +190,8 @@ const bausteine: Werkzeug = {
   name: 'schreibvorlage_bausteine',
   titel: 'Schreibvorlagen: Bausteine und Schreibweise',
   beschreibung:
-    'Erklärt den Aufbau einer Schreibvorlage und listet für eine Art (betriebskostenabrechnung oder eigen) alle ' +
-    'Platzhalter, Bedingungen, Blöcke, festen Texte und Schalter mit Beschreibung und Beispiel sowie die ' +
+    'Erklärt den Aufbau einer Schreibvorlage und listet für eine Art (etwa mahnung, kuendigung, mahnung_mail, eigen) alle ' +
+    'Platzhalter, Bedingungen, Blöcke, festen Texte und Schalter mit Beschreibung und Beispiel, die Pflichtangaben sowie die ' +
     'Änderungsaktionen für schreibvorlage_bearbeiten. Vor der ersten Änderung oder neuen Vorlage aufrufen.',
   eingabe: objekt({ art: { type: 'string', enum: [...SCHREIBARTEN], description: 'Art der Vorlage' } }, ['art']),
   rollen: NUR_ADMIN,
@@ -286,10 +205,19 @@ const bausteine: Werkzeug = {
         vorlage:
           '{ format: 1, art, name, beschreibung?, betreff, anrede, abschnitte: [...], schlusssatz?, gruss?, anlagen?: [...], ' +
           'texte?: {...}, einstellungen?: {...}' + (k.eigeneFelder ? ', felder?: [...], kategorie?' : '') + ' }',
-        briefbogen:
+        ...(k.mail
+          ? {
+              mail:
+                'Text einer E-Mail: Kopf mit Logo und kopfzeile, dann Anrede, Text, Gruß und Firmenname; die Pflichtangaben der ' +
+                'Firma setzt die Software darunter, danach die fusszeile. **fett** geht mitten im Text, Anlagenvermerk und ' +
+                'linksbuendig gibt es nicht. Der Block kasten zeigt seinen titel hervorgehoben. Das Schreiben hängt als PDF an; ' +
+                'seinen Text ändert die Vorlage ohne „_mail“.',
+            }
+          : {}),
+        ...(k.mail ? {} : { briefbogen:
           'Das Schreiben steht immer auf dem Briefbogen der Firma: Logo, Absenderzeile, Anschrift des Empfängers, Datum, ' +
           'Betreff fett, Unterschrift mit Name und Funktion des Unterzeichners, Fußzeile mit Pflichtangaben. Diese Teile ' +
-          'setzt der Druck selbst; die Vorlage bestimmt Betreff, Anrede, Text, Schlusssatz, Gruß und Anlagenvermerk.',
+          'setzt der Druck selbst; die Vorlage bestimmt Betreff, Anrede, Text, Schlusssatz, Gruß und Anlagenvermerk.' }),
         abschnitt:
           '{ id, text } oder { id, block } — dazu wahlweise titel (fette Zeile darüber), wenn (Bedingung), fett, ' +
           'linksbuendig (Flattersatz statt Blocksatz), aufzaehlung (jede Zeile des Texts wird ein Punkt). Zeilenumbrüche ' +
@@ -309,6 +237,7 @@ const bausteine: Werkzeug = {
             }
           : {}),
       },
+      pflichtangaben: (k.pflicht ?? []).map((p) => ({ angabe: pflichtText(p), wenn: p.wenn ?? 'immer' })),
       platzhalter: Object.entries(k.platzhalter).map(([name, p]) => ({ name, beschreibung: p.beschreibung, beispiel: p.beispiel, nur_wenn: p.nurWenn ?? null })),
       bedingungen: Object.entries(k.bedingungen).map(([name, b]) => ({ name, beschreibung: b.beschreibung })),
       bloecke: Object.entries(k.bloecke).map(([name, b]) => ({ name, beschreibung: b.beschreibung, beispiel: b.beispiel })),
@@ -320,7 +249,9 @@ const bausteine: Werkzeug = {
         'schreibvorlage_unterschiede dem Nutzer zeigen → nach ausdrücklicher Zustimmung schreibvorlage_aktivieren.',
       grenzen:
         'Neue Platzhalter, Bedingungen oder Blöcke einer festen Art gibt es nur mit einer Änderung der Software; was ' +
-        'die Software rechnet (Beträge, Kostenaufstellung, Fristen), bleibt gerechnet. Eigene Vorlagen bringen dafür eigene Felder mit.',
+        'die Software rechnet (Beträge, Kostenaufstellung, Fristen), bleibt gerechnet. Ohne eine Pflichtangabe lässt sich ' +
+        'die Vorlage nicht speichern. Rechtlich nötige Formulierungen (Fristen, Vorschriften, Gründe) nur nach ausdrücklicher ' +
+        'Anweisung des Nutzers ändern und darauf hinweisen. Eigene Vorlagen bringen dafür eigene Felder mit.',
     };
   },
 };
@@ -375,6 +306,25 @@ const unterschiede: Werkzeug = {
   },
 };
 
+/** Eingeschaltete Bedingungen samt Folgen; was sich mit ihnen ausschließt (gruppen), geht aus, wenn es nicht selbst an ist */
+export function bedingungenFuerVorschau(katalog: VorlagenKatalog, an: readonly string[], aus: readonly string[]): Record<string, boolean> {
+  const gilt = new Set<string>();
+  const offen = [...an];
+  while (offen.length) {
+    const n = offen.pop()!;
+    if (gilt.has(n) || aus.includes(n)) continue;
+    gilt.add(n);
+    offen.push(...(katalog.bedingungen[n]?.impliziert ?? []));
+  }
+  const ergebnisse: Record<string, boolean> = {};
+  for (const gruppe of katalog.gruppen ?? []) {
+    if (gruppe.some((n) => gilt.has(n))) for (const n of gruppe) if (!gilt.has(n)) ergebnisse[n] = false;
+  }
+  for (const n of gilt) ergebnisse[n] = true;
+  for (const n of aus) ergebnisse[n] = false;
+  return ergebnisse;
+}
+
 const vorschau: Werkzeug = {
   name: 'schreibvorlage_vorschau',
   titel: 'Schreibvorlage: Vorschau des Wortlauts',
@@ -382,7 +332,9 @@ const vorschau: Werkzeug = {
     'Das Schreiben, wie es gedruckt würde, mit Beispielwerten statt echter Daten — als Text, Blöcke (etwa die ' +
     'Kostenübersicht) mit Beispielzeilen. Ohne Angabe der offene Entwurf, sonst die aktive Fassung. Bedingungen und ' +
     'eigene Felder lassen sich an- und ausschalten, um jede Variante zu sehen (etwa guthaben, gewerbe, ' +
-    'nachzahlung_teilweise). Mit echten Daten: bka_abrechnung_vorschau bzw. brief_vorschau mit vorlage_version.',
+    'nachzahlung_teilweise, stufe_3, fristlos); was sich ausschließt (etwa stufe_1 und stufe_3), schaltet sich gegenseitig ' +
+    'aus. Mit echten Daten: mahnung_vorschau, kuendigung_vorschau, kuendigungsbestaetigung_vorschau, ' +
+    'mieterhoehungsverlangen_vorschau, bka_abrechnung_vorschau bzw. brief_vorschau mit vorlage_version.',
   eingabe: objekt({
     schluessel: SCHLUESSEL,
     version: VERSION('Bestimmte Version; ohne Angabe der Entwurf, sonst die aktive'),
@@ -402,8 +354,9 @@ const vorschau: Werkzeug = {
     const bekannt = new Set([...Object.keys(katalog.bedingungen), ...(v.felder ?? []).map((x) => x.name)]);
     const fremd = [...an, ...aus].filter((n) => !bekannt.has(n));
     if (fremd.length > 0) throw new Fachfehler(`Unbekannte Bedingung: ${fremd.join(', ')} (bekannt: ${[...bekannt].join(', ')}).`);
-    const kontext = beispielKontext(v, katalog, Object.fromEntries([...an.map((n) => [n, true]), ...aus.map((n) => [n, false])]));
-    const s = fachlich(() => rendereVorlage(v, kontext, katalog));
+    const kontext = beispielKontext(v, katalog, bedingungenFuerVorschau(katalog, an, aus));
+    // Frei gewählte Bedingungen ergeben auch Fälle, die es nicht gibt; die Pflichtangaben prüft das Speichern
+    const s = fachlich(() => rendereVorlage(v, kontext, katalog, { ohnePflicht: true }));
     return {
       schluessel: f.schluessel,
       version: f.version,
@@ -558,7 +511,7 @@ const aktivieren: Werkzeug = {
   titel: 'Schreibvorlage: Entwurf aktivieren',
   beschreibung:
     'Macht den offenen Entwurf einer Vorlage zur aktiven Fassung: Neue Schreiben dieser Art entstehen ab dann nach ' +
-    'diesem Text (Betriebskostenabrechnung auch in Schritt 3 der App); die bisherige Fassung wird abgelöst und bleibt ' +
+    'diesem Text, in der App wie im Konnektor; die bisherige Fassung wird abgelöst und bleibt ' +
     'im Verlauf. Bereits erstellte Schreiben ändern sich nicht. Nur nach ausdrücklicher Zustimmung des Nutzers und mit ' +
     'version und stand aus der Vorschau.',
   eingabe: objekt({
@@ -624,7 +577,7 @@ const stilllegen: Werkzeug = {
   beschreibung:
     'Nimmt eine eigene Vorlage aus dem Gebrauch: Die aktive Fassung wird abgelöst, danach entstehen keine Schreiben ' +
     'mehr nach ihr. Alle Fassungen bleiben im Verlauf; ein neuer Entwurf daraus macht sie wieder nutzbar. Die ' +
-    'Vorlage der Betriebskostenabrechnung lässt sich nicht stilllegen. Nur nach Rückfrage.',
+    'Vorlagen fester Schreiben (Mahnung, Kündigung, Betriebskostenabrechnung …) lassen sich nicht stilllegen. Nur nach Rückfrage.',
   eingabe: objekt({ schluessel: SCHLUESSEL, version: VERSION('Aktive Version, die stillgelegt wird') }, ['schluessel', 'version']),
   rollen: NUR_ADMIN,
   schreibt: true,
@@ -632,7 +585,7 @@ const stilllegen: Werkzeug = {
   async ausfuehren(e, ctx) {
     await pruefeKiRecht(ctx, 'vorlagen_pflegen');
     const s = e.schluessel as string;
-    if (s === BKA_SCHLUESSEL) throw new Fachfehler('Die Vorlage der Betriebskostenabrechnung lässt sich nicht stilllegen, nur durch einen neuen Entwurf ändern.');
+    if (RESERVIERT.includes(s)) throw new Fachfehler(`Die Vorlage „${s}“ gehört zu einem festen Schreiben und lässt sich nicht stilllegen, nur durch einen neuen Entwurf ändern.`);
     const { data, error } = await ctx.db.rpc('schreibvorlage_stilllegen', { p_schluessel: s, p_version: e.version });
     if (error) throw schreibfehler(error, 'Stilllegen');
     return { schluessel: s, stillgelegt: (data as { version: number }).version, vorher: { aktive_version: (data as { version: number }).version } };
@@ -665,7 +618,7 @@ interface BriefEntwurf {
 async function briefEntwerfen(e: Record<string, unknown>, ctx: Kontext, version?: unknown): Promise<BriefEntwurf> {
   const { fassung, vorlage } = await vorlageFuerSchreiben(ctx, e.schluessel as string, version);
   if (fassung.art !== 'eigen') {
-    throw new Fachfehler(`„${fassung.schluessel}“ ist keine eigene Vorlage. Die Betriebskostenabrechnung entsteht mit bka_abrechnung_vorschau und bka_abrechnung_ablegen.`);
+    throw new Fachfehler(`„${fassung.schluessel}“ ist keine eigene Vorlage. Sie wird verwendet für: ${VERWENDUNG[fassung.art]}.`);
   }
   const vertragNoetig = einstellungenMitVorgabe(vorlage, EIGEN_KATALOG).vertrag_noetig;
   const vertragId = typeof e.mietvertrag_id === 'string' ? e.mietvertrag_id : null;
@@ -797,12 +750,13 @@ const briefAblegen: Werkzeug = {
   beschreibung:
     'Erstellt ein Schreiben nach der aktiven Fassung einer eigenen Vorlage als PDF und legt es unter Dokumente ab — am ' +
     'Mietvertrag, ohne Vertrag am Objekt — in der Kategorie der Vorlage. Versendet nichts. Vorher brief_vorschau zeigen; ' +
-    'dieselben Angaben übergeben.',
-  eingabe: objekt(BRIEF_EINGABE, ['schluessel']),
+    'dieselben Angaben übergeben, dazu die gezeigte Version der Schreibvorlage.',
+  eingabe: objekt({ ...BRIEF_EINGABE, freigegebene_vorlage_version: FREIGEGEBENE_VERSION }, ['schluessel', 'freigegebene_vorlage_version']),
   rollen: NUR_ADMIN,
   schreibt: true,
   async ausfuehren(e, ctx) {
     const b = await briefEntwerfen(e, ctx);
+    pruefeFreigegebeneVersion(e.freigegebene_vorlage_version, b.fassung.version);
     const gesetzt = await briefSetzen(ctx, b);
     if (!gesetzt.bilderVollstaendig) throw new Fachfehler(BILDER_FEHLEN);
     const titelName = b.fassung.name ?? b.fassung.schluessel;

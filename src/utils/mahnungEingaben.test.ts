@@ -90,6 +90,6 @@ describe('Mahnung: Anzahl, Fristen am Speichertag, Vorschau-URL (Review/QA 28.10
   it('gibt die Vorschau-URL über einen Ref frei, nicht über einen veralteten Closure-Wert', () => {
     expect(dialog).toContain('if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);');
     expect(dialog).not.toContain('if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);');
-    expect(dialog).toContain('}, [buildPdfData]);');
+    expect(dialog).toContain('}, [buildPdfData, vorlage]);');
   });
 });

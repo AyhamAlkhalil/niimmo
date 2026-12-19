@@ -3,8 +3,8 @@
  *
  * Kündigt der Mieter, wird sein Schreiben im Kündigungsdialog hochgeladen.
  * Bis zum 16.09.2026 endete der Vorgang dort — die Bestätigung an den Mieter
- * entstand außerhalb der Anwendung. Dieses Modul liefert Anrede und Brieftext,
- * `kuendigungPdfGenerator.ts` setzt sie ins Hauslayout.
+ * entstand außerhalb der Anwendung. Dieses Modul liefert Anrede und Mietsache,
+ * den Wortlaut seit 19.12.2026 die Schreibvorlage (`kuendigungVorlage.ts`).
  *
  * Personenbezogene Angaben kommen nicht aus der Datenbank: `mieter.anrede` und
  * die Postanschrift sind am 16.09.2026 bei allen 140 Mietern leer. Die Anrede
@@ -15,14 +15,6 @@ import { mailadressenDerMieter } from './namen.ts';
 /*
  * Seit 06.12.2026 in _shared (vorher src/utils): Der MCP-Server erzeugt dieselben Schreiben. Ohne Bibliotheksimporte.
  */
-
-/** TT.MM.JJJJ aus ISO — wie formatDatum in src/utils/pdf/briefLayout.ts (Kalendertage mittags, ohne Zeitzonenkippen) */
-function formatDatum(datum: string | null | undefined): string {
-  if (!datum) return '';
-  const d = datum.length === 10 ? new Date(`${datum}T12:00:00`) : new Date(datum);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
-}
 
 export type Anrede = 'Herr' | 'Frau' | 'ohne';
 
@@ -154,72 +146,6 @@ export function mietobjekt(
   if (vertragsart === 'stellplatz') return STELLPLATZ;
   if (vertragsart === 'sonstiges') return SONSTIGES;
   return (einheitentyp && NACH_EINHEITENTYP[einheitentyp]) || WOHNUNG;
-}
-
-/** Absätze des Brieftextes zwischen Anrede und Schlussformel. */
-export function bestaetigungsAbsaetze(d: BestaetigungsDaten): string[] {
-  const absaetze: string[] = [];
-
-  if (d.freitext?.trim()) {
-    absaetze.push(
-      ...d.freitext
-        .split(/\n\s*\n/)
-        .map(a => a.replace(/\s*\n\s*/g, ' ').trim())
-        .filter(Boolean)
-    );
-  } else {
-    const objekt = mietobjekt(d.vertragsart, d.einheitentyp);
-    const vom = d.schreibenVom ? ` vom ${formatDatum(d.schreibenVom)}` : '';
-    const zugang = d.eingangAm ? `, die uns am ${formatDatum(d.eingangAm)} zugegangen ist` : '';
-    absaetze.push(`wir bestätigen den Eingang Ihrer Kündigung${vom}${zugang}.`);
-
-    const lage = [d.einheitBezeichnung.trim(), d.immobilieAdresse.trim()].filter(Boolean).join(', ');
-    const begruendet = d.vertragStart
-      ? `, begründet durch den Mietvertrag vom ${formatDatum(d.vertragStart)},`
-      : '';
-    // Der Widerspruch nach § 545 BGB steht bewusst hier: Ohne ihn verlängert
-    // sich das Verhältnis, wenn der Mieter nach dem Ende weiter nutzt und
-    // niemand binnen zwei Wochen widerspricht. Die Wohnraumvorlage schließt
-    // § 545 BGB nicht aus (nur Gewerbe- und Nebenverträge tun das), die
-    // Altverträge ebenso wenig.
-    const vorzeitig = Boolean(d.einvernehmlich && d.fruehestesEnde && d.fruehestesEnde > d.vertragsende);
-    absaetze.push(
-      vorzeitig
-        // Bewusst als Einverständnis formuliert: Die Bestätigung eines Endes vor Ablauf der Frist ist eine
-        // Aufhebungsvereinbarung, kein Hinweis auf eine wirksame Kündigung (Abnahmeprüfung 30.11.2026)
-        ? `Nach der gesetzlichen Kündigungsfrist endete das Mietverhältnis über ${objekt.akkusativ}${lage ? ` ${lage}` : ''}${begruendet} ` +
-          `frühestens zum ${formatDatum(d.fruehestesEnde)}. Mit der von Ihnen gewünschten vorzeitigen Beendigung zum ` +
-          `${formatDatum(d.vertragsende)} sind wir einverstanden; das Mietverhältnis endet damit im gegenseitigen Einvernehmen ` +
-          `zum ${formatDatum(d.vertragsende)}. Einer stillschweigenden Verlängerung nach § 545 BGB widersprechen wir bereits jetzt.`
-        : `Das Mietverhältnis über ${objekt.akkusativ}${lage ? ` ${lage}` : ''}${begruendet} endet damit zum ${formatDatum(d.vertragsende)}. ` +
-          'Einer stillschweigenden Verlängerung nach § 545 BGB widersprechen wir bereits jetzt.'
-    );
-
-    absaetze.push(
-      `Bitte geben Sie ${objekt.akkusativ} spätestens zu diesem Termin geräumt, in ordnungsgemäßem Zustand und mit sämtlichen Schlüsseln zurück. ` +
-      'Für die Übergabe vereinbaren wir rechtzeitig vorher einen Termin mit Ihnen' +
-      (objekt.mitVersorgung
-        ? '; dabei lesen wir gemeinsam die Zählerstände ab. Ihre eigenen Versorgungsverträge (etwa Strom, Gas, Internet) kündigen Sie bitte selbst zum Auszugstermin.'
-        : '.')
-    );
-
-    // Kaution und neue Anschrift in einem Absatz — die Bestätigung soll auf
-    // eine Seite passen.
-    const abrechnung: string[] = [];
-    if (d.hatKaution) {
-      abrechnung.push(`Die Mietkaution rechnen wir nach Rückgabe ${objekt.genitiv} und Prüfung der Ansprüche aus dem Mietverhältnis ab.`);
-    }
-    if (!d.neueAnschriftBekannt) {
-      abrechnung.push('Bitte teilen Sie uns rechtzeitig Ihre neue Anschrift mit, damit wir Ihnen die abschließenden Abrechnungen zusenden können.');
-    }
-    if (abrechnung.length > 0) absaetze.push(abrechnung.join(' '));
-  }
-
-  if (d.bemerkungen?.trim()) {
-    absaetze.push(`Ergänzende Hinweise: ${d.bemerkungen.trim()}`);
-  }
-
-  return absaetze;
 }
 
 // Seit 04.12.2026 in _shared/namen.ts (die Betriebskostenabrechnung im MCP-Server nutzt sie mit)

@@ -6,6 +6,9 @@
 // Je Schreiben zwei Werkzeuge: …_vorschau (liest nur, zeigt Eckdaten, Hinweise und den gedruckten Text) und …_ablegen
 // (prüft erneut, speichert Datei, Dokumentzeile und Vorgang). So sieht der Nutzer den Brief, bevor er im System steht.
 
+import { MIETERHOEHUNG_SCHLUESSEL } from '../../_shared/mieterhoehungVorlage.ts';
+import { type SchreibenSatz, type Schreibvorlage, VorlagenFehler } from '../../_shared/schreibvorlage.ts';
+import { FREIGEGEBENE_VERSION, ladeSchreibvorlage, pruefeFreigegebeneVersion, VORLAGE_VERSION } from '../vorlagen.ts';
 import { mitTextaufnahme, type BriefMittel, type Unterzeichner } from '../../_shared/briefbogen.ts';
 import { anredeAusDatenbank } from '../../_shared/kuendigungsbestaetigung.ts';
 import {
@@ -149,6 +152,8 @@ export interface Vertragsakte {
     letzte_mahnung_am?: string | null;
     /** Freitext bis 17.12.2026, nur noch Rückfall der Anschrift */
     neue_anschrift?: string | null;
+    /** Mit dem Einheitentyp: Wohnraum oder Gewerbe (Bedingungen der Schreibvorlagen) */
+    vertragsart?: string | null;
   };
   einheit: EinheitZeile | null;
   immobilie: ImmobilieZeile | null;
@@ -160,7 +165,7 @@ export interface Vertragsakte {
 export async function ladeVertragsakte(ctx: Kontext, vertragId: string): Promise<Vertragsakte> {
   const vertrag = genauEine<Vertragsakte['vertrag']>(
     await ctx.db.from('mietvertrag')
-      .select('id, einheit_id, status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, letzte_mieterhoehung_am, mietanpassung_art, raeumungsfrist_bis, mahnstufe, letzte_mahnung_am, neue_anschrift')
+      .select('id, einheit_id, status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, letzte_mieterhoehung_am, mietanpassung_art, raeumungsfrist_bis, mahnstufe, letzte_mahnung_am, neue_anschrift, vertragsart')
       .eq('id', vertragId)
       .maybeSingle(),
     'Mietvertrag',
@@ -238,16 +243,19 @@ export const BILDER_FEHLEN =
 
 export async function setzeSchreiben<T>(
   ctx: Kontext,
-  setzen: (daten: T, mittel: BriefMittel) => Blob,
+  setzen: (daten: T, mittel: BriefMittel, satz: SchreibenSatz) => Blob,
   daten: T,
+  vorlage: Schreibvorlage,
 ): Promise<{ pdf: Blob; seiten: string[][]; bilderVollstaendig: boolean }> {
   if (!ctx.briefMittel) throw new Fachfehler('Schreiben lassen sich in dieser Umgebung nicht erzeugen.');
   const mittel = await ctx.briefMittel();
   const aufnahme = mitTextaufnahme(mittel.neuesPdf);
   let pdf: Blob;
   try {
-    pdf = setzen(daten, { neuesPdf: aufnahme.neuesPdf, bilder: mittel.bilder });
+    pdf = setzen(daten, { neuesPdf: aufnahme.neuesPdf, bilder: mittel.bilder }, { vorlage });
   } catch (e) {
+    // Was der Vorlage fehlt (Pflichtangabe, Wert eines Platzhalters), kann der Nutzer selbst ändern — im Wortlaut weitergeben
+    if (e instanceof VorlagenFehler) throw new Fachfehler(`Das Schreiben lässt sich nach dieser Vorlage nicht setzen. ${e.message}`);
     // Pflichtangaben prüfen die Werkzeuge vorher (z. B. pruefeErhoehungsdaten); was hier noch scheitert, ist intern
     console.error('[mcp] Schreiben nicht gesetzt:', e instanceof Error ? e.message : String(e));
     throw new Fachfehler('Das Schreiben konnte nicht erzeugt werden.');
@@ -565,14 +573,16 @@ const erhoehungsverlangenVorschau: Werkzeug = {
     'Entwirft das Schreiben „Zustimmung zur Mieterhöhung nach § 558 BGB“ wie der Dialog Mieterhöhung der App und speichert ' +
     'nichts: Eckdaten (Wirksamkeitstag aus dem Zugang, Kappungsgrenze), Hinweise und den Text, wie er gedruckt wird. Dem ' +
     'Nutzer zeigen, dann mit denselben Angaben mieterhoehungsverlangen_ablegen.',
-  eingabe: ERHOEHUNG_EINGABE,
+  eingabe: objekt({ ...(ERHOEHUNG_EINGABE.properties as Record<string, Schema>), vorlage_version: VORLAGE_VERSION }, ERHOEHUNG_EINGABE.required ?? []),
   rollen: NUR_ADMIN,
   schreibt: false,
   async ausfuehren(e, ctx) {
     const entwurf = await erhoehungEntwerfen(e, ctx);
-    const satz = await setzeSchreiben(ctx, mieterhoehungSetzen, entwurf.daten);
+    const vorlage = await ladeSchreibvorlage(ctx, MIETERHOEHUNG_SCHLUESSEL, e.vorlage_version);
+    const satz = await setzeSchreiben(ctx, mieterhoehungSetzen, entwurf.daten, vorlage.vorlage);
     return {
       ...entwurf.eckdaten,
+      ...vorlage.angaben,
       hinweise: entwurf.hinweise,
       brieftext: satz.seiten,
       seiten: satz.seiten.length,
@@ -594,7 +604,8 @@ const erhoehungsverlangenAblegen: Werkzeug = {
     ...(ERHOEHUNG_EINGABE.properties as Record<string, Schema>),
     trotz_kappungsgrenze: { type: 'boolean', description: 'Auch über der Kappungsgrenze ablegen (nach Rückfrage)' },
     offene_verlangen_ersetzen: { type: 'boolean', description: 'Offene Verlangen zurückziehen und ersetzen (nach Rückfrage)' },
-  }, ERHOEHUNG_EINGABE.required ?? []),
+    freigegebene_vorlage_version: FREIGEGEBENE_VERSION,
+  }, [...(ERHOEHUNG_EINGABE.required ?? []), 'freigegebene_vorlage_version']),
   rollen: NUR_ADMIN,
   schreibt: true,
   async ausfuehren(e, ctx) {
@@ -608,7 +619,9 @@ const erhoehungsverlangenAblegen: Werkzeug = {
           'neue Schreiben es ersetzen, nach Rückfrage mit offene_verlangen_ersetzen=true ablegen.',
       );
     }
-    const satz = await setzeSchreiben(ctx, mieterhoehungSetzen, entwurf.daten);
+    const vorlage = await ladeSchreibvorlage(ctx, MIETERHOEHUNG_SCHLUESSEL);
+    pruefeFreigegebeneVersion(e.freigegebene_vorlage_version, vorlage.kennung.version);
+    const satz = await setzeSchreiben(ctx, mieterhoehungSetzen, entwurf.daten, vorlage.vorlage);
     if (!satz.bilderVollstaendig) throw new Fachfehler(BILDER_FEHLEN);
     const vertragId = entwurf.akte.vertrag.id;
     const ablage = await legeSchreibenAb(ctx, {
@@ -660,6 +673,7 @@ const erhoehungsverlangenAblegen: Werkzeug = {
     return {
       ok: true,
       mieterhoehung_id: vorgang.id,
+      ...vorlage.angaben,
       dokument_id: ablage.dokumentId,
       wirksam_ab: entwurf.wirksamAb,
       zugang_am: entwurf.zugangAm,

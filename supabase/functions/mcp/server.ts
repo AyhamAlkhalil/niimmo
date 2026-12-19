@@ -66,7 +66,9 @@ export const SERVER: ServerBeschreibung = {
   // korrigieren, entfernen; alle Schreiben wählen die Anschrift danach
   // 1.11.0 am 17.12.2026: Zahlungen aufteilen und zuordnen (mehrere Verträge, Objekte, Kostenarten, Belege) nach
   // Freigabe-Code, Aufteilung ändern und aufheben — dieselben DB-Funktionen wie die App; Recht zahlungen_aufteilen
-  version: '1.11.0',
+  // 1.12.0 am 19.12.2026: Schreibvorlagen auch für Mahnung, Mieterhöhung, Kündigung, Kündigungsbestätigung und die
+  // E-Mails zu Mahnung, Bestätigung und Betriebskostenabrechnung
+  version: '1.12.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -108,10 +110,13 @@ export const SERVER: ServerBeschreibung = {
     '- Indexmiete: indexmiete_berechnen zeigen, indexanpassung_erfassen erst, wenn das Schreiben an den Mieter verschickt',
     '  ist (zugang_am = Tag des Zugangs). Basiszins und VPI kommen automatisch; marktdaten_korrigieren nur bei fehlendem',
     '  oder falschem Wert und nach Rückfrage.',
-    '- Schreibvorlagen bestimmen den Wortlaut der Betriebskostenabrechnung und eigener Schreiben (etwa einer',
-    '  Vermieterbescheinigung): schreibvorlagen_auflisten, schreibvorlage_bausteine (Aufbau, Platzhalter, Bedingungen),',
-    '  dann schreibvorlage_entwurf_anlegen, schreibvorlage_bearbeiten, schreibvorlage_vorschau und',
-    '  schreibvorlage_unterschiede zeigen; aktivieren erst nach ausdrücklicher Zustimmung. Ein Schreiben, für das es noch',
+    '- Schreibvorlagen bestimmen den Wortlaut aller Schreiben — Mahnung (alle drei Stufen), Mieterhöhung, Kündigung,',
+    '  Kündigungsbestätigung, Betriebskostenabrechnung —, der E-Mails dazu (Schlüssel mit _mail) und eigener Schreiben',
+    '  (etwa einer Vermieterbescheinigung): schreibvorlagen_auflisten, schreibvorlage_bausteine (Aufbau, Platzhalter,',
+    '  Bedingungen, Pflichtangaben), dann schreibvorlage_entwurf_anlegen, schreibvorlage_bearbeiten,',
+    '  schreibvorlage_vorschau und schreibvorlage_unterschiede zeigen; aktivieren erst nach ausdrücklicher Zustimmung. Ab',
+    '  dann drucken App und Claude den neuen Text. Bei Mahnung, Mieterhöhung und Kündigung vorher auf rechtliche Folgen',
+    '  einer Änderung hinweisen (Fristen, Begründung, Schriftform). Ein Schreiben, für das es noch',
     '  keine Vorlage gibt, als eigene Vorlage anlegen (inhalt mit art „eigen“ und eigenen Feldern) und mit brief_vorschau',
     '  und brief_ablegen erstellen — nie außerhalb nachbauen. Was nur ein Schreiben betrifft (Grundlage der Kosten, weitere',
     '  Anlagen), gehört in zusatztext und weitere_anlagen, nicht in die Vorlage.',
@@ -123,7 +128,7 @@ export const SERVER: ServerBeschreibung = {
     '- Meldet ein Werkzeug ein fehlendes Recht für Claude, kann es nur ein Admin in der App erteilen — nicht umgehen.',
     '- Schreiben (Mieterhöhungsverlangen, Mahnung, Kündigungsbestätigung) erstellt Claude im Briefbogen der App: erst',
     '  …_vorschau zeigen (Eckdaten, Sperren, Hinweise, gedruckter Text — den Brieftext im Chat wiedergeben), dann nach',
-    '  Zustimmung …_ablegen; den Link zum PDF weitergeben. Das Mieterhöhungsverlangen geht per Post oder Bote raus.',
+    '  Zustimmung …_ablegen mit denselben Angaben und freigegebene_vorlage_version = vorlage.version der Vorschau; den Link zum PDF weitergeben. Das Mieterhöhungsverlangen geht per Post oder Bote raus.',
     '- Versenden (Mahnung, Kündigungsbestätigung, Betriebskostenabrechnung): erst …_versand_vorschau und dem Nutzer die Mail vollständig zeigen',
     '  (an, Kopie, Betreff, Text, Anhang) bzw. die Postbuchung mit ihren Folgen; dann ausdrücklich fragen, ob versendet',
     '  werden soll. Erst nach seinem Ja …_versenden mit demselben freigabe_code. Ändert sich etwas, neu vorschauen. Nie',

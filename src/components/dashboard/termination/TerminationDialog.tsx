@@ -18,6 +18,9 @@ import { useToast } from "@/hooks/use-toast";
 import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { supabase } from "@/integrations/supabase/client";
 import { generateKuendigungPdf, type KuendigungPdfData, type KuendigungsTyp } from "@/utils/kuendigungPdfGenerator";
+import { SchreibvorlageStand } from "../SchreibvorlageStand";
+import { useAktiveSchreibvorlage, vorschauFehlerText, vorschauStand } from "@/hooks/useAktiveSchreibvorlage";
+import { KUENDIGUNG_KATALOG, KUENDIGUNG_SCHLUESSEL } from "../../../../supabase/functions/_shared/kuendigungVorlage.ts";
 import { terminationWebhookService } from "@/services/terminationWebhookService";
 import { schriftstueckPfad, dateiendung } from "@/utils/storagePfad";
 import { vertragsendeDerKuendigung } from "@/utils/contractUtils";
@@ -94,6 +97,8 @@ export const TerminationDialog = ({
   // Mietart, Überlassung und Kündigungsverzicht für die Fristprüfung (Abnahmeprüfung 30.11.2026, Befunde 1.2 und 1.8).
   // null = nicht geladen: Dann wird nichts gekündigt, weil die Frist nicht prüfbar ist.
   const [fristVertrag, setFristVertrag] = useState<FristVertrag | null>(null);
+  // Wohnraum oder Gewerbe für die Bedingungen der Schreibvorlage
+  const [vertragsangaben, setVertragsangaben] = useState<{ vertragsart: string | null; einheitentyp: string | null } | null>(null);
 
   // ====== Manual Tab State ======
   const [kuendigungstyp, setKuendigungstyp] = useState<KuendigungsTyp>("ordentlich");
@@ -118,6 +123,9 @@ export const TerminationDialog = ({
   const anschriftZeilen = useMemo(() => anschriftAusText(anschriftText), [anschriftText]);
 
   // PDF preview
+  // Wortlaut aus der aktiven Schreibvorlage (19.12.2026); nicht ladbar heißt: kein Schreiben, kein Rückfall auf Code
+  const vorlageAbfrage = useAktiveSchreibvorlage(KUENDIGUNG_SCHLUESSEL, KUENDIGUNG_KATALOG, isOpen);
+  const vorlage = vorlageAbfrage.data;
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   // Eingaben, aus denen pdfBlob entstand (wie Mahnung und Mieterhöhung): Die Vorschau läuft 500 ms hinterher, und
@@ -160,6 +168,7 @@ export const TerminationDialog = ({
         // Fehler werden ausgewertet: bis zum 27.10.2026 entstand sonst still ein Schreiben mit
         // „Mietvertrag vom N/A“ und Platzhalter-Mieter
         setFristVertrag(null);
+        setVertragsangaben(null);
         const { data: vertrag, error: vertragFehler } = await supabase
           .from('mietvertrag')
           .select('start_datum, vertrag_datum, uebergabe_datum, vertragsart, kuendigungsverzicht_bis, einheiten ( einheitentyp )')
@@ -170,6 +179,7 @@ export const TerminationDialog = ({
         // „begründet durch den Mietvertrag vom …“ meint den Abschluss, nicht den Mietbeginn
         setStartDatum(vertrag?.vertrag_datum || vertrag?.start_datum || null);
         const einheitentyp = (vertrag?.einheiten as { einheitentyp?: string | null } | null)?.einheitentyp ?? null;
+        setVertragsangaben({ vertragsart: vertrag?.vertragsart ?? null, einheitentyp });
         setFristVertrag({
           mietart: mietartFuerFrist(vertrag?.vertragsart, einheitentyp),
           ueberlassenAm: ueberlassungsbeginn(vertrag ?? {}),
@@ -275,6 +285,8 @@ export const TerminationDialog = ({
       kuendigungsgrund,
       begruendung: begruendung.trim() || undefined,
       mietart: fristVertrag?.mietart,
+      vertragsart: vertragsangaben?.vertragsart,
+      einheitentyp: vertragsangaben?.einheitentyp,
       kuendigungstyp,
       datum: datumStr,
       auszugsdatum: auszugFormatted,
@@ -283,20 +295,20 @@ export const TerminationDialog = ({
       unterzeichner,
     };
   }, [unterzeichner, mieterList, startDatum, anrede, anschriftZeilen, einheitBezeichnung,
-    immobilie, kuendigungsdatum, auszugsdatum, kuendigungsgrund, begruendung, fristVertrag, kuendigungstyp, bemerkungen,
+    immobilie, kuendigungsdatum, auszugsdatum, kuendigungsgrund, begruendung, fristVertrag, vertragsangaben, kuendigungstyp, bemerkungen,
     useFreitext, freitext]);
 
   // Generate PDF preview
   const regeneratePreview = useCallback(async () => {
     const pdfData = buildPdfData();
-    if (!pdfData) return;
+    if (!pdfData || !vorlage) return;
     const lauf = ++vorschauLauf.current;
     setIsGeneratingPreview(true);
     try {
-      const blob = await generateKuendigungPdf(pdfData);
+      const blob = await generateKuendigungPdf(pdfData, vorlage.vorlage);
       if (lauf !== vorschauLauf.current) return;
       setPdfBlob(blob);
-      setPdfStand(JSON.stringify(pdfData));
+      setPdfStand(vorschauStand(pdfData, vorlage));
       if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
       setPdfBlobUrl(URL.createObjectURL(blob));
     } catch (err) {
@@ -305,14 +317,14 @@ export const TerminationDialog = ({
       setPdfStand(null);
       console.error('Kuendigungs-Vorschau konnte nicht erzeugt werden:', err);
       toast({
-        title: "Vorschau nicht moeglich",
-        description: "Das Kuendigungsschreiben konnte nicht erzeugt werden. Bitte pruefen Sie die Vertragsdaten.",
+        title: "Vorschau nicht möglich",
+        description: vorschauFehlerText(err, "Das Kündigungsschreiben konnte nicht erzeugt werden. Bitte prüfen Sie die Vertragsdaten."),
         variant: "destructive",
       });
     } finally {
       if (lauf === vorschauLauf.current) setIsGeneratingPreview(false);
     }
-  }, [buildPdfData, pdfBlobUrl]);
+  }, [buildPdfData, pdfBlobUrl, vorlage]);
 
   // Debounced preview
   useEffect(() => {
@@ -324,11 +336,11 @@ export const TerminationDialog = ({
     return () => {
       if (debounceTimer.current) clearTimeout(debounceTimer.current);
     };
-  }, [isOpen, activeTab, unterzeichner, anrede, anschriftZeilen, einheitBezeichnung,
+  }, [isOpen, activeTab, unterzeichner, vorlage, vertragsangaben, anrede, anschriftZeilen, einheitBezeichnung,
     kuendigungsdatum, auszugsdatum, kuendigungsgrund, begruendung, fristVertrag, kuendigungstyp, bemerkungen, useFreitext, freitext,
     mieterList, startDatum]);
 
-  const vorschauAktuell = pdfBlob !== null && pdfStand === JSON.stringify(buildPdfData());
+  const vorschauAktuell = pdfBlob !== null && pdfStand === vorschauStand(buildPdfData(), vorlage);
 
   // Cleanup
   useEffect(() => {
@@ -704,6 +716,9 @@ export const TerminationDialog = ({
                     <div>
                       <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">Unterzeichner</h3>
                       <UnterzeichnerAuswahl wert={unterzeichnerId} onChange={setUnterzeichnerId} />
+                      <div className="mt-2">
+                        <SchreibvorlageStand abfrage={vorlageAbfrage} />
+                      </div>
                     </div>
 
                     <Separator />
@@ -972,6 +987,10 @@ export const TerminationDialog = ({
                     {!unterzeichner ? (
                       <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
                         <p className="text-sm">Bitte zuerst wählen, wer unterzeichnet.</p>
+                      </div>
+                    ) : vorlageAbfrage.isError && !vorlage ? (
+                      <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
+                        <p className="text-sm">Die Schreibvorlage ist nicht ladbar — Grund und „Erneut laden“ stehen beim Unterzeichner.</p>
                       </div>
                     ) : pdfBlobUrl ? (
                       <iframe

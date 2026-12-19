@@ -7,16 +7,17 @@ import nodemailer from "npm:nodemailer@6.9.10";
 import { FIRMA } from "../_shared/firma.ts";
 import { dienstSchluessel, oeffentlicherSchluessel } from '../_shared/schluessel.ts';
 import {
+  ABRECHNUNG_MAIL_KATALOG,
+  ABRECHNUNG_MAIL_SCHLUESSEL,
   absenderAdresse,
   abrechnungsAnhangName,
-  abrechnungsMailBetreff,
+  abrechnungsMail,
   fremdeEmpfaenger,
-  generateEmailHtml,
-  htmlZuText,
   geforderteNachzahlung,
   zustellung,
   type AbrechnungsMailDaten,
 } from "../_shared/nebenkostenabrechnungMail.ts";
+import { mailNachVorlage, mailvorlageFuerVersand } from '../_shared/vorlageLaden.ts';
 import { kiTokenAusKopf, ohneKiRechtMeldung } from '../_shared/kiRechte.ts';
 import { mailadressenDerMieter } from '../_shared/namen.ts';
 
@@ -44,6 +45,8 @@ interface NebenkostenAbrechnungEmailRequest extends AbrechnungsMailDaten {
    * immer nennen. Ältere Frontends schicken ihn nicht.
    */
   mietvertragId?: string;
+  /** Nur Claude (19.12.2026): Version der Mailvorlage aus der freigegebenen Vorschau; weicht sie ab, geht nichts raus */
+  mailVorlageVersion?: unknown;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -99,8 +102,6 @@ async function mailAbschliessen(
     console.error('[mails] Abschluss fehlgeschlagen:', fehler instanceof Error ? fehler.message : 'unbekannt');
   }
 }
-
-// htmlZuText seit 11.12.2026 in _shared/nebenkostenabrechnungMail.ts (die Versand-Vorschau des MCP-Servers zeigt denselben Text)
 
 serve(async (req: Request) => {
   const corsHeaders = getCorsHeaders(req);
@@ -213,8 +214,12 @@ serve(async (req: Request) => {
     const pdfBuffer = Buffer.from(data.pdfBase64, 'base64');
     // Betreff und Anhangname seit 11.12.2026 aus _shared (die Versand-Vorschau des MCP-Servers zeigt dieselben)
     const filename = abrechnungsAnhangName(data.abrechnungsjahr, data.recipientName);
-    const betreff = abrechnungsMailBetreff(data.abrechnungsjahr, data.einheitBezeichnung);
-    const htmlBody = generateEmailHtml(data);
+    // Wortlaut nach der aktiven Schreibvorlage (19.12.2026); ohne sie wird nichts versendet
+    const mailvorlage = await mailvorlageFuerVersand(serviceClient, ABRECHNUNG_MAIL_SCHLUESSEL, ABRECHNUNG_MAIL_KATALOG, data.mailVorlageVersion);
+    if ('fehler' in mailvorlage) return json({ error: mailvorlage.fehler }, mailvorlage.status, corsHeaders);
+    const mail = mailNachVorlage(() => abrechnungsMail(data, mailvorlage.vorlage));
+    if ('fehler' in mail) return json({ error: mail.fehler }, mail.status, corsHeaders);
+    const { betreff, html: htmlBody, text: textBody } = mail;
 
     // Die Abrechnung entsteht im Browser und lag bisher nirgends. Fuer das
     // Protokoll wandert sie in den Dokumenten-Bucket; scheitert das, wird
@@ -232,7 +237,7 @@ serve(async (req: Request) => {
       typ: 'nebenkostenabrechnung',
       status: 'entwurf',
       betreff,
-      text: htmlZuText(htmlBody),
+      text: textBody,
       html: htmlBody,
       empfaenger,
       anhang_pfad: anhangPfad,
@@ -257,6 +262,7 @@ serve(async (req: Request) => {
         replyTo: FIRMA.email,
         to: empfaenger.join(', '),
         subject: betreff,
+        text: textBody,
         html: htmlBody,
         attachments: [
           {

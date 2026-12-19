@@ -21,7 +21,10 @@ import { useUnterzeichnerWahl } from "@/hooks/useUnterzeichnerWahl";
 import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { UnterzeichnerAuswahl } from "./UnterzeichnerAuswahl";
 import { supabase } from "@/integrations/supabase/client";
-import { generateMahnungPdf, mahnungAbsaetze, POSTEN_PRAEFIX, type MahnungPdfData } from "@/utils/mahnungPdfGenerator";
+import { SchreibvorlageStand } from "./SchreibvorlageStand";
+import { useAktiveSchreibvorlage, vorschauFehlerText, vorschauStand } from "@/hooks/useAktiveSchreibvorlage";
+import { generateMahnungPdf, mahnungStandardtext, type MahnungPdfData } from "@/utils/mahnungPdfGenerator";
+import { MAHNUNG_KATALOG, MAHNUNG_SCHLUESSEL } from "../../../supabase/functions/_shared/mahnungVorlage.ts";
 import { berechneAlleVerzugszinsen, getVerzugszinssatz, verzugspostenAusRueckstand, verzugszinsAufschlag } from "@/utils/verzugszinsen";
 import { useBasiszinsPerioden } from "@/hooks/useBasiszinsPerioden";
 import { schriftstueckPfad } from "@/utils/storagePfad";
@@ -65,7 +68,7 @@ const mahnungVersandTabelle = () => (supabase as unknown as SupabaseClient).from
 
 /** Mietkonto, wie send-mahnung es für die Stufe-3-Prüfung liest (kuendigungsrueckstand), dazu der Stand der Mahnfolge */
 interface MahnungKonto {
-  vertrag: SollVertrag & { mahnstufe?: number | null; letzte_mahnung_am?: string | null };
+  vertrag: SollVertrag & { mahnstufe?: number | null; letzte_mahnung_am?: string | null; vertragsart?: string | null };
   forderungen: KontoForderung[];
   zahlungen: KontoZahlung[];
   /** Berliner Kalendertag der letzten gebuchten Mahnung (letzte_mahnung_am bzw. jüngster Versand), sonst null */
@@ -91,7 +94,7 @@ async function alleSeiten<T>(seite: (von: number, bis: number) => PromiseLike<{ 
 async function ladeMahnungKonto(vertragsId: string): Promise<MahnungKonto> {
   const { data: vertrag, error } = await supabase
     .from('mietvertrag')
-    .select('status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, mahnstufe, letzte_mahnung_am')
+    .select('status, start_datum, ende_datum, kuendigungsdatum, kaltmiete, betriebskosten, mahnstufe, letzte_mahnung_am, vertragsart')
     .eq('id', vertragsId)
     .single();
   if (error) throw error;
@@ -224,6 +227,9 @@ export function MahnungErstellungModal({
   const versandEmpfaenger = useMemo(() => empfaengerDerAuswahl(ausgewaehlt, adressen), [ausgewaehlt, adressen]);
   // Leer = alle Mieter neutral beim Namen; „Herr“ als Vorgabe sprach jede Mieterin falsch an
   const [anrede, setAnrede] = useState<string>("");
+  // Wortlaut aus der aktiven Schreibvorlage (19.12.2026); nicht ladbar heißt: kein Schreiben, kein Rückfall auf Code
+  const vorlageAbfrage = useAktiveSchreibvorlage(MAHNUNG_SCHLUESSEL, MAHNUNG_KATALOG, isOpen);
+  const vorlage = vorlageAbfrage.data;
   // Anschrift im Brief, je Zeile (17.12.2026: Korrespondenzanschrift statt des am Komma zerlegten Objekt-Freitexts)
   const [anschriftText, setAnschriftText] = useState<string>("");
   const [einheitBezeichnung, setEinheitBezeichnung] = useState<string>("");
@@ -379,29 +385,10 @@ export function MahnungErstellungModal({
   // „-2“ Schreiben ergab negative Mahnkosten (QA 28.10.2026)
   const anzahlUngueltig = leseAnzahlSchreiben(anzahlMahnschreiben) === undefined;
 
-  // Generate the standard Mahnungstext for the current Mahnstufe — derselbe Wortlaut wie im PDF (mahnungAbsaetze)
-  const buildStandardText = useCallback((): string => {
-    const vertragStart = contractData?.start_datum
-      ? new Date(contractData.start_datum).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
-      : 'N/A';
-    return mahnungAbsaetze({
-      mahnstufe,
-      vertragStart,
-      offeneForderungen: postenZeilen,
-      gesamtRueckstand: betraege.werte.rueckstand,
-      anzahlMonatsmieten: parseFloat(anzahlMonatsmieten) || 0,
-      mietrueckstand: pruefung ? mietanteil : undefined,
-      kuendigungsgrund: pruefung?.variante ?? undefined,
-      kuendigungsgrundAm: pruefung?.entstandenAm ? deutschAusIso(pruefung.entstandenAm) : undefined,
-    })
-      .map((absatz) => (absatz.startsWith(POSTEN_PRAEFIX) ? `  ${absatz.slice(POSTEN_PRAEFIX.length)}` : absatz))
-      .join('\n');
-  }, [contractData, mahnstufe, betraege, anzahlMonatsmieten, postenZeilen, pruefung, mietanteil]);
-
   // Build PDF data from state
-  const buildPdfData = useCallback((): MahnungPdfData | null => {
-    if (!contractData || !unterzeichner) return null;
-    
+  const buildBriefDaten = useCallback((): Omit<MahnungPdfData, 'unterzeichner'> | null => {
+    if (!contractData) return null;
+
     const mieterList = contractData.mieter || [];
     const firstName = mieterList.map(m => `${m.vorname} ${m.nachname}`).join(' & ');
     const nachname = mieterList[0]?.nachname || '';
@@ -432,6 +419,8 @@ export function MahnungErstellungModal({
       einheitBezeichnung,
       immobilieAdresse: contractData.immobilie_adresse || '',
       vertragStart,
+      vertragsart: konto?.vertrag.vertragsart ?? null,
+      einheitentyp: contractData.einheitentyp ?? null,
       mahnstufe,
       datum: datumStr,
       offeneForderungen: postenZeilen,
@@ -452,25 +441,36 @@ export function MahnungErstellungModal({
         ? new Date(uebergabeDatum).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
         : undefined,
       freitext: useFreitext ? freitext : undefined,
-      unterzeichner,
     };
-  }, [contractData, unterzeichner, anrede, anschriftZeilen, einheitBezeichnung,
+  }, [contractData, konto?.vertrag.vertragsart, anrede, anschriftZeilen, einheitBezeichnung,
       betraege, anzahlMonatsmieten, verzugszinsenDetails, postenZeilen, pruefung, mietanteil,
       anzahlMahnschreiben, mahnkostenGesamt,
       zahlungsfristTage, raeumungsfristTage, uebergabeDatum, mahnstufe, useFreitext, freitext]);
 
+  const buildPdfData = useCallback((): MahnungPdfData | null => {
+    if (!contractData || !unterzeichner) return null;
+    const daten = buildBriefDaten();
+    return daten ? { ...daten, unterzeichner } : null;
+  }, [contractData, unterzeichner, buildBriefDaten]);
+
+  // Standardtext der aktuellen Mahnstufe als Ausgangspunkt für „Freitext“ — derselbe Wortlaut wie im PDF
+  const buildStandardText = (): string => {
+    const daten = buildBriefDaten();
+    return daten && vorlage ? mahnungStandardtext(daten, vorlage.vorlage) : '';
+  };
+
   // Generate PDF preview with debounce
   const regeneratePreview = useCallback(async () => {
     const pdfData = buildPdfData();
-    if (!pdfData) return;
+    if (!pdfData || !vorlage) return;
     const lauf = ++vorschauLauf.current;
     
     setIsGeneratingPreview(true);
     try {
-      const blob = await generateMahnungPdf(pdfData);
+      const blob = await generateMahnungPdf(pdfData, vorlage.vorlage);
       if (lauf !== vorschauLauf.current) return;
       setPdfBlob(blob);
-      setPdfStand(JSON.stringify(pdfData));
+      setPdfStand(vorschauStand(pdfData, vorlage));
       
       // Revoke old URL
       if (pdfUrlRef.current) URL.revokeObjectURL(pdfUrlRef.current);
@@ -485,18 +485,18 @@ export function MahnungErstellungModal({
       setPdfStand(null);
       console.error('Mahnungs-Vorschau konnte nicht erzeugt werden:', err);
       toast({
-        title: "Vorschau nicht moeglich",
-        description: "Das Mahnungs-PDF konnte nicht erzeugt werden. Bitte pruefen Sie die Vertragsdaten.",
+        title: "Vorschau nicht möglich",
+        description: vorschauFehlerText(err, "Das Mahnungs-PDF konnte nicht erzeugt werden. Bitte prüfen Sie die Vertragsdaten."),
         variant: "destructive",
       });
     } finally {
       if (lauf === vorschauLauf.current) setIsGeneratingPreview(false);
     }
-  }, [buildPdfData]);
+  }, [buildPdfData, vorlage]);
 
   // Der Stand, den ein jetzt erzeugtes PDF hätte. Speichern und Senden gehen nur, wenn die Vorschau
   // genau daraus entstand (28.10.2026).
-  const aktuellerStand = JSON.stringify(buildPdfData());
+  const aktuellerStand = vorschauStand(buildPdfData(), vorlage);
   const vorschauAktuell = pdfBlob !== null && pdfStand === aktuellerStand;
 
   // Debounced preview regeneration on data changes
@@ -1463,6 +1463,7 @@ export function MahnungErstellungModal({
                         variant={useFreitext ? "default" : "outline"}
                         size="sm"
                         className="h-7 text-xs"
+                        disabled={!useFreitext && !freitext && !vorlage}
                         onClick={() => {
                           markiereGeaendert();
                           if (!useFreitext) {
@@ -1491,6 +1492,9 @@ export function MahnungErstellungModal({
                         Es wird der Standard-Mahnungstext für Stufe {mahnstufe} verwendet.
                       </p>
                     )}
+                    <div className="mt-2">
+                      <SchreibvorlageStand abfrage={vorlageAbfrage} />
+                    </div>
                   </div>
 
                   {/* Summary */}
@@ -1550,6 +1554,10 @@ export function MahnungErstellungModal({
                   {!unterzeichner ? (
                     <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
                       <p className="text-sm">Bitte zuerst wählen, wer unterzeichnet.</p>
+                    </div>
+                  ) : vorlageAbfrage.isError && !vorlage ? (
+                    <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
+                      <p className="text-sm">Die Schreibvorlage ist nicht ladbar — Grund und „Erneut laden“ stehen beim Brieftext.</p>
                     </div>
                   ) : pdfBlobUrl ? (
                     <iframe 
@@ -1724,13 +1732,9 @@ export function MahnungErstellungModal({
                     </div>
 
                     <div className="p-3 bg-muted/50 rounded-lg border text-sm space-y-1">
-                      <p className="font-medium">E-Mail-Vorschau:</p>
-                      <p className="text-xs">
-                        <span className="font-medium">Betreff:</span>{' '}
-                        {`${mahnstufe}. Mahnung — Mietrückstand | ${contractData.immobilie_name}`}
-                      </p>
+                      <p className="font-medium">E-Mail:</p>
                       <p className="text-xs text-muted-foreground">
-                        Mail im Layout der NiImmo mit Betragsübersicht, Pflichtangaben der Gesellschaft und dem Schreiben als PDF-Anhang.
+                        Betreff und Text nach der Schreibvorlage „E-Mail zur Mahnung“, im Layout der NiImmo mit Betragsübersicht, Pflichtangaben der Gesellschaft und dem Schreiben als PDF-Anhang.
                       </p>
                     </div>
 

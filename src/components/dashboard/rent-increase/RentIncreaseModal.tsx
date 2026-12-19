@@ -15,6 +15,9 @@ import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { generateMieterhoehungPdf, BEGRUENDUNGS_BEZEICHNUNG, type MieterhoehungPdfData, type BegruendungsArt } from "@/utils/mieterhoehungPdfGenerator";
+import { SchreibvorlageStand } from "../SchreibvorlageStand";
+import { useAktiveSchreibvorlage, vorschauFehlerText, vorschauStand } from "@/hooks/useAktiveSchreibvorlage";
+import { MIETERHOEHUNG_KATALOG, MIETERHOEHUNG_SCHLUESSEL } from "../../../../supabase/functions/_shared/mieterhoehungVorlage.ts";
 import { useAktuellerVpi } from "@/hooks/useBasiszinsPerioden";
 import {
   erhoehungUeberfaellig, kappungsBasis, kappungsgrenzeProzent, korrigiertesWirksamAb, maximaleKaltmiete, mehrforderungProMonat,
@@ -76,6 +79,9 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
   // Unterschreibt, wer angemeldet ist; Buchhaltung und Entwicklung wählen. Ohne Wahl entsteht kein Schreiben.
   const { unterzeichner, unterzeichnerId, setUnterzeichnerId } = useUnterzeichnerWahl(isOpen);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Wortlaut aus der aktiven Schreibvorlage (19.12.2026); nicht ladbar heißt: kein Schreiben, kein Rückfall auf Code
+  const vorlageAbfrage = useAktiveSchreibvorlage(MIETERHOEHUNG_SCHLUESSEL, MIETERHOEHUNG_KATALOG, isOpen);
+  const vorlage = vorlageAbfrage.data;
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   // Eingaben, aus denen pdfBlob entstand — gespeichert wird nur ein PDF zum aktuellen Stand
@@ -280,15 +286,15 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
   // Generate PDF preview with debounce
   const regeneratePreview = useCallback(async () => {
     const pdfData = buildPdfData();
-    if (!pdfData) return;
+    if (!pdfData || !vorlage) return;
     const lauf = ++vorschauLauf.current;
 
     setIsGeneratingPreview(true);
     try {
-      const blob = await generateMieterhoehungPdf(pdfData);
+      const blob = await generateMieterhoehungPdf(pdfData, vorlage.vorlage);
       if (lauf !== vorschauLauf.current) return;
       setPdfBlob(blob);
-      setPdfStand(JSON.stringify(pdfData));
+      setPdfStand(vorschauStand(pdfData, vorlage));
       if (pdfBlobUrl) URL.revokeObjectURL(pdfBlobUrl);
       setPdfBlobUrl(URL.createObjectURL(blob));
     } catch (err) {
@@ -298,14 +304,14 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       setPdfStand(null);
       console.error('Mieterhoehungs-Vorschau konnte nicht erzeugt werden:', err);
       toast({
-        title: "Vorschau nicht moeglich",
-        description: "Das Mieterhoehungsschreiben konnte nicht erzeugt werden. Bitte pruefen Sie die Vertragsdaten.",
+        title: "Vorschau nicht möglich",
+        description: vorschauFehlerText(err, "Das Mieterhöhungsschreiben konnte nicht erzeugt werden. Bitte prüfen Sie die Vertragsdaten."),
         variant: "destructive",
       });
     } finally {
       if (lauf === vorschauLauf.current) setIsGeneratingPreview(false);
     }
-  }, [buildPdfData, pdfBlobUrl]);
+  }, [buildPdfData, pdfBlobUrl, vorlage]);
 
   // Debounced preview regeneration
   useEffect(() => {
@@ -320,7 +326,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
     // Begründung und Vertrag gehören dazu: ohne sie blieb die Begründung (§ 558a) im PDF auf dem alten Stand;
     // wirksamAbIso (aus dem Zugang beim Mieter, 30.11.2026) ändert das Schreiben ebenso
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, contractData?.mietvertrag_id, unterzeichner, wirksamAbIso, anrede, anschriftZeilen, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
+  }, [isOpen, contractData?.mietvertrag_id, unterzeichner, vorlage, wirksamAbIso, anrede, anschriftZeilen, einheitBezeichnung, neueKaltmiete, neueBetriebskosten, begruendungsart, begruendungText]);
 
   // Cleanup
   useEffect(() => {
@@ -340,7 +346,17 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
       toast({ title: "Unterzeichner wählen", description: "Bitte wählen, wer das Schreiben unterzeichnet.", variant: "destructive" });
       return null;
     }
-    if (!pdfBlob || pdfStand !== JSON.stringify(buildPdfData())) {
+    if (!vorlage) {
+      toast({
+        title: vorlageAbfrage.isError ? "Schreibvorlage nicht ladbar" : "Schreibvorlage wird geladen",
+        description: vorlageAbfrage.isError
+          ? (vorlageAbfrage.error instanceof Error ? vorlageAbfrage.error.message : "Ohne Vorlage entsteht kein Schreiben.")
+          : "Bitte einen Moment warten.",
+        variant: vorlageAbfrage.isError ? "destructive" : undefined,
+      });
+      return null;
+    }
+    if (!pdfBlob || pdfStand !== vorschauStand(buildPdfData(), vorlage)) {
       toast({ title: "Vorschau wird noch erstellt", description: "Das Schreiben entspricht noch nicht den aktuellen Eingaben. Bitte einen Moment warten." });
       return null;
     }
@@ -822,6 +838,7 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                 <div className="space-y-3">
                   <h3 className="text-sm font-semibold">Unterzeichner</h3>
                   <UnterzeichnerAuswahl wert={unterzeichnerId} onChange={setUnterzeichnerId} className="h-8 text-sm" />
+                  <SchreibvorlageStand abfrage={vorlageAbfrage} />
                 </div>
 
                 <Separator />
@@ -1069,6 +1086,10 @@ export function RentIncreaseModal({ isOpen, onClose, contractData }: RentIncreas
                 {!unterzeichner ? (
                   <div className="flex items-center justify-center h-full min-h-[500px] text-sm text-muted-foreground">
                     Bitte zuerst wählen, wer unterzeichnet.
+                  </div>
+                ) : vorlageAbfrage.isError && !vorlage ? (
+                  <div className="flex items-center justify-center h-full min-h-[500px] text-sm text-muted-foreground">
+                    Die Schreibvorlage ist nicht ladbar — Grund und „Erneut laden“ stehen beim Unterzeichner.
                   </div>
                 ) : pdfBlobUrl ? (
                   <iframe

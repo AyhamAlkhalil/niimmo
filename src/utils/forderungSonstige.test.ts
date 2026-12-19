@@ -3,7 +3,20 @@ import { readFileSync } from 'node:fs';
 import { ZAHLUNGS_WERKZEUGE } from '../../supabase/functions/mcp/werkzeuge/zahlungen.ts';
 import { offenePosten } from './rueckstandSeit';
 import { berechneMietkontostand, istMonatsmiete, nurFaelligeForderungen } from './rueckstandsberechnung';
-import { mahnungAbsaetze, gesamtbetragText } from './mahnungPdfGenerator';
+import { mahnungStandardtext, type MahnungPdfData } from './mahnungPdfGenerator';
+import { MAHNUNG_KATALOG, MAHNUNG_STARTVORLAGE, mahnungKontext } from '../../supabase/functions/_shared/mahnungVorlage';
+import { alsLesetext, rendereVorlage } from '../../supabase/functions/_shared/schreibvorlage';
+
+// Seit 19.12.2026 kommt der Wortlaut aus der Schreibvorlage; geprüft wird die Startfassung
+const VORGABEN = {
+  anrede: '', mieterName: 'Erika Muster', mieterNachname: 'Muster', mieterAdresse: 'Musterweg 1', mieterPlzOrt: '31319 Sehnde',
+  einheitBezeichnung: 'WE 1', immobilieAdresse: 'Musterweg 1, 31319 Sehnde', datum: '20.11.2026', verzugszinsenDetails: [],
+  verzugszinsenGesamt: 0, mahnkostenProSchreiben: 0, anzahlMahnschreiben: 0, mahnkostenGesamt: 0, zahlungsfristDatum: '27.11.2026',
+  zahlungsfristTage: 7, raeumungsfristDatum: '04.12.2026',
+};
+type Angaben = Omit<MahnungPdfData, 'unterzeichner' | keyof typeof VORGABEN> & Partial<typeof VORGABEN>;
+const mahnungAbsaetze = (d: Angaben) => mahnungStandardtext({ ...VORGABEN, ...d }, MAHNUNG_STARTVORLAGE).split('\n');
+const brief = (d: Angaben) => alsLesetext(rendereVorlage(MAHNUNG_STARTVORLAGE, mahnungKontext({ ...VORGABEN, ...d }), MAHNUNG_KATALOG));
 
 /**
  * Abnahmeprüfung 30.11.2026 (1.4): Forderungen gab es nur als „Miete“ oder „BKA“. Eine Schadensersatz- oder
@@ -45,8 +58,8 @@ describe('Forderungstyp „Sonstige“', () => {
     // Das Schreiben nennt die Summe „Rückstand“ und den Mietanteil eigens
     const absaetze = mahnungAbsaetze({ mahnstufe: 1, vertragStart: '01.01.2026', offeneForderungen: [], gesamtRueckstand: 850, anzahlMonatsmieten: 1, mietrueckstand: 600 });
     expect(absaetze.at(-1)).toBe('Der Rückstand beläuft sich auf insgesamt 850,00 €, davon 600,00 € Miete.');
-    expect(gesamtbetragText({ gesamtRueckstand: 850, verzugszinsenGesamt: 0, mahnkostenGesamt: 11, mietrueckstand: 600 }))
-      .toBe('Zu zahlen sind insgesamt 861,00 € (Rückstand 850,00 €, Mahnkosten 11,00 €).');
+    expect(brief({ mahnstufe: 1, vertragStart: '01.01.2026', offeneForderungen: [], gesamtRueckstand: 850, anzahlMonatsmieten: 1, mahnkostenGesamt: 11, mietrueckstand: 600 }))
+      .toContain('Zu zahlen sind insgesamt 861,00 € (Rückstand 850,00 €, Mahnkosten 11,00 €).');
     // Ohne Angabe bleibt es beim bisherigen Wortlaut
     expect(mahnungAbsaetze({ mahnstufe: 1, vertragStart: '01.01.2026', offeneForderungen: [], gesamtRueckstand: 600, anzahlMonatsmieten: 1 }).at(-1))
       .toBe('Der Mietrückstand beläuft sich auf insgesamt 600,00 €.');

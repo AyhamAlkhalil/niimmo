@@ -12,6 +12,11 @@
 // bestimmt den Wortlaut — und eigene Vorlagen (Art „eigen“, z. B. Vermieterbescheinigung), die Claude neu anlegt. Eine
 // eigene Vorlage bringt ihre Felder mit, deren Werte beim Erstellen des Schreibens angegeben werden.
 //
+// Seit 19.12.2026 (Nutzer: „Mahnung, Kündigung etc. — soll auch alles von Claude manipuliert werden können!“) auch
+// Mahnung, Mieterhöhungsverlangen, Kündigung, Kündigungsbestätigung und die Mailtexte dazu. Was ein Schreiben der Form
+// nach tragen muss (Gründe der Kündigung, Begründung der Erhöhung), nennt `pflicht` im Katalog: Ohne diese Angabe lässt
+// sich eine Vorlage nicht speichern und kein Schreiben setzen.
+//
 // Schreibweise wie im Vertragsgerüst: {{platzhalter}}, {{#bedingung}}…{{/bedingung}}, {{^bedingung}}…{{/bedingung}}.
 // Ohne Bibliotheksimporte, damit App, Vitest und der MCP-Server (Deno) dieselbe Datei laden.
 
@@ -23,8 +28,18 @@ export type { Bedingung };
 
 export const VORLAGEN_FORMAT = 1;
 
-/** Arten mit eigenem Katalog; „eigen“ sind frei angelegte Schreiben */
-export const SCHREIBARTEN = ['betriebskostenabrechnung', 'eigen'] as const;
+/** Arten mit eigenem Katalog; „eigen“ sind frei angelegte Schreiben, „…_mail“ der Text der E-Mail zum Schreiben */
+export const SCHREIBARTEN = [
+  'betriebskostenabrechnung',
+  'mahnung',
+  'mieterhoehung',
+  'kuendigung',
+  'kuendigungsbestaetigung',
+  'betriebskostenabrechnung_mail',
+  'mahnung_mail',
+  'kuendigungsbestaetigung_mail',
+  'eigen',
+] as const;
 export type Schreibart = (typeof SCHREIBARTEN)[number];
 
 export interface VorlagenAbschnitt {
@@ -87,9 +102,31 @@ export interface PlatzhalterEintrag {
   nurWenn?: string;
 }
 
+/**
+ * Was ein Schreiben in einem bestimmten Fall tragen muss: mindestens einer der Blöcke oder Platzhalter. Es zählt nur der
+ * Brieftext (Abschnitte und Schlusssatz), nicht Betreff, Anrede oder Fußzeile (Review 19.12.2026).
+ */
+export interface Pflichtangabe {
+  was: string;
+  wenn?: Bedingung;
+  bloecke?: string[];
+  platzhalter?: string[];
+  /**
+   * Wörter oder Wortstämme, die alle in einem Abschnitt zusammenstehen müssen (Groß-/Kleinschreibung egal), mit einem der
+   * Platzhalter, wenn welche genannt sind — für Erklärungen, die nur der Wortlaut trägt („kündige … fristlos“).
+   */
+  woerter?: string[];
+}
+
 export interface VorlagenKatalog {
   art: Schreibart;
   titel: string;
+  /** Text einer E-Mail statt eines Briefs: **fett** mitten im Text geht, Anlagenvermerk und Flattersatz nicht */
+  mail?: boolean;
+  /** Angaben, ohne die das Schreiben seinen Zweck verfehlt (Form, Beträge); geprüft beim Speichern und beim Setzen */
+  pflicht?: Pflichtangabe[];
+  /** Bedingungen, von denen immer nur eine gilt — die Vorschau schaltet beim Einschalten der einen die anderen aus */
+  gruppen?: string[][];
   platzhalter: Record<string, PlatzhalterEintrag>;
   /** impliziert: gilt diese Bedingung, gelten auch jene (nachzahlung_voll → nachzahlung; etage → mit_vertrag) */
   bedingungen: Record<string, { beschreibung: string; beispiel: boolean; impliziert?: string[] }>;
@@ -123,7 +160,7 @@ function hat(obj: object | undefined, name: string): boolean {
 type Stueck = ReturnType<typeof zerlegeText>[number];
 
 /** Setzt einen zerlegten Text. „**“ hat hier keine Bedeutung (der Briefbogen kennt nur ganz fette Absätze). */
-function fuelle(stuecke: Stueck[], k: VorlagenKontext, katalog: VorlagenKatalog | null): string {
+function fuelle(stuecke: Stueck[], k: VorlagenKontext, katalog: VorlagenKatalog | null, benutzt?: Set<string>): string {
   let aus = '';
   for (const s of stuecke) {
     if (s.art === 'text') aus += s.text;
@@ -139,17 +176,18 @@ function fuelle(stuecke: Stueck[], k: VorlagenKontext, katalog: VorlagenKatalog 
             : `Der Platzhalter {{${s.name}}} hat für dieses Schreiben keinen Wert — die Angabe ist nicht eingetragen.`,
         );
       }
+      benutzt?.add(s.name);
       aus += wert;
     } else if (giltBedingung(s.nicht ? `!${s.name}` : s.name, k.bedingungen)) {
-      aus += fuelle(s.inhalt, k, katalog);
+      aus += fuelle(s.inhalt, k, katalog, benutzt);
     }
   }
   return aus;
 }
 
 /** Text mit Platzhaltern füllen; doppelte Leerzeichen aus weggefallenen Stellen fallen weg */
-export function fuelleText(text: string, k: VorlagenKontext, katalog: VorlagenKatalog | null = null): string {
-  return fuelle(zerlegeText(text), k, katalog)
+export function fuelleText(text: string, k: VorlagenKontext, katalog: VorlagenKatalog | null = null, benutzt?: Set<string>): string {
+  return fuelle(zerlegeText(text), k, katalog, benutzt)
     .split('\n')
     .map((z) => z.replace(/[ \t]{2,}/g, ' ').trim())
     .join('\n')
@@ -185,17 +223,27 @@ export function einstellungenMitVorgabe(v: Schreibvorlage, katalog: VorlagenKata
   return aus;
 }
 
-/** Die Vorlage für ein Schreiben: Bedingungen auswerten, Platzhalter füllen. Blöcke setzt der Generator. */
-export function rendereVorlage(v: Schreibvorlage, k: VorlagenKontext, katalog: VorlagenKatalog): GerendertesSchreiben {
+/** Die Vorlage für ein Schreiben: Bedingungen auswerten, Platzhalter füllen, Pflichtangaben prüfen. Blöcke setzt der Generator. */
+export function rendereVorlage(
+  v: Schreibvorlage,
+  k: VorlagenKontext,
+  katalog: VorlagenKatalog,
+  /** ohnePflicht: nur für Probeläufe und Vorschauen mit Bedingungen, die es so zusammen nicht gibt */
+  opt: { ohnePflicht?: boolean } = {},
+): GerendertesSchreiben {
   const teile: GerenderterTeil[] = [];
+  // Je gedrucktem Abschnitt: Wortlaut und verwendete Platzhalter, für die Pflichtangaben
+  const gedruckt: Array<{ text: string; platzhalter: Set<string> }> = [];
   for (const a of v.abschnitte) {
     if (!giltBedingung(a.wenn, k.bedingungen)) continue;
-    const titel = a.titel ? fuelleText(a.titel, k, katalog) || undefined : undefined;
+    const benutzt = new Set<string>();
+    const titel = a.titel ? fuelleText(a.titel, k, katalog, benutzt) || undefined : undefined;
     if (a.block) {
       teile.push({ art: 'block', id: a.id, block: a.block, ...(titel ? { titel } : {}) });
+      gedruckt.push({ text: titel ?? '', platzhalter: benutzt });
       continue;
     }
-    const text = fuelleText(a.text ?? '', k, katalog);
+    const text = fuelleText(a.text ?? '', k, katalog, benutzt);
     // Ein Absatz, dessen Text ganz unter nicht geltenden Stellen stand, fällt weg
     if (!text) continue;
     if (a.aufzaehlung) {
@@ -203,9 +251,11 @@ export function rendereVorlage(v: Schreibvorlage, k: VorlagenKontext, katalog: V
       const punkte = text.split('\n').map((z) => z.trim().replace(/^[-•*]\s+/, '').trim()).filter((z) => z && !/^[-•*]$/.test(z));
       if (punkte.length === 0) continue;
       teile.push({ art: 'liste', id: a.id, punkte, ...(titel ? { titel } : {}) });
+      gedruckt.push({ text: `${titel ?? ''} ${text}`, platzhalter: benutzt });
       continue;
     }
     // Zeilenumbrüche im Text werden eigene Absätze, wie im Freitext der Dialoge
+    gedruckt.push({ text: `${titel ?? ''} ${text}`, platzhalter: benutzt });
     const absaetze = text.split(/\n+/).map((z) => z.trim()).filter(Boolean);
     absaetze.forEach((t, i) => {
       teile.push({
@@ -222,16 +272,84 @@ export function rendereVorlage(v: Schreibvorlage, k: VorlagenKontext, katalog: V
   for (const name of Object.keys(katalog.texte)) {
     texte[name] = hat(v.texte, name) ? fuelleText(v.texte![name], k, katalog) : '';
   }
-  return {
-    betreff: fuelleText(v.betreff, k, katalog),
+  const imSchluss = new Set<string>();
+  const schlusssatz = v.schlusssatz ? fuelleText(v.schlusssatz, k, katalog, imSchluss) || null : null;
+  if (schlusssatz) gedruckt.push({ text: schlusssatz, platzhalter: imSchluss });
+  const fertig: GerendertesSchreiben = {
+    // Ein Umbruch aus den Stammdaten (Anschrift) macht den Betreff nicht mehrzeilig (QA 19.12.2026)
+    betreff: fuelleText(v.betreff, k, katalog).replace(/\s*\n\s*/g, ' '),
     anrede: fuelleText(v.anrede, k, katalog),
     teile,
-    schlusssatz: v.schlusssatz ? fuelleText(v.schlusssatz, k, katalog) || null : null,
+    schlusssatz,
     gruss: v.gruss?.trim() ? fuelleText(v.gruss, k, katalog) : STANDARD_GRUSS,
     anlagen: (v.anlagen ?? []).map((x) => fuelleText(x, k, katalog)).filter(Boolean),
     texte,
     einstellungen: einstellungenMitVorgabe(v, katalog),
   };
+  if (!opt.ohnePflicht) {
+    const bloecke = new Set(teile.map((t) => (t.art === 'block' ? t.block : '')));
+    const erfuellt = (p: Pflichtangabe) =>
+      (p.bloecke ?? []).some((b) => bloecke.has(b)) ||
+      ((p.platzhalter || p.woerter) &&
+        gedruckt.some(
+          (g) =>
+            (!p.platzhalter || p.platzhalter.some((x) => g.platzhalter.has(x))) &&
+            (p.woerter ?? []).every((w) => g.text.toLowerCase().includes(w.toLowerCase())),
+        ));
+    const fehlt = (katalog.pflicht ?? []).filter((p) => giltBedingung(p.wenn, k.bedingungen) && !erfuellt(p));
+    if (fehlt.length > 0) throw new GeruestFehler(`Dem Schreiben fehlt eine Pflichtangabe: ${fehlt.map(pflichtText).join(' ')}`);
+  }
+  return fertig;
+}
+
+/** „Gründe der Kündigung (Block gruende)“ — sagt, womit sich die Pflichtangabe erfüllen lässt */
+export function pflichtText(p: Pflichtangabe): string {
+  const wege = [...(p.bloecke ?? []).map((b) => `Block „${b}“`), ...(p.platzhalter ?? []).map((x) => `{{${x}}}`)];
+  if (p.woerter) {
+    const woerter = p.woerter.map((w) => `„${w}“`).join(' und ');
+    return `${p.was} (in einem Abschnitt zusammen: ${woerter}${wege.length > 0 ? ` mit ${wege.join(' oder ')}` : ''}).`;
+  }
+  return `${p.was} (${wege.join(' oder ')}).`;
+}
+
+/** Nennt die Bedingung „!freitext“ — dieser Abschnitt weicht einem eigenen Text */
+function weichtFreitext(b: Bedingung | undefined): boolean {
+  if (b === undefined) return false;
+  if (typeof b === 'string') return b === '!freitext';
+  return ('alle' in b ? b.alle : []).some(weichtFreitext);
+}
+
+/**
+ * Vorbelegung des Felds „Text anpassen“ in den Dialogen (19.12.2026): der zusammenhängende Standardtext, den ein eigener
+ * Text ersetzt — die Abschnitte mit „!freitext“ ab dem ersten. Listen stehen eingerückt, so liest der Druck sie zurück
+ * (freitextBloecke).
+ */
+export function standardtext(
+  v: Schreibvorlage,
+  k: VorlagenKontext,
+  katalog: VorlagenKatalog,
+  blockZeilen: Record<string, string[]>,
+): string[] {
+  const von = v.abschnitte.findIndex((a) => weichtFreitext(a.wenn));
+  if (von < 0) return [];
+  let bis = von;
+  while (bis < v.abschnitte.length && weichtFreitext(v.abschnitte[bis].wenn)) bis++;
+  const s = rendereVorlage({ ...v, abschnitte: v.abschnitte.slice(von, bis) }, k, katalog, { ohnePflicht: true });
+  return s.teile.flatMap((t) => [
+    ...(t.titel ? [t.titel] : []),
+    ...(t.art === 'absatz' ? [t.text] : t.art === 'liste' ? t.punkte.map((p) => `  ${p}`) : (blockZeilen[t.block] ?? []).map((z) => `  ${z}`)),
+  ]);
+}
+
+
+/** Was ein Generator außer den Daten braucht: die geprüfte Vorlage (immer die aktive Fassung, in Vorschauen auch ein Entwurf) */
+export interface SchreibenSatz {
+  vorlage: Schreibvorlage;
+}
+
+/** Titel eines Blocks als eigene fette Zeile darüber — für Blöcke ohne eigene Einleitung */
+export function blockTitel(brief: Brief, titel: string | undefined): void {
+  if (titel) brief.absatz(titel, { fett: true, blocksatz: false });
 }
 
 /**
@@ -285,6 +403,7 @@ export function alsLesetext(s: GerendertesSchreiben, blockText: (name: string) =
 const MAX_ZEICHEN = 200_000;
 const MAX_ABSCHNITTE = 200;
 const MAX_FELDER = 40;
+const MAX_BETREFF = 300;
 
 export interface VorlagenPruefung {
   fehler: string[];
@@ -461,8 +580,11 @@ export function pruefeVorlage(wert: unknown, katalog: VorlagenKatalog): Vorlagen
   pruefeText(v.anrede, 'Anrede', namen, fehler, true, { regeln });
   pruefeText(v.schlusssatz, 'Schlusssatz', namen, fehler, false, { regeln });
   pruefeText(v.gruss, 'Gruß', namen, fehler, false, { regeln });
-  if (typeof v.betreff === 'string' && v.betreff.length > 300) fehler.push('Der Betreff ist länger als 300 Zeichen.');
+  // Mit Bedingungen steht mehr in der Vorlage als im Brief; den fertigen Betreff begrenzen die Probeläufe
+  if (typeof v.betreff === 'string' && v.betreff.length > 1500) fehler.push('Der Betreff ist länger als 1500 Zeichen.');
+  if (typeof v.betreff === 'string' && /[\r\n]/.test(v.betreff)) fehler.push('Der Betreff steht in einer Zeile.');
 
+  if (katalog.mail && Array.isArray(v.anlagen) && v.anlagen.length > 0) fehler.push('Eine E-Mail hat keinen Anlagenvermerk; das Schreiben hängt die App selbst an.');
   if (v.anlagen !== undefined) {
     if (!Array.isArray(v.anlagen) || v.anlagen.length > 20) fehler.push('anlagen ist eine Liste mit höchstens 20 Einträgen.');
     else v.anlagen.forEach((a, i) => pruefeText(a, `Anlage ${i + 1}`, namen, fehler, true, { regeln }));
@@ -495,6 +617,7 @@ export function pruefeVorlage(wert: unknown, katalog: VorlagenKatalog): Vorlagen
           if (bloecke.has(a.block)) hinweise.push(`Der Block „${a.block}“ steht mehrfach im Schreiben.`);
           bloecke.add(a.block);
         }
+        if (katalog.mail && a.block === 'kasten' && a.titel === undefined) fehler.push(`${hier}: Der Text des Kastens steht im Feld titel, es fehlt.`);
         if (a.fett !== undefined || a.linksbuendig !== undefined || a.aufzaehlung !== undefined) fehler.push(`${hier}: fett, linksbuendig und aufzaehlung gelten nur für Text.`);
       }
       if (mitText) pruefeText(a.text, hier, namen, fehler, true, { regeln, wenn: a.wenn });
@@ -503,7 +626,10 @@ export function pruefeVorlage(wert: unknown, katalog: VorlagenKatalog): Vorlagen
       for (const k of ['fett', 'linksbuendig', 'aufzaehlung']) {
         if (a[k] !== undefined && typeof a[k] !== 'boolean') fehler.push(`${hier}: ${k} ist true oder false.`);
       }
-      if (typeof a.text === 'string' && a.text.includes('**')) hinweise.push(`${hier}: „**“ wird als Text gedruckt — fett geht nur für den ganzen Absatz (fett: true).`);
+      if (katalog.mail && a.linksbuendig !== undefined) fehler.push(`${hier}: linksbuendig gibt es in einer E-Mail nicht.`);
+      if (katalog.mail) {
+        for (const t of [a.text, a.titel]) if (typeof t === 'string' && t.split('**').length % 2 === 0) fehler.push(`${hier}: „**“ steht einzeln — fett ist **so** markiert.`);
+      } else if (typeof a.text === 'string' && a.text.includes('**')) hinweise.push(`${hier}: „**“ wird als Text gedruckt — fett geht nur für den ganzen Absatz (fett: true).`);
     });
     if (v.abschnitte.length === 0) fehler.push('Das Schreiben hat keinen Abschnitt.');
   }
@@ -533,7 +659,7 @@ export function pruefeVorlage(wert: unknown, katalog: VorlagenKatalog): Vorlagen
   }
   // Ein Block, den die Art rechnet (z. B. die Kostenübersicht), fehlt — das Schreiben nennte dann keine Beträge (Review 16.12.2026)
   for (const name of Object.keys(katalog.bloecke)) {
-    if (Array.isArray(v.abschnitte) && !bloecke.has(name)) hinweise.push(`Der Block „${name}“ steht nicht im Schreiben (${katalog.bloecke[name].beschreibung.split('.')[0]}).`);
+    if (Array.isArray(v.abschnitte) && !bloecke.has(name) && name !== 'kasten') hinweise.push(`Der Block „${name}“ steht nicht im Schreiben (${katalog.bloecke[name].beschreibung.split('.')[0]}).`);
   }
   return { fehler, hinweise };
 }
@@ -552,6 +678,11 @@ export function beispielKontext(v: Pick<Schreibvorlage, 'felder'>, katalog: Vorl
     werte[f.name] = f.pflicht || an ? f.beispiel ?? `[${f.beschreibung}]` : undefined;
   }
   return { werte, bedingungen: b };
+}
+
+function pruefeBetreff(s: GerendertesSchreiben): void {
+  if (!s.betreff) throw new GeruestFehler('Der Betreff ist leer.');
+  if (s.betreff.length > MAX_BETREFF) throw new GeruestFehler(`Der fertige Betreff ist länger als ${MAX_BETREFF} Zeichen.`);
 }
 
 /**
@@ -573,7 +704,8 @@ export function pruefeVorSpeichern(wert: unknown, katalog: VorlagenKatalog): { v
   const erklaerung = 'Platzhalter, die nur unter einer Bedingung einen Wert haben, gehören in {{#bedingung}}…{{/bedingung}}.';
   for (const b of [fest, alleAn, alleAus]) {
     try {
-      rendereVorlage(v, beispielKontext(v, katalog, b), katalog);
+      const s = rendereVorlage(v, beispielKontext(v, katalog, b), katalog, { ohnePflicht: true });
+      if (b === fest) pruefeBetreff(s);
     } catch (e) {
       const lauf = b === alleAn ? 'wenn alle Bedingungen gelten' : b === alleAus ? 'wenn keine Bedingung gilt' : 'mit den Beispielwerten';
       throw new GeruestFehler(`${e instanceof Error ? e.message : String(e)} (Probelauf ${lauf}: ${erklaerung})`);
@@ -583,7 +715,7 @@ export function pruefeVorSpeichern(wert: unknown, katalog: VorlagenKatalog): { v
   const felder = beispielKontext(v, { ...katalog, platzhalter: {}, bedingungen: {} });
   for (const k of katalog.probeKontexte?.() ?? []) {
     try {
-      rendereVorlage(v, { werte: { ...k.werte, ...felder.werte }, bedingungen: { ...k.bedingungen, ...felder.bedingungen } }, katalog);
+      pruefeBetreff(rendereVorlage(v, { werte: { ...k.werte, ...felder.werte }, bedingungen: { ...k.bedingungen, ...felder.bedingungen } }, katalog));
     } catch (e) {
       const an = Object.entries(k.bedingungen).filter(([, x]) => x).map(([n]) => n).join(', ');
       throw new GeruestFehler(`${e instanceof Error ? e.message : String(e)} (Probelauf mit einem möglichen Schreiben, in dem gilt: ${an || 'keine Bedingung'}. ${erklaerung})`);

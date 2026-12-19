@@ -1,6 +1,7 @@
 /**
  * Mailtext und Zustellprüfung der Betriebskostenabrechnung — ohne Deno-Importe, damit Vitest die Datei lädt
- * (Test: src/utils/nebenkostenMailText.test.ts). Einziger Import: die Firmendaten aus _shared/firma.ts.
+ * (Test: src/utils/nebenkostenMailText.test.ts). Den Wortlaut bestimmt seit 19.12.2026 die Schreibvorlage
+ * „betriebskostenabrechnung_mail“; hier Katalog, Startfassung und Werte, der Rahmen in mailRahmen.ts.
  *
  * Abnahmeprüfung 30.11.2026:
  * - Befund 2.1: Nach Ablauf der Abrechnungsfrist (§ 556 Abs. 3 S. 3 BGB) verlangte die Mail die volle Nachzahlung.
@@ -9,7 +10,9 @@
  * - Befund 2.4: Eigene Kopie der Firmendaten ersetzt durch _shared/firma.ts, Pflichtangaben nach § 35a GmbHG in der
  *   Fußzeile, abgelehnte Empfänger werden gemeldet statt als gesendet gezählt.
  */
-import { FIRMA, pflichtangabenHtml } from './firma.ts';
+import { FIRMA_PLATZHALTER, type FertigeMail, firmaWerte, KASTEN_BESCHREIBUNG, kasten, MAIL_TEXTE, mailWerte, setzeMail } from './mailRahmen.ts';
+import { formatBetrag } from './mahnungVorlage.ts';
+import { rendereVorlage, type Schreibvorlage, type VorlagenKatalog, type VorlagenKontext } from './schreibvorlage.ts';
 
 export interface AbrechnungsMailDaten {
   recipientName: string;
@@ -44,88 +47,138 @@ export function geforderteNachzahlung(daten: AbrechnungsMailDaten, jetzt: Date =
   return jetzt > abrechnungsfristEnde(daten.abrechnungsjahr) ? 0 : saldo;
 }
 
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+export const ABRECHNUNG_MAIL_SCHLUESSEL = 'betriebskostenabrechnung_mail';
+
+const euro = (b: number) => `${formatBetrag(b)} €`;
+
+export const ABRECHNUNG_MAIL_KATALOG: VorlagenKatalog = {
+  art: 'betriebskostenabrechnung_mail',
+  titel: 'E-Mail zur Betriebskostenabrechnung',
+  mail: true,
+  eigeneFelder: false,
+  gruppen: [
+    ['nachzahlung', 'guthaben', 'ausgeglichen'],
+    ['nachzahlung_voll', 'nachzahlung_teilweise', 'nachzahlung_entfaellt', 'guthaben', 'ausgeglichen'],
+  ],
+  platzhalter: {
+    mieter_namen: { beschreibung: 'Namen der Mieter', beispiel: 'Erika Mustermann' },
+    jahr: { beschreibung: 'Abrechnungsjahr', beispiel: '2025' },
+    einheit: { beschreibung: 'Bezeichnung der Einheit', beispiel: 'WE 03' },
+    objekt_adresse: { beschreibung: 'Anschrift des Objekts', beispiel: 'Musterweg 12, 30159 Hannover', nurWenn: 'objekt_adresse' },
+    nachzahlung: { beschreibung: 'Nachzahlung laut Abrechnung', beispiel: '258,58 €', nurWenn: 'nachzahlung' },
+    gefordert: { beschreibung: 'Davon geforderter Betrag (nach Ablauf der Abrechnungsfrist weniger)', beispiel: '120,00 €', nurWenn: 'nachzahlung_teilweise' },
+    guthaben: { beschreibung: 'Guthaben laut Abrechnung', beispiel: '84,20 €', nurWenn: 'guthaben' },
+    forderung_hinweis: { beschreibung: 'Grund, warum weniger oder nichts gefordert wird', beispiel: 'Ablauf der Abrechnungsfrist, § 556 Abs. 3 S. 3 BGB' },
+    datum: { beschreibung: 'Tag des Versands', beispiel: '19.12.2026' },
+    ...FIRMA_PLATZHALTER,
+  },
+  bedingungen: {
+    nachzahlung: { beschreibung: 'Die Abrechnung ergibt eine Nachzahlung', beispiel: true },
+    nachzahlung_voll: { beschreibung: 'Die ganze Nachzahlung wird gefordert', beispiel: true, impliziert: ['nachzahlung'] },
+    nachzahlung_teilweise: { beschreibung: 'Nur ein Teil der Nachzahlung wird gefordert (Ausschlussfrist)', beispiel: false, impliziert: ['nachzahlung'] },
+    nachzahlung_entfaellt: { beschreibung: 'Die Nachzahlung wird nicht geltend gemacht (Ausschlussfrist)', beispiel: false, impliziert: ['nachzahlung'] },
+    guthaben: { beschreibung: 'Die Abrechnung ergibt ein Guthaben', beispiel: false },
+    ausgeglichen: { beschreibung: 'Weder Nachzahlung noch Guthaben', beispiel: false },
+    objekt_adresse: { beschreibung: 'Die Anschrift des Objekts ist eingetragen', beispiel: true },
+  },
+  bloecke: { kasten: { beschreibung: KASTEN_BESCHREIBUNG, beispiel: [] } },
+  texte: MAIL_TEXTE,
+  einstellungen: {},
+  pflicht: [
+    { was: 'Der Betrag der Nachzahlung', wenn: 'nachzahlung_voll', platzhalter: ['nachzahlung'] },
+    { was: 'Der Betrag des Guthabens', wenn: 'guthaben', platzhalter: ['guthaben'] },
+    { was: 'Der geforderte Teil der Nachzahlung', wenn: 'nachzahlung_teilweise', platzhalter: ['gefordert'] },
+  ],
+  probeKontexte: () => {
+    const basis: AbrechnungsMailDaten = { recipientName: 'Erika Mustermann', immobilieAdresse: 'Musterweg 12', einheitBezeichnung: 'WE 03', abrechnungsjahr: 2025, saldo: 0 };
+    const tag = new Date('2026-12-19T11:00:00Z');
+    return [
+      { saldo: 300, geforderteNachzahlung: 300 },
+      { saldo: 300, geforderteNachzahlung: 120 },
+      { saldo: 300, geforderteNachzahlung: 0, nachzahlungHinweis: 'Frist' },
+      { saldo: -84 },
+      { saldo: 0 },
+      { saldo: 0, immobilieAdresse: '' },
+    ].map((d) => abrechnungsMailKontext({ ...basis, ...d }, tag));
+  },
+};
+
+/** Version 1 (Migration 20261219100000 spielt genau diesen Inhalt ein) */
+export const ABRECHNUNG_MAIL_STARTVORLAGE: Schreibvorlage = {
+  format: 1,
+  art: 'betriebskostenabrechnung_mail',
+  name: 'E-Mail zur Betriebskostenabrechnung',
+  beschreibung: 'E-Mail, mit der die Betriebskostenabrechnung als PDF verschickt wird.',
+  betreff: 'Betriebskostenabrechnung {{jahr}} – {{einheit}}',
+  anrede: 'Sehr geehrte/r {{mieter_namen}},',
+  abschnitte: [
+    { id: 'einleitung', text: 'anbei erhalten Sie Ihre Betriebskostenabrechnung für das Jahr **{{jahr}}** für die Einheit **{{einheit}}**{{#objekt_adresse}}, {{objekt_adresse}}{{/objekt_adresse}}.' },
+    {
+      id: 'ergebnis',
+      block: 'kasten',
+      titel:
+        '{{#nachzahlung_voll}}**Nachzahlungsbetrag: {{nachzahlung}}**\nBitte überweisen Sie diesen Betrag innerhalb von 30 Tagen auf das bekannte Mietkonto.{{/nachzahlung_voll}}' +
+        '{{#nachzahlung_teilweise}}**Nachzahlung laut Abrechnung: {{nachzahlung}}**\nGefordert werden davon nur {{gefordert}} ({{forderung_hinweis}}). Bitte überweisen Sie diesen Betrag innerhalb von 30 Tagen auf das bekannte Mietkonto.{{/nachzahlung_teilweise}}' +
+        '{{#nachzahlung_entfaellt}}**Laut Abrechnung ergibt sich eine Nachzahlung von {{nachzahlung}}.**\nDiese machen wir nicht geltend ({{forderung_hinweis}}).{{/nachzahlung_entfaellt}}' +
+        '{{#guthaben}}**Guthaben: {{guthaben}}**\nDas Guthaben wird Ihnen umgehend erstattet.{{/guthaben}}' +
+        '{{#ausgeglichen}}**Die Abrechnung ist ausgeglichen.**\nEs ergibt sich weder eine Nachzahlung noch ein Guthaben.{{/ausgeglichen}}',
+    },
+    { id: 'anhang', text: 'Die vollständige Abrechnung mit allen Einzelpositionen finden Sie im beigefügten PDF.' },
+    { id: 'einwendungen', text: 'Einwendungen gegen die Abrechnung können Sie innerhalb von zwölf Monaten nach Zugang geltend machen (§ 556 Abs. 3 BGB). Die zugrunde liegenden Belege können Sie nach Terminvereinbarung einsehen. Antworten auf diese E-Mail erreichen uns unter {{firma_email}}.' },
+  ],
+  gruss: 'Mit freundlichen Grüßen,',
+  texte: { kopfzeile: 'Betriebskostenabrechnung {{jahr}}', fusszeile: 'Erstellt am {{datum}}' },
+};
+
+export function abrechnungsMailKontext(daten: AbrechnungsMailDaten, jetzt: Date = new Date()): VorlagenKontext {
+  const saldo = Number(daten.saldo) || 0;
+  const nachzahlung = saldo > 0.01;
+  const guthaben = saldo < -0.01;
+  const gefordert = geforderteNachzahlung(daten, jetzt);
+  const entfaellt = nachzahlung && gefordert <= 0.005;
+  const teilweise = nachzahlung && !entfaellt && gefordert < saldo - 0.005;
+  const adresse = (daten.immobilieAdresse ?? '').trim();
+  return {
+    werte: mailWerte({
+      mieter_namen: daten.recipientName ?? '',
+      jahr: String(Number(daten.abrechnungsjahr)),
+      einheit: daten.einheitBezeichnung ?? '',
+      objekt_adresse: adresse || undefined,
+      nachzahlung: nachzahlung ? euro(saldo) : undefined,
+      gefordert: teilweise ? euro(gefordert) : undefined,
+      guthaben: guthaben ? euro(Math.abs(saldo)) : undefined,
+      forderung_hinweis: daten.nachzahlungHinweis ? String(daten.nachzahlungHinweis).slice(0, 300) : 'Ablauf der Abrechnungsfrist, § 556 Abs. 3 S. 3 BGB',
+      // Edge Functions laufen in UTC: Zwischen Mitternacht und 1 bzw. 2 Uhr deutscher Zeit stand
+      // bis zum 28.10.2026 noch das Datum des Vortags in der Mail. Deshalb fest Europe/Berlin.
+      datum: jetzt.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' }),
+      ...firmaWerte(),
+    }),
+    bedingungen: {
+      nachzahlung,
+      nachzahlung_voll: nachzahlung && !entfaellt && !teilweise,
+      nachzahlung_teilweise: teilweise,
+      nachzahlung_entfaellt: entfaellt,
+      guthaben,
+      ausgeglichen: !nachzahlung && !guthaben,
+      objekt_adresse: !!adresse,
+    },
+  };
 }
 
-const euro = (b: number) => b.toFixed(2).replace('.', ',');
-
-export function generateEmailHtml(daten: AbrechnungsMailDaten, jetzt: Date = new Date()): string {
-  const saldo = Number(daten.saldo) || 0;
-  const isNachzahlung = saldo > 0.01;
-  const isGuthaben = saldo < -0.01;
-  const gefordert = geforderteNachzahlung(daten, jetzt);
-  const nichtsGefordert = isNachzahlung && gefordert <= 0.005;
-  const teilweise = isNachzahlung && !nichtsGefordert && gefordert < saldo - 0.005;
-  const headerColor = nichtsGefordert ? '#555555' : isNachzahlung ? '#C0392B' : isGuthaben ? '#27AE60' : '#555555';
-  const logoUrl = 'https://dashboard.niimmo.de/nilimmo-logo.png';
-  // Edge Functions laufen in UTC: Zwischen Mitternacht und 1 bzw. 2 Uhr deutscher Zeit stand
-  // bis zum 28.10.2026 noch das Datum des Vortags in der Mail. Deshalb fest Europe/Berlin.
-  const heute = jetzt.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'Europe/Berlin' });
-  const hinweis = daten.nachzahlungHinweis
-    ? escapeHtml(String(daten.nachzahlungHinweis).slice(0, 300))
-    : 'Ablauf der Abrechnungsfrist, § 556 Abs. 3 S. 3 BGB';
-
-  const ergebnisText = nichtsGefordert
-    ? `<strong>Laut Abrechnung ergibt sich eine Nachzahlung von ${euro(saldo)} €.</strong><br>Diese machen wir nicht geltend (${hinweis}).`
-    : teilweise
-    ? `<strong>Nachzahlung laut Abrechnung: ${euro(saldo)} €</strong><br>Gefordert werden davon nur ${euro(gefordert)} € (${hinweis}). Bitte überweisen Sie diesen Betrag innerhalb von 30 Tagen auf das bekannte Mietkonto.`
-    : isNachzahlung
-    ? `<strong>Nachzahlungsbetrag: ${euro(saldo)} €</strong><br>Bitte überweisen Sie diesen Betrag innerhalb von 30 Tagen auf das bekannte Mietkonto.`
-    : isGuthaben
-    ? `<strong>Guthaben: ${euro(Math.abs(saldo))} €</strong><br>Das Guthaben wird Ihnen umgehend erstattet.`
-    : `<strong>Die Abrechnung ist ausgeglichen.</strong><br>Es ergibt sich weder eine Nachzahlung noch ein Guthaben.`;
-
-  const name = escapeHtml(daten.recipientName);
-  const adresse = escapeHtml(daten.immobilieAdresse);
-  const einheit = escapeHtml(daten.einheitBezeichnung);
-  const jahr = Number(daten.abrechnungsjahr);
-  const hintergrund = nichtsGefordert ? '#F7F7F7' : isNachzahlung ? '#FFF5F5' : isGuthaben ? '#F0FFF4' : '#F7F7F7';
-
-  return `<!DOCTYPE html>
-<html lang="de">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
-<body style="margin:0;padding:0;background-color:#f4f4f4;font-family:Arial,Helvetica,sans-serif;color:#333;">
-<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f4;padding:20px 0;">
-<tr><td align="center">
-<table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
-
-  <tr><td style="background-color:${headerColor};padding:24px 32px;text-align:center;">
-    <img src="${logoUrl}" alt="NiImmo" height="40" style="margin-bottom:12px;display:inline-block;" />
-    <h1 style="color:#ffffff;margin:0;font-size:20px;font-weight:700;">Betriebskostenabrechnung ${jahr}</h1>
-  </td></tr>
-
-  <tr><td style="padding:32px;">
-    <p style="margin:0 0 16px;">Sehr geehrte/r ${name},</p>
-    <p style="margin:0 0 20px;">anbei erhalten Sie Ihre Betriebskostenabrechnung für das Jahr <strong>${jahr}</strong> für die Einheit <strong>${einheit}</strong>, ${adresse}.</p>
-
-    <div style="background-color:${hintergrund};border:2px solid ${headerColor};border-radius:8px;padding:20px;margin:20px 0;text-align:center;">
-      <p style="margin:0;font-size:15px;color:${headerColor};">${ergebnisText}</p>
-    </div>
-
-    <p style="margin:0 0 16px;">Die vollständige Abrechnung mit allen Einzelpositionen finden Sie im beigefügten PDF.</p>
-    <p style="margin:0 0 16px;">Einwendungen gegen die Abrechnung können Sie innerhalb von zwölf Monaten nach Zugang geltend machen (§ 556 Abs. 3 BGB). Die zugrunde liegenden Belege können Sie nach Terminvereinbarung einsehen. Antworten auf diese E-Mail erreichen uns unter ${escapeHtml(FIRMA.email)}.</p>
-
-    <p style="margin:24px 0 0;">Mit freundlichen Grüßen,<br>
-    <strong>${escapeHtml(FIRMA.name)}</strong></p>
-  </td></tr>
-
-  <tr><td style="background-color:#f8f9fa;padding:16px 32px;border-top:1px solid #eee;text-align:center;">
-    ${pflichtangabenHtml()}
-    <p style="margin:4px 0 0;font-size:12px;color:#999;">Tel. ${escapeHtml(FIRMA.telefon)} • ${escapeHtml(FIRMA.email)}</p>
-    <p style="margin:4px 0 0;font-size:12px;color:#bbb;">Erstellt am ${heute}</p>
-  </td></tr>
-
-</table>
-</td></tr>
-</table>
-</body>
-</html>`;
+/** Die Mail zur Betriebskostenabrechnung nach der Vorlage */
+export function abrechnungsMail(daten: AbrechnungsMailDaten, vorlage: Schreibvorlage, jetzt: Date = new Date()): FertigeMail {
+  const k = abrechnungsMailKontext(daten, jetzt);
+  const [farbe, hintergrund] = k.bedingungen.guthaben
+    ? ['#27AE60', '#F0FFF4']
+    : k.bedingungen.nachzahlung && !k.bedingungen.nachzahlung_entfaellt
+      ? ['#C0392B', '#FFF5F5']
+      : ['#555555', '#F7F7F7'];
+  return setzeMail(rendereVorlage(vorlage, k, ABRECHNUNG_MAIL_KATALOG), {
+    farbe,
+    bloecke: {
+      kasten: kasten(`background-color:${hintergrund};border:2px solid ${farbe};border-radius:8px;padding:20px;margin:20px 0;text-align:center;color:${farbe};`),
+    },
+  });
 }
 
 /**
@@ -154,14 +207,7 @@ export function zustellung(
   };
 }
 
-/**
- * Betreff und Name des Anhangs. Seit 11.12.2026 hier statt in der Function, damit die Versand-Vorschau des
- * MCP-Servers genau die Mail zeigt, die send-nebenkostenabrechnung verschickt.
- */
-export function abrechnungsMailBetreff(abrechnungsjahr: number, einheitBezeichnung: string): string {
-  return `Betriebskostenabrechnung ${abrechnungsjahr} – ${einheitBezeichnung}`;
-}
-
+/** Name des Anhangs, seit 11.12.2026 hier statt in der Function (die Versand-Vorschau des MCP-Servers nennt ihn auch) */
 export function abrechnungsAnhangName(abrechnungsjahr: number, recipientName: string): string {
   const safeName = String(recipientName ?? '').replace(/[^\wÄÖÜäöüß -]/g, '').replace(/\s+/g, '_');
   return `Betriebskostenabrechnung_${abrechnungsjahr}_${safeName}.pdf`;
@@ -174,23 +220,4 @@ export function abrechnungsAnhangName(abrechnungsjahr: number, recipientName: st
 export function fremdeEmpfaenger(empfaenger: readonly string[], hinterlegt: readonly string[]): string[] {
   const erlaubt = new Set(hinterlegt.map((a) => a.trim().toLowerCase()));
   return empfaenger.filter((a) => !erlaubt.has(a.trim().toLowerCase()));
-}
-
-/** Grobe Klartextfassung des HTML-Briefs, damit das Protokoll lesbar ist. */
-export function htmlZuText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|tr|h[1-6]|li)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
 }
