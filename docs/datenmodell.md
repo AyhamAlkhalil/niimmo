@@ -95,7 +95,7 @@ Der erste und der letzte Vertragsmonat werden taggenau anteilig sollgestellt (se
 | `kategorie` (Enum `zahlkategorien`) | Miete, Nichtmiete, Mietkaution, Ignorieren, Rücklastschrift, Nebenkosten, Betriebskostenabrechnung |
 | `zugeordneter_monat` | `YYYY-MM` — entscheidet die Verrechnung, nicht das Buchungsdatum |
 | Bezug | entweder `mietvertrag_id` **oder** `immobilie_id` (s. o.) |
-| implizit „aufgeteilt" | eine Zahlung wurde in Teilzahlungen zerlegt — kein Feld, nur aus den Datensätzen ableitbar |
+| Teil einer Aufteilung | `aufteilung_id` gesetzt (seit 17.12.2026); der Bankumsatz steht im Original in `zahlungen_aufteilungen` (mit `version`, `teilzahlung_ids`), geschrieben nur über `zahlung_aufteilung_speichern`/`_aufheben` |
 
 Vorauszahlungen: Hat der zugeordnete Monat keine Forderung, verrechnet `rueckstandsberechnung.ts` die Zahlung
 rechnerisch auf den nächsten Monat mit Forderung.

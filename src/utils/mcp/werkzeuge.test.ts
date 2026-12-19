@@ -222,6 +222,9 @@ describe('Zahlungen, Verträge, Pflege', () => {
     expect(mietendePlausibel('2031-11-17', '2026-11-16')).toBe(false);
     expect(ohneIban('Miete DE89 3704 0044 0532 0130 00 Okt')).toBe('Miete [IBAN] Okt');
     expect(ohneIban('IBAN DE89370400440532013000 Wohnung 3')).toBe('IBAN [IBAN] Wohnung 3');
+    expect(ohneIban('an de89 3704 0044 0532 0130 00 Okt')).toBe('an [IBAN] Okt');
+    expect(ohneIban('DE89-3704-0044-0532-0130-00')).toBe('[IBAN]');
+    expect(ohneIban('nr12 miete oktober 2026 wohnung 3')).toBe('nr12 miete oktober 2026 wohnung 3');
     expect(ohneIban('Miete Oktober 2026 Whg 12')).toBe('Miete Oktober 2026 Whg 12');
     expect(ohneIban(null)).toBeNull();
   });

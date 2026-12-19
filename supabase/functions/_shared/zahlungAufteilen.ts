@@ -339,6 +339,22 @@ export function teilAusZahlung(z: ZahlungFuerAufteilung, positionen: readonly Ko
 }
 
 /**
+ * Was teilAusZahlung an der gespeicherten Zuordnung nicht übernimmt, weil sie nicht zur Kategorie passt (z. B.
+ * „Ignorieren“ am Vertrag; am 19.12.2026 93 Zahlungen). App und Claude sagen es, statt es still entfallen zu lassen.
+ */
+export function entfallendeZuordnungen(
+  gespeichert: readonly Pick<ZahlungFuerAufteilung, 'mietvertrag_id' | 'immobilie_id' | 'kategorie'>[],
+  teile: readonly Teil[],
+): string[] {
+  return gespeichert.flatMap((z, i) => {
+    const t = teile[i];
+    if ((z.mietvertrag_id ?? null) === (t.mietvertrag_id ?? null) && (z.immobilie_id ?? null) === (t.immobilie_id ?? null)) return [];
+    const nr = gespeichert.length > 1 ? `Teil ${i + 1}: ` : '';
+    return [`${nr}Die bisherige Zuordnung an ${z.mietvertrag_id ? 'den Vertrag' : 'das Objekt'} passt nicht zur Kategorie „${z.kategorie ?? 'ohne'}“ und entfällt beim Speichern.`];
+  });
+}
+
+/**
  * Teil für den noch offenen Rest (mit Vorzeichen des Umsatzes), Ziel und Kategorie wie der letzte Teil — so ist eine
  * Sammelzahlung mehrerer Monate desselben Vertrags mit zwei Klicks verteilt.
  */

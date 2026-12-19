@@ -184,7 +184,10 @@ export function genauEine<T>(antwort: { data: T | null; error: { message: string
  */
 export function ohneIban(text: string | null | undefined): string | null {
   if (text == null) return null;
-  return text.replace(/\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b/g, '[IBAN]');
+  // Von Hand getippte deutsche IBANs auch klein oder mit Bindestrich; allgemein nur groß, sonst träfe es normalen Text
+  return text
+    .replace(/\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b/g, '[IBAN]')
+    .replace(/\bde[ -]?\d{2}(?:[ -]?\d){18}\b/gi, '[IBAN]');
 }
 
 /** Auf Cent gerundet, ohne „-0“ */

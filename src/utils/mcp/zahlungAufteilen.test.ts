@@ -171,6 +171,15 @@ describe('zahlung_aufteilung_anzeigen', () => {
 });
 
 describe('zahlung_aufteilung_anzeigen (Freitext der Teile)', () => {
+  it('sagt, wenn eine gespeicherte Zuordnung nicht zur Kategorie passt und entfiele', async () => {
+    const amVertrag = structuredClone(UNGETEILT);
+    Object.assign(amVertrag.teile[0], { mietvertrag_id: VERTRAG, kategorie: 'Ignorieren' });
+    const r = await werkzeug('zahlung_aufteilung_anzeigen').ausfuehren({ zahlung_id: ZAHLUNG }, attrappe({ gelesen: amVertrag }).ctx) as Zeile;
+    expect((r.hinweise as Zeile).entfallende_zuordnung).toEqual([expect.stringMatching(/an den Vertrag passt nicht zur Kategorie „Ignorieren“/)]);
+    const ohne = await werkzeug('zahlung_aufteilung_anzeigen').ausfuehren({ zahlung_id: ZAHLUNG }, attrappe({ gelesen: AUFGETEILT }).ctx) as Zeile;
+    expect((ohne.hinweise as Zeile).entfallende_zuordnung).toEqual([]);
+  });
+
   it('schwärzt IBANs auch in Notiz und Bezeichnung der Teile', async () => {
     const mitIban = structuredClone(AUFGETEILT);
     mitIban.teile[0].notiz = 'aus Zweck: DE12 5001 0517 0648 4898 90';

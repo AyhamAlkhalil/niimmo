@@ -132,7 +132,7 @@ Risiken zu einzelnen Funktionen stehen in [offene-punkte.md](offene-punkte.md), 
 | **Upload-Historie und Nachschau des letzten Imports** | Listet die letzten zehn Uploads mit Zeitraum, Anzahl und Status (teilweise fehlgeschlagen wird rot markiert); ein Klick auf den juengsten zeigt die damals gespeicherten Zahlungen. | `src/components/controlboard/PaymentManagement.tsx (uploadHistory) und LastUploadReviewModal.tsx` | teilweise |
 | **Nachtraegliche Zuordnung einer einzelnen Zahlung** | Ordnet eine Zahlung einem Vertrag oder einem Objekt zu, kategorisiert sie als Nichtmiete oder hebt jede… | `src/components/controlboard/AssignPaymentDialog.tsx:29` | fertig |
 | **Kategorie einer gebuchten Zahlung aendern** | Auswahlfeld mit allen sieben Kategorien; beim Wechsel auf Nebenkosten oder Nichtmiete wird der… | `src/components/controlboard/PaymentKategorieEditor.tsx:27` | fertig |
-| **Zahlung aufteilen, Aufteilung bearbeiten und aufheben** | Eine Sammelzahlung wird in bis zu 20 Teilbetraege mit je eigener Kategorie, eigenem Verrechnungsmonat… | `src/components/dashboard/PaymentSplitModal.tsx:95` | teilweise |
+| **Zahlung aufteilen, Aufteilung bearbeiten und aufheben** | Verteilt jeden Bankumsatz, auch ohne vorherige Zuordnung, auf bis zu 50 Teile mit eigenem Vertrag oder Objekt, Kategorie, Monat, Notiz, Beleg und Kostenarten; nur ueber die DB-Funktionen `zahlung_aufteilung_*`, die auch Claude nutzt (seit 17.12.2026). | `src/components/dashboard/zahlung-aufteilen/ZahlungAufteilenDialog.tsx` | fertig |
 | **Zahlung auf einen anderen Monat umbuchen** | In der Vertrags-Timeline laesst sich eine Zahlung per Maus auf einen anderen Monat ziehen oder der… | `src/components/dashboard/mietvertrag-details/MietvertragTimel…` | fertig |
 | **Zahlung auf einen anderen Mietvertrag umbuchen** | Ueber ein Suchfeld in der Timeline wird die Zahlung einem anderen Vertrag zugewiesen — der uebliche Weg… | `src/components/dashboard/mietvertrag-details/MietvertragTimel…` | fertig |
 | **Zahlungsuebersicht als Arbeitsplatz (Tabelle in voller Breite)** | Alle Zahlungen werden seitenweise vollstaendig geladen und als Tabelle gezeigt: sortierbare Kopfzeilen (Datum, Betrag, Kategorie, Zuordnung), Monatsgruppen mit Zwischensumme (standardmaessig eingeklappt, Klick oeffnet, Knopf fuer alle; bei Textsuche offen), Filter nach Kategorie, Zuordnung und Zeitraum (mit Vorgaben), Suche ueber Namen, Verwendungszweck, IBAN, Betrag und Datum, Summe der Treffer, Tastaturnavigation (Pfeile, Enter, Bild auf/ab), Detailspalte rechts (ausblendbar), Vollbild; gefenstert (nur sichtbare Zeilen im DOM), Seiten parallel geladen. Logik in `utils/zahlungenAnsicht.ts` (getestet). | `src/components/controlboard/ZahlungenArbeitsplatz.tsx`, `ZahlungenTabelle.tsx`, `ZahlungInspector.tsx` | fertig |
@@ -381,14 +381,13 @@ Seit 14.09.2026 ausgedünnt: Es gibt nur noch eine Benachrichtigung, den Hinweis
 
 ## Gebaut, aber nicht erreichbar
 
-Am 06.09.2026 wurden 30 Vorgänger-Fassungen entfernt (7380 Zeilen). Diese acht Dateien blieben: Sie sind
+Am 06.09.2026 wurden 30 Vorgänger-Fassungen entfernt (7380 Zeilen). Diese Dateien blieben: Sie sind
 vollständig gebaut, haben eigenständigen fachlichen Wert, aber keinen Einstieg in der Oberfläche. Sie stehen in
 der Ausnahmeliste von `src/erreichbarkeit.test.ts`, der ab jetzt meldet, wenn neuer unerreichbarer Code entsteht.
 
 | Funktion | Ort | Warum behalten |
 |---|---|---|
 | Pflege der Nichtmiete-Regeln | `src/components/controlboard/NichtmieteRegelnManager.tsx` | Ohne sie sind die Regeln der Zahlungszuordnung nur per SQL änderbar |
-| Aufteilung rückgängig machen | `src/components/dashboard/PaymentUndoSplitModal.tsx` | Eigener Dialog für einen Vorgang, der sonst nur umständlich geht |
 | Objektübergreifende Zahlungssicht | `src/components/dashboard/ZahlungenUebersicht.tsx` | Vollständige Ansicht ohne Navigationseintrag |
 | WhatsApp-Posteingang | `src/components/dashboard/WhatsappNachrichten.tsx` | Die Tabelle wird von außen befüllt; die Nachrichten sind sonst unsichtbar |
 | Übergabe-Einstieg an Einheit/Vertrag | `src/components/dashboard/handover/UebergabeButton.tsx` | Direkter Weg in die Übergabe samt Freigaberegel |

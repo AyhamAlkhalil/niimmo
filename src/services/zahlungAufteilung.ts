@@ -7,6 +7,7 @@ import { supabase } from '@/integrations/supabase/client';
 import {
   type Auswertung,
   type Teil,
+  entfallendeZuordnungen,
   teileFuerDatenbank,
   teilAusZahlung,
 } from '@/utils/zahlungAufteilen';
@@ -92,12 +93,7 @@ export async function aufteilungLesen(zahlungId: string): Promise<AufteilungGele
       z.kostenpositionen.map((k) => ({ ...k, zahlung_id: z.id, gesamtbetrag: Number(k.gesamtbetrag) })),
     ),
   );
-  const hinweise = roh.teile.flatMap((z, i) => {
-    const t = teile[i];
-    if ((z.mietvertrag_id ?? null) === t.mietvertrag_id && (z.immobilie_id ?? null) === t.immobilie_id) return [];
-    const nr = roh.teile.length > 1 ? `Teil ${i + 1}: ` : '';
-    return [`${nr}Die bisherige Zuordnung an ${z.mietvertrag_id ? 'den Vertrag' : 'das Objekt'} passt nicht zur Kategorie „${z.kategorie ?? 'ohne'}“ und entfällt beim Speichern.`];
-  });
+  const hinweise = entfallendeZuordnungen(roh.teile, teile);
   return { ...roh, original: { ...roh.original, betrag: Number(roh.original.betrag) }, teile, hinweise };
 }
 

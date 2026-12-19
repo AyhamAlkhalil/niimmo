@@ -11,6 +11,7 @@
 import {
   abrechnungsHinweis,
   type Auswertung,
+  entfallendeZuordnungen,
   kostenartFuerObjekt,
   MAX_KOSTENPOSITIONEN_JE_TEIL,
   MAX_TEILE,
@@ -478,6 +479,7 @@ const anzeigen: Werkzeug = {
       umsatz: umsatz(g),
       teile: teile.map((t) => teilFuerAntwort(t, namen)),
       hinweise: {
+        entfallende_zuordnung: entfallendeZuordnungen(g.teile, teile),
         fruehere_vertraege_gleicher_auftraggeber: fruehere,
         nebenkosten_einordnung: klassifizierung
           ? { ...klassifizierung, reasoning: ohneIban(klassifizierung.reasoning) }
