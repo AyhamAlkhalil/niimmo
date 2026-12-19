@@ -418,7 +418,7 @@ export function ZahlungAufteilenDialog({ open, onOpenChange, zahlungId }: Zahlun
                           </div>
                         </div>
 
-                        <div className="grid gap-2 sm:grid-cols-[8rem_minmax(0,1fr)_11rem_9.5rem] sm:items-center">
+                        <div className="grid gap-2 sm:grid-cols-[8rem_minmax(0,1fr)_10.5rem_11.5rem] sm:items-center">
                           <div className="relative">
                             <DecimalInput
                               value={Math.abs(t.betrag)}
@@ -473,7 +473,7 @@ export function ZahlungAufteilenDialog({ open, onOpenChange, zahlungId }: Zahlun
                               aendereTeil(t.id, (x) => ({ ...x, notiz }));
                             }}
                             placeholder="Notiz, z. B. „Rechnung 4711 Wasser“"
-                            className="h-8 min-w-[12rem] flex-1 text-sm"
+                            className="h-8 min-w-[12rem] flex-1"
                             maxLength={300}
                             aria-label={`Notiz Teil ${i + 1}`}
                           />

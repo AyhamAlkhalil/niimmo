@@ -487,10 +487,12 @@ export const STAND_TEXT: Record<string, string> = {
 export function abrechnungsHinweis(abrechnungen: readonly BetroffeneAbrechnung[]): string | null {
   if (abrechnungen.length === 0) return null;
   const jahre = [...new Set(abrechnungen.map((a) => a.abrechnungsjahr))].sort().join(', ');
+  const anfang =
+    abrechnungen.length === 1
+      ? `Die Änderung berührt eine Betriebskostenabrechnung (${jahre}), die schon erstellt oder verschickt ist. Sie wird nicht `
+      : `Die Änderung berührt ${abrechnungen.length} Betriebskostenabrechnungen (${jahre}), die schon erstellt oder verschickt sind. Sie werden nicht `;
   return (
-    `Die Änderung berührt ${abrechnungen.length === 1 ? 'eine Betriebskostenabrechnung' : `${abrechnungen.length} Betriebskostenabrechnungen`} ` +
-    `(${jahre}), die schon erstellt oder verschickt ${abrechnungen.length === 1 ? 'ist' : 'sind'}. Diese werden nicht ` +
-    'automatisch geändert: Ihr Saldo beruht auf den bisherigen Kosten. Nach dem Speichern die Abrechnung prüfen und bei Bedarf ' +
-    'neu erstellen bzw. eine Korrektur mitteilen.'
+    `${anfang}automatisch geändert: Ihr Saldo beruht auf den bisherigen Kosten. Nach dem Speichern die Abrechnung prüfen und ` +
+    'bei Bedarf neu erstellen bzw. eine Korrektur mitteilen.'
   );
 }

@@ -67,7 +67,7 @@ export function KostenartenZeilen({ teil, nummer, buchungsdatum, arten, artenBer
         </p>
       </div>
       {teil.kostenpositionen.map((k, j) => (
-        <div key={k.id} className="grid grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1.6fr)_7rem_8.5rem_8.5rem_2rem] sm:items-center">
+        <div key={k.id} className="grid grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1.6fr)_7rem_9.5rem_9.5rem_2rem] sm:items-center">
           <Select value={wertDerZeile(k, artenDesObjekts)} onValueChange={(w) => waehleArt(k.id, w)} disabled={!artenBereit}>
             <SelectTrigger className="col-span-2 h-8 text-sm sm:col-span-1" aria-label={`Kostenart ${j + 1} von Teil ${nummer}`}>
               <SelectValue placeholder={artenBereit ? "Kostenart wählen" : "Kostenarten werden geladen …"} />
@@ -98,28 +98,28 @@ export function KostenartenZeilen({ teil, nummer, buchungsdatum, arten, artenBer
           <DecimalInput
             value={k.betrag}
             onValueChange={(w) => aendere(k.id, { betrag: w ?? 0 })}
-            className="h-8 text-right text-sm tabular-nums"
+            className="col-span-2 h-8 text-right tabular-nums sm:col-span-1"
             aria-label={`Betrag Kostenart ${j + 1} von Teil ${nummer}`}
           />
           <Input
             type="date"
             value={k.zeitraum_von}
             onChange={(e) => aendere(k.id, { zeitraum_von: e.target.value })}
-            className="h-8 text-sm"
+            className="h-8 px-2 sm:px-3"
             aria-label={`Leistungszeitraum von, Kostenart ${j + 1}`}
           />
           <Input
             type="date"
             value={k.zeitraum_bis}
             onChange={(e) => aendere(k.id, { zeitraum_bis: e.target.value })}
-            className="h-8 text-sm"
+            className="h-8 px-2 sm:px-3"
             aria-label={`Leistungszeitraum bis, Kostenart ${j + 1}`}
           />
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="h-8 w-8 justify-self-end text-muted-foreground hover:text-destructive"
+            className="col-span-2 h-8 w-8 justify-self-end text-muted-foreground hover:text-destructive sm:col-span-1"
             aria-label={`Kostenart ${j + 1} entfernen`}
             onClick={() => onAenderung(teil.kostenpositionen.filter((x) => x.id !== k.id))}
           >
