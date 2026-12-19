@@ -244,6 +244,22 @@ describe('Umbuchungen innerhalb der Gruppe', () => {
     expect(istGruppenUmbuchung(buchung({ empfaengername: 'Anna Beispiel' }), eigene)).toBe(false);
     expect(istGruppenUmbuchung(buchung({ empfaengername: 'Mieterin Niimmoberg' }), new Set())).toBe(false);
   });
+
+  it('erkennt Kontoabschluss und Darlehensausgleich der Bank auch ohne Auftragskonto in der Datei (19.12.2026)', async () => {
+    const { istGruppenUmbuchung } = await import('../../supabase/functions/_shared/bankabgleich.ts');
+    const ist = (verwendungszweck: string, empfaengername = '') =>
+      istGruppenUmbuchung(buchung({ iban: 'DE00255914130000000501', verwendungszweck, empfaengername }), new Set());
+    expect(ist('ZU LASTEN IBAN DE00255914130000000501', 'ABSCHLUSSUMBUCHUNG')).toBe(true);
+    expect(ist('ZU LASTEN IBAN DE00255914130000000501', 'Teilzahlung Darlehen')).toBe(true);
+    expect(ist('ABSCHLUSS PER 30.09.2026')).toBe(true);
+    expect(ist('Abschluss per 30.09.2026  Saldo Rechnungsabschluss')).toBe(true);
+    expect(ist('', 'ABSCHLUSSUMBUCHUNG')).toBe(true);
+    // Überweisungen von Mietern, die ähnlich klingen
+    expect(ist('Miete Oktober zu lasten IBAN DE00', 'Anna Beispiel')).toBe(false);
+    expect(ist('Abschluss Mietvertrag, erste Miete', 'Anna Beispiel')).toBe(false);
+    expect(ist('Abschlusszahlung Betriebskosten 2025', 'Anna Beispiel')).toBe(false);
+    expect(ist('Miete Oktober', 'Anna Beispiel')).toBe(false);
+  });
 });
 
 describe('Teilzahlungen', () => {

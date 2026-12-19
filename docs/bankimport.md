@@ -1,6 +1,6 @@
 # Bankimport: Abgleich, Idempotenz, Prüfmodus
 
-Stand 18.12.2026 (Altdaten korrigiert, siehe unten). Anlass: Beim erneuten Import älterer Kontoauszüge am 14.12.2026 galten 27 von 242 Buchungen
+Stand 19.12.2026 (Altdaten korrigiert, siehe unten). Anlass: Beim erneuten Import älterer Kontoauszüge am 14.12.2026 galten 27 von 242 Buchungen
 (März 2026), 329 (1. Halbjahr 2025) und weitere 484 aus drei anderen Dateien als neu. Zusammen waren es 840 Zeilen
 mit Buchungstag vor dem 01.12.2026.
 
@@ -13,7 +13,7 @@ Die Originaldateien früherer Importe sind nirgends gespeichert. Die Einordnung 
 | Befund (nach der Einzelprüfung vom 18.12.2026) | Zeilen | Bedeutung |
 |---|---|---|
 | echte Dubletten | 15 | 12 Rechnungsabschlüsse, 3 früher von Hand aufgeteilte Zahlungen (695 €) – gelöscht |
-| Dublette mit offener Zuordnung | 1 | 240 € Garagenmiete, siehe „Offen“ |
+| Dublette mit Aufteilung | 1 | 240 € Garagenmiete, am 19.12.2026 bereinigt (siehe Nachtrag) |
 | nicht entscheidbar | 1 | 650 € vom 15.08.2025, neue Zeile ohne Verwendungszweck, steht auf Ignorieren |
 | echte, vorher fehlende Buchungen | 823 | bleiben |
 
@@ -108,6 +108,15 @@ unbemerkt zurück.
   die API nicht erreichbar. Der Rückweg liegt nicht eingecheckt unter `.tmp/bankimport-2026-12-17/03_rueckgaengig.sql`.
   Protokoll in `activity_logs`, Aktion `bankimport_korrektur_20261218`.
 
-**Offen (fachlich, nicht aus den Daten zu klären):** Die Garagenzahlung über 240 € vom 09.01.2025 steht zweimal im
-Bestand, einmal auf „Ignorieren“ und einmal als Miete. Sie gilt für November, Dezember und Januar, das Mietkonto beginnt
-aber erst im Januar 2025. Und: Sollen die Darlehens-Unterkonten überhaupt importiert werden?
+**Nachtrag 19.12.2026 (ausgeführt):**
+
+- **Garagenzahlung 240 € vom 09.01.2025:** Dublette gelöscht, der Umsatz ist über „Zahlung aufteilen“ zerlegt: 80 € als
+  Miete Januar 2025, 160 € für November und Dezember 2024 auf „Ignorieren“, weil das Mietkonto erst im Januar 2025
+  beginnt. Der Rückstand steigt dadurch von 320 € auf 480 €. Sicherung: `sicherung.garage_20261219_zahlungen`.
+- **Abschlussumbuchung 1.170,13 € vom 30.09.2026** (Import vom 02.10.2026) stand als Miete an einem Vertrag: gelöst, auf
+  „Ignorieren“. Das Guthaben sinkt von 1.190,10 € auf 19,97 €. Sicherung: `sicherung.umbuchung_20261219_zahlungen`.
+  Ursache: Der Import erkannte eine Umbuchung nur, wenn das Gegenkonto ein Auftragskonto derselben Datei war. Jetzt
+  erkennt `istKontoabschluss` „ABSCHLUSS PER …“, „ZU LASTEN IBAN …“ und „ABSCHLUSSUMBUCHUNG“ am Banktext.
+- **Darlehens-Unterkonten werden weiter importiert** (Entscheidung 19.12.2026): Ein Filter ließe Buchungen unbemerkt weg.
+  Keine dieser Zeilen hängt an Vertrag, Objekt oder Kostenposition.
+- Protokoll in `activity_logs`, Aktion `bankimport_korrektur_20261219`.

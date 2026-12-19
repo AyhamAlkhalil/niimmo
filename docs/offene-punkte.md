@@ -14,8 +14,9 @@ legte 840 Buchungen an, davon 15 Dubletten. Behoben: gemeinsame Abgleichsregel, 
 Index, kein Überschreiben bestehender Buchungen, unsichere Treffer zur Entscheidung, Protokoll je Zeile, Prüfmodus
 ohne Speichern, Auftragskonto nicht mehr als Gegen-IBAN. **18.12.2026:** Altdaten korrigiert (15 Dubletten gelöscht,
 38 interne Umbuchungen vom Vertrag gelöst, mit Sicherung und Rückweg); abweichende Gegen-IBAN gilt nie mehr still als
-dieselbe Buchung, früher von Hand aufgeteilte Zahlungen werden erkannt. **Offen:** Zuordnung einer doppelt stehenden
-Garagenzahlung (240 €, 09.01.2025); ob Darlehens-Unterkonten importiert werden sollen.
+dieselbe Buchung, früher von Hand aufgeteilte Zahlungen werden erkannt. **19.12.2026:** Garagenzahlung (240 €)
+bereinigt, eine Abschlussumbuchung der Bank vom Vertrag gelöst und per Regel künftig erkannt; Darlehens-Unterkonten
+werden weiter importiert.
 
 ## Stand der Umsetzung (30.11.2026)
 

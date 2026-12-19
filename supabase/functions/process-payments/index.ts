@@ -6,6 +6,7 @@ import {
   eigeneKontenVon,
   gleicheAb,
   istGruppenUmbuchung,
+  istKontoabschluss,
   type BestandsBuchung,
 } from '../_shared/bankabgleich.ts';
 
@@ -1875,12 +1876,16 @@ serve(async (req) => {
     // PHASE 1: Fast rule-based matching
     for (const payment of newPayments) {
       if (istGruppenUmbuchung(payment, eigeneKonten)) {
+        const kontoabschluss = istKontoabschluss(payment);
         results.push({
           ...payment,
           mietvertrag_id: null,
           kategorie: "Nichtmiete",
-          zuordnungsgrund: "Umbuchung zwischen eigenen Konten oder Gesellschaften der NiImmo Gruppe — keine Zahlung eines Mieters",
-          confidence: 50,
+          zuordnungsgrund: kontoabschluss
+            ? "Buchung der Bank (Kontoabschluss oder Darlehensausgleich) — keine Zahlung eines Mieters"
+            : "Umbuchung zwischen eigenen Konten oder Gesellschaften der NiImmo Gruppe — keine Zahlung eines Mieters",
+          // Den Kontoabschluss erkennt der Banktext eindeutig; mit 50 stünde jeder davon als „unsicher“ in der Prüfmaske
+          confidence: kontoabschluss ? 100 : 50,
           selected: false,
         });
         continue;

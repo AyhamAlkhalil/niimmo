@@ -548,6 +548,19 @@ export async function dateiPruefsumme(bytes: ArrayBuffer): Promise<string> {
 // ─────────────────────────── Umbuchungen der Gruppe ───────────────────────────
 
 /**
+ * Buchung, die die Bank selbst erzeugt: Rechnungsabschluss („ABSCHLUSS PER …“) und Ausgleich eines Darlehenskontos
+ * („ZU LASTEN IBAN …“, „ABSCHLUSSUMBUCHUNG“). Nie die Zahlung eines Mieters. Der Text muss damit beginnen; im
+ * Verwendungszweck einer Überweisung zählt er nicht.
+ *
+ * Warum (19.12.2026): Am 02.10.2026 wurde die monatliche Umbuchung über 1.170,13 € als Miete an einen Vertrag
+ * gebucht — das Gegenkonto war in der Datei kein Auftragskonto, also entschied der Zuordnungsvorschlag.
+ */
+export function istKontoabschluss(b: AbgleichBuchung): boolean {
+  return /^\s*(zu\s+lasten\s+iban\b|abschluss\s+per\s+\d)/i.test(b.verwendungszweck ?? "")
+    || /^\s*abschlussumbuchung\s*$/i.test(b.empfaengername ?? "");
+}
+
+/**
  * Umbuchung zwischen eigenen Konten oder Gesellschaften der NiImmo Gruppe (Wohnungsbau, Projektentwicklung,
  * Holding, Bau): Gegen-IBAN ist ein Auftragskonto derselben Datei, oder die Gegenseite heißt „NiImmo …“.
  *
@@ -559,6 +572,7 @@ export async function dateiPruefsumme(bytes: ArrayBuffer): Promise<string> {
 export function istGruppenUmbuchung(b: AbgleichBuchung, eigeneKonten: ReadonlySet<string>): boolean {
   const gegen = ibanNorm(b.iban);
   if (gegen && eigeneKonten.has(gegen)) return true;
+  if (istKontoabschluss(b)) return true;
   return /^niimmo\b/.test(textWoerter(b.empfaengername).join(" "));
 }
 
