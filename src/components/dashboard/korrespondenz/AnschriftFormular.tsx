@@ -42,7 +42,7 @@ interface AnschriftFormularProps {
   /** Eindeutiger Präfix für die Feld-IDs */
   id: string;
   disabled?: boolean;
-  /** Größere Felder (Übergabe auf dem Handy: unter 16 px zoomt iOS) */
+  /** Größere Felder (Übergabe auf Handy und iPad: unter 16 px zoomt iOS) */
   gross?: boolean;
 }
 
@@ -54,7 +54,8 @@ interface AnschriftFormularProps {
 export function AnschriftFormular({ wert, onChange, id, disabled, gross }: AnschriftFormularProps) {
   const laender = useMemo(() => laenderAuswahl(), []);
   const setze = (feld: keyof AnschriftWerte, w: string) => onChange({ ...wert, [feld]: w });
-  const feldKlasse = gross ? "h-11 text-base" : "h-9 text-sm";
+  // md:text-base: Das Grundfeld (ui/input) schaltet ab 768 px auf 14 px — auf dem iPad zoomte Safari dann beim Antippen
+  const feldKlasse = gross ? "h-11 text-base md:text-base" : "h-9 text-sm";
   const ausland = wert.land !== "DE";
   const amerikanisch = ["US", "CA", "AU"].includes(wert.land);
   const beispiel = plzBeispiel(wert.land);
