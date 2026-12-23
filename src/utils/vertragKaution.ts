@@ -4,7 +4,7 @@
  * Bis zum 26.10.2026 belegte der Bearbeitungsmodus der Vertragsdetails beide
  * Felder mit `|| 0` vor und schrieb sie bei jedem Speichern zurück — eine nicht
  * erfasste Kaution (null) wurde still zu 0. Dasselbe Muster wie bei den
- * Zählerständen (vertragZaehlerstaende.ts); live standen danach 47 Verträge auf
+ * Zählerständen; live standen danach 47 Verträge auf
  * 0 und 22 noch leer. Außerdem fehlte am Feld `onValueChange`: Ohne Klick auf den
  * Haken ging die Eingabe verloren.
  *

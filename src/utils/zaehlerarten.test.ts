@@ -116,7 +116,7 @@ describe("Verdrahtung", () => {
     const vertrag = lies("../components/dashboard/NewTenantContractDialog.tsx");
     expect(vertrag).toContain("einheitZaehlerarten(immobilie)");
     // Einzugsstände auch als Ablesung, sonst fehlen sie in Zählerliste und Historie
-    expect(vertrag).toContain("zaehlerstandHistorienZeilen(");
+    expect(vertrag).toContain("vertragszaehlerstandSpeichern(");
   });
 
   it("der MCP-Server nutzt dieselben Regeln aus _shared", () => {

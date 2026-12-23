@@ -11,7 +11,6 @@
  */
 import { format, isValid, parseISO } from "date-fns";
 import { parseZaehlerstand, istGueltigeZaehlerstandEingabe } from "./zaehlerstandUtils";
-import { zaehlernummerText } from "./uebergabeSpeicherung";
 import { einheitZaehlerarten, type ObjektZaehlerKonfiguration } from "./zaehlerarten";
 
 export const UEBERGABE_SCHRITTE = ["allgemein", "zaehler", "zustand", "unterschriften", "pruefen"] as const;
@@ -74,14 +73,14 @@ export function uebergabeZaehlerTypen(
 /** Bekannter Stand eines Zählers, gegen den eine neue Ablesung geprüft wird. */
 export interface Referenzstand {
   stand: number;
-  /** yyyy-MM-dd; fehlt beim Einzugsstand ohne Vertragsbeginn */
+  /** yyyy-MM-dd; fehlt beim Einzugsstand, zu dem es keine Ablesung gibt */
   datum: string | null;
   quelle: "einzug" | "ablesung";
 }
 
 /**
  * Jüngster bekannter Stand vor (oder am) Übergabetag: die letzte Ablesung aus
- * der Historie oder — beim Auszug — der Einzugsstand des Vertrags. Spätere
+ * der Historie oder — beim Auszug, ohne Ablesung dazu — der Einzugsstand des Vertrags. Spätere
  * Ablesungen zählen nicht; sie wären für eine nachträglich erfasste Übergabe
  * kein Maßstab.
  */
@@ -146,26 +145,6 @@ export function zaehlerHinweise(eingabe: string | undefined, fotos: number, refe
   return [];
 }
 
-/**
- * Hinweis unter einer in der Übergabe geänderten Zählernummer: was ins Protokoll kommt und
- * was an der Einheit hinterlegt wird. `spaeterStand`: An der Einheit steht schon ein Stand
- * nach dem Übergabetag. Dann bleiben ihre Stammdaten unverändert, nach derselben Regel wie
- * beim aktuellen Stand (utils/uebergabeSpeicherung.ts, standFilter).
- */
-export function zaehlernummerHinweis(eingabe: string | undefined, stamm: string | null | undefined, spaeterStand: boolean): string | null {
-  if (eingabe === undefined) return null;
-  // Gleich verglichen wie beim Speichern (nummerFuerStammdaten), sonst versprach der Hinweis eine Änderung, die nicht kommt
-  const neu = zaehlernummerText(eingabe);
-  const bisher = zaehlernummerText(stamm);
-  if (neu === bisher) return null;
-  // Eine geleerte Nummer löscht an der Einheit nichts (nummerFuerStammdaten)
-  if (!neu) return `Im Protokoll ohne Nummer. An der Einheit bleibt Nr. ${bisher} hinterlegt.`;
-  if (spaeterStand) {
-    return `Gilt nur für dieses Protokoll. An der Einheit steht schon ein neuerer Stand, dort bleibt ${bisher ? `Nr. ${bisher}` : "die Nummer leer"}.`;
-  }
-  return bisher ? `Bisher Nr. ${bisher}. Wird beim Speichern an der Einheit geändert.` : "Wird beim Speichern an der Einheit hinterlegt.";
-}
-
 export type SchrittZustand = "ok" | "hinweis" | "fehler";
 
 export interface AblaufEingaben {
@@ -178,6 +157,8 @@ export interface AblaufEingaben {
   referenzen?: Record<string, Partial<Record<ZaehlerTyp, Referenzstand | null>>>;
   /** je Vertrag die abgefragten Zähler (uebergabeZaehlerTypen); ohne Angabe alle vier */
   zaehlerTypen?: Record<string, readonly ZaehlerTyp[]>;
+  /** Ungeklärte oder widersprüchliche Zählernummern (utils/uebergabeZaehler.ts) — sperren, sonst hinge der Stand am falschen Zähler */
+  zaehlernummernFehler?: readonly string[];
   unterschriftVermieter: boolean;
   unterschriftMieter: boolean;
   /** yyyy-MM-dd — Bezug für „liegt in der Zukunft"; ohne Angabe wird das nicht geprüft */
@@ -235,6 +216,7 @@ export function pruefpunkte(e: AblaufEingaben, vertragIds: string[]): Pruefpunkt
   if (unlesbar > 0) {
     punkte.push({ schritt: "zaehler", art: "fehler", text: `${anzahl(unlesbar, "Zählerstand ist", "Zählerstände sind")} nicht als Zahl lesbar.` });
   }
+  for (const text of e.zaehlernummernFehler ?? []) punkte.push({ schritt: "zaehler", art: "fehler", text });
   if (fotoOhneStand > 0) {
     punkte.push({ schritt: "zaehler", art: "hinweis", text: `${anzahl(fotoOhneStand, "Zähler hat", "Zähler haben")} ein Foto, aber keinen Stand.` });
   }
@@ -243,7 +225,7 @@ export function pruefpunkte(e: AblaufEingaben, vertragIds: string[]): Pruefpunkt
   }
   if (erfasst === 0) {
     punkte.push({ schritt: "zaehler", art: "hinweis", text: "Kein Zählerstand erfasst." });
-  } else if (unlesbar === 0 && fotoOhneStand === 0 && auffaellig === 0) {
+  } else if (unlesbar === 0 && fotoOhneStand === 0 && auffaellig === 0 && !e.zaehlernummernFehler?.length) {
     punkte.push({ schritt: "zaehler", art: "ok", text: `${erfasst} von ${gesamt} Zählerständen erfasst.` });
   }
 
@@ -323,8 +305,8 @@ export { mietsacheText, type MietsacheAngaben } from "../../supabase/functions/_
  *   schrieb sie bei jedem Speichern Nullen, live 535 Zeilen (am 26.10.2026
  *   gelöscht). Der Filter bleibt für Tabs mit altem Stand — gegen 0 schlägt
  *   ohnehin kein Hinweis an.
- * - der Einzug der übergebenen Verträge selbst: Beim Auszug gilt der Stand am
- *   Vertrag (auch nach einer Korrektur), beim Einzug entsteht er gerade.
+ * - der Einzug der in `vertragIds` genannten Verträge: Beim Einzug entsteht er gerade. Beim Auszug bleibt die Liste leer
+ *   (seit 23.12.2026) — der Einzugsstand zählt dort mit seinem Ablesetag, nicht mehr mit dem Mietbeginn.
  */
 export function vergleichsAblesungen<T extends { stand: number | string | null; quelle: string | null; mietvertrag_id: string | null }>(
   ablesungen: T[],

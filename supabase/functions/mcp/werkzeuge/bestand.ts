@@ -11,6 +11,8 @@ import {
   hausanschlussZweiterZaehler,
   type ObjektZaehlerKonfiguration,
 } from '../../_shared/zaehlerarten.ts';
+import { ablesungHerkunft, zaehlerReihenfolge } from '../../_shared/zaehler.ts';
+import { ladeZaehlerplatz, ZAEHLERARTEN_SPALTEN } from './zaehler.ts';
 import { ANZAHL, ID, objekt, TEXT } from '../eingabe.ts';
 import {
   anschrift,
@@ -155,9 +157,6 @@ const OBJEKT_DETAIL_SPALTEN = `${IMMOBILIE_SPALTEN}, baujahr, gesamtwohnflaeche,
   'allgemein_strom_zaehler_2, allgemein_strom_stand_2, allgemein_strom_datum_2, allgemein_gas_zaehler_2, allgemein_gas_stand_2, ' +
   'allgemein_gas_datum_2, allgemein_wasser_zaehler_2, allgemein_wasser_stand_2, allgemein_wasser_datum_2, ' +
   'zaehlerarten_einheiten, hausanschluss_zweiter_zaehler';
-
-/** Welche Zähler ein Objekt hat (Migration 20261124100000) */
-export const ZAEHLERARTEN_SPALTEN = 'hat_wasser, hat_strom, hat_gas, zaehlerarten_einheiten, hausanschluss_zweiter_zaehler';
 
 type ObjektDetail = ImmobilieZeile & ObjektZaehlerKonfiguration & Record<string, unknown>;
 
@@ -484,7 +483,8 @@ const zaehlerstaendeAnzeigen: Werkzeug = {
   name: 'zaehlerstaende_anzeigen',
   titel: 'Zählerstände anzeigen',
   beschreibung:
-    'Aktuelle Zählerstände und die letzten Ablesungen (Historie) einer Einheit oder der Hausanschlüsse eines Objekts. ' +
+    'Aktuelle Zählerstände, alle Zähler (auch ausgebaute, mit zaehler_id und Zeitraum) und die letzten Ablesungen einer ' +
+    'Einheit oder der Hausanschlüsse eines Objekts. Stände verschiedener Zähler nie voneinander abziehen. ' +
     'Genau eines von einheit_id oder objekt_id angeben.',
   eingabe: objekt({
     einheit_id: ID('ID der Einheit'),
@@ -498,26 +498,26 @@ const zaehlerstaendeAnzeigen: Werkzeug = {
     const objektId = e.objekt_id as string | undefined;
     if (!einheitId === !objektId) throw new Fachfehler('Genau eines von einheit_id oder objekt_id angeben.');
     const anzahl = (e.anzahl as number | undefined) ?? 20;
+    const amPlatz = await ladeZaehlerplatz(ctx, einheitId ? { ort: 'einheit', id: einheitId } : { ort: 'objekt', id: objektId! });
     // Mit ID: Damit lässt sich eine Ablesung über ablesung_korrigieren oder ablesung_loeschen ändern
-    let q = ctx.db.from('zaehlerstand_historie').select('id, zaehler_typ, zaehler_nummer, stand, datum, quelle, mietvertrag_id, erfassung');
-    q = einheitId ? q.eq('einheit_id', einheitId) : q.eq('immobilie_id', objektId).is('einheit_id', null);
-    const historie = ergebnis<Record<string, unknown>[]>(
-      await q.order('datum', { ascending: false }).order('id').limit(anzahl),
-      'Lesen: Zählerstände',
-    ) ?? [];
+    const historie = amPlatz.ablesungen.slice(0, anzahl).map(({ id, zaehler_typ, zaehler_id, zaehler_nummer, stand, datum, quelle, mietvertrag_id, erfassung }) => ({
+      id, zaehler_typ, zaehler_id, zaehler_nummer, stand, datum, herkunft: ablesungHerkunft(quelle), mietvertrag_id, erfassung,
+    }));
+    // Auch ausgebaute: Ihre Ablesungen gehören nicht zum heutigen Zähler
+    const zaehler = zaehlerReihenfolge(amPlatz.zaehler, amPlatz.ablesungen).map(({ id, zaehler_typ, nummer, status, eingebaut_am, ausgebaut_am }) => ({ zaehler_id: id, zaehler_typ, nummer, status, eingebaut_am, ausgebaut_am }));
     if (einheitId) {
       const einheit = genauEine<EinheitDetail>(
         await ctx.db.from('einheiten').select(EINHEIT_DETAIL_SPALTEN).eq('id', einheitId).maybeSingle(),
         'Einheit',
       );
       const { objekt, nummer } = await objektZurEinheit(ctx, einheit);
-      return { einheit_id: einheit.id, einheit_nummer: nummer, mietsache: einheitText(einheit), aktuell: einheitZaehler(einheit, objekt), historie };
+      return { einheit_id: einheit.id, einheit_nummer: nummer, mietsache: einheitText(einheit), aktuell: einheitZaehler(einheit, objekt), zaehler, historie };
     }
     const immobilie = genauEine<ObjektDetail>(
       await ctx.db.from('immobilien').select(OBJEKT_DETAIL_SPALTEN).eq('id', objektId).maybeSingle(),
       'Objekt',
     );
-    return { objekt_id: immobilie.id, objekt: objektName(immobilie), aktuell: hausanschluesse(immobilie), historie };
+    return { objekt_id: immobilie.id, objekt: objektName(immobilie), aktuell: hausanschluesse(immobilie), zaehler, historie };
   },
 };
 

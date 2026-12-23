@@ -173,14 +173,6 @@ export default function MietvertragDetailsModal({
                 onEditKaution={mutations.handleEditKaution}
                 onStartEditKaution={mutations.setEditingKaution}
                 onCancelEditKaution={() => mutations.setEditingKaution(null)}
-                editingMeter={mutations.editingMeter}
-                editingMeterNumber={mutations.editingMeterNumber}
-                onEditMeter={mutations.handleEditMeter}
-                onStartEditMeter={mutations.setEditingMeter}
-                onCancelEditMeter={() => mutations.setEditingMeter(null)}
-                onEditMeterNumber={mutations.handleEditMeterNumber}
-                onStartEditMeterNumber={mutations.setEditingMeterNumber}
-                onCancelEditMeterNumber={() => mutations.setEditingMeterNumber(null)}
                 onCreateForderung={() => mutations.setShowCreateForderungModal(true)}
                 onContractUpdate={() => {
                   queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', vertragId] });

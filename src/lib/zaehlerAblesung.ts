@@ -1,7 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import type { AblesungAktion } from "@/utils/zaehlerAblesung";
+import { gleicheZaehlernummer } from "@/utils/zaehler";
 import { zaehlerstandAnzeige } from "@/utils/zaehlerstandUtils";
+import { istDoppelteAblesung, zaehlerFehlerText } from "@/lib/zaehler";
 
 /** Zähler an einer Einheit oder am Hausanschluss eines Objekts */
 export type ZaehlerOrt = { einheitId: string } | { immobilieId: string };
@@ -26,10 +28,9 @@ export function zaehlerSpeicherFehler(
   wobei: string | null,
   gespeichert: string[]
 ): { titel: string; beschreibung?: string } {
-  const titel =
-    fehler instanceof AblesungNichtAenderbarFehler
-      ? `${wobei ? `${wobei}: ` : ""}${fehler.message}`
-      : `Fehler beim Speichern${wobei ? ` (${wobei})` : ""}`;
+  // Meldungen der Datenbank zu Zählern nennen Zähler und Tag (zaehlerFehlerText, seit 23.12.2026)
+  const klartext = fehler instanceof AblesungNichtAenderbarFehler ? fehler.message : zaehlerFehlerText(fehler, "");
+  const titel = klartext ? `${wobei ? `${wobei}: ` : ""}${klartext}` : `Fehler beim Speichern${wobei ? ` (${wobei})` : ""}`;
   return { titel, beschreibung: gespeichert.length > 0 ? `Bereits gespeichert: ${gespeichert.join(", ")}.` : undefined };
 }
 
@@ -55,6 +56,8 @@ export async function ablesungSpeichern(
       .from("zaehlerstand_historie")
       .insert({ ...ortSpalten, zaehler_typ: typ, zaehler_nummer: zaehlerNummer?.trim() || null, stand, datum, quelle: "manuell" })
       .select("id");
+    // Doppelter Klick oder wiederholter Versuch: Die Ablesung steht schon da
+    if (istDoppelteAblesung(error)) return;
     if (error) throw error;
     // RLS lässt einen verweigerten Schreibzugriff still ins Leere laufen
     if (!data || data.length === 0) throw new Error("Ablesung wurde nicht gespeichert");
@@ -70,13 +73,15 @@ export async function ablesungSpeichern(
   // (Review 26.11.2026: ein ungenauer Treffer hätte eine zweite, ältere Zeile angelegt).
   let suche = supabase
     .from("zaehlerstand_historie")
-    .select("id, stand")
+    .select("id, stand, zaehler_nummer")
     .eq("zaehler_typ", typ)
     .eq("datum", aktion.vonDatum);
   suche = "einheitId" in ort ? suche.eq("einheit_id", ort.einheitId) : suche.eq("immobilie_id", ort.immobilieId).is("einheit_id", null);
   const { data: zeilen, error: suchFehler } = await suche.order("erstellt_am", { ascending: false }).order("id", { ascending: false });
   if (suchFehler) throw suchFehler;
-  const zeile = (zeilen ?? []).find((z) => z.stand !== null && Number(z.stand) === aktion.stand);
+  const gleicherStand = (zeilen ?? []).filter((z) => z.stand !== null && Number(z.stand) === aktion.stand);
+  // Am Wechseltag haben zwei Zähler eine Ablesung: die des eingebauten nehmen
+  const zeile = gleicherStand.find((z) => gleicheZaehlernummer(z.zaehler_nummer, zaehlerNummer)) ?? gleicherStand[0];
   if (zeile) {
     const { data, error } = await supabase.from("zaehlerstand_historie").update({ datum: aktion.aufDatum }).eq("id", zeile.id).select("id");
     if (error) throw error;
@@ -111,11 +116,16 @@ export async function ablesungSpeichern(
   return null;
 }
 
+/**
+ * Alle Ansichten, die Zähler, Nummern oder Stände zeigen. Bis zum 23.12.2026 fehlten Vertragsdetails, Einheitshistorie,
+ * Übergabeliste und Suche: Dort stand nach einer Korrektur bis zum Neuladen der alte Wert.
+ */
+export const ZAEHLER_ANSICHTEN = [
+  "zaehler", "zaehler-verwaltung-immobilien", "hausmeister-immobilien", "immobilie", "einheiten", "einheit-detail", "mietvertrag-detail",
+  "uebergabe-ablesungen-einheit", "uebergabe-contracts", "verteilerschluessel-zaehler", "search",
+] as const;
+
 /** Nach jeder Änderung an Zählern: alle Ansichten neu laden, die Stände zeigen */
 export async function zaehlerAnsichtenAktualisieren(queryClient: QueryClient): Promise<void> {
-  await Promise.all(
-    ["zaehler-verwaltung-immobilien", "hausmeister-immobilien", "immobilie", "einheiten", "einheit-detail", "zaehlerstand-historie"].map(
-      (schluessel) => queryClient.invalidateQueries({ queryKey: [schluessel] })
-    )
-  );
+  await Promise.all(ZAEHLER_ANSICHTEN.map((schluessel) => queryClient.invalidateQueries({ queryKey: [schluessel] })));
 }

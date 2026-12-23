@@ -23,20 +23,12 @@ interface MietvertragOverviewTabProps {
   onUpdateEditedValue?: (key: string, value: any) => void;
   editingMietvertrag: 'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe' | null;
   editingKaution: 'soll' | 'ist' | null;
-  editingMeter: string | null;
-  editingMeterNumber: string | null;
   onEditMietvertrag: (field: 'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe', value: string) => void;
   onStartEdit: (field: 'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe') => void;
   onCancelEdit: () => void;
   onEditKaution: (field: 'soll' | 'ist', value: string) => void;
   onStartEditKaution: (field: 'soll' | 'ist') => void;
   onCancelEditKaution: () => void;
-  onEditMeter: (field: string, value: string) => void;
-  onStartEditMeter: (field: string) => void;
-  onCancelEditMeter: () => void;
-  onEditMeterNumber: (field: string, value: string) => void;
-  onStartEditMeterNumber: (field: string) => void;
-  onCancelEditMeterNumber: () => void;
   onCreateForderung: () => void;
   onContractUpdate?: () => void;
   onShowMahnung?: () => void;
@@ -64,20 +56,12 @@ export function MietvertragOverviewTab({
   onUpdateEditedValue,
   editingMietvertrag,
   editingKaution,
-  editingMeter,
-  editingMeterNumber,
   onEditMietvertrag,
   onStartEdit,
   onCancelEdit,
   onEditKaution,
   onStartEditKaution,
   onCancelEditKaution,
-  onEditMeter,
-  onStartEditMeter,
-  onCancelEditMeter,
-  onEditMeterNumber,
-  onStartEditMeterNumber,
-  onCancelEditMeterNumber,
   onCreateForderung,
   onContractUpdate,
   onShowMahnung,
@@ -142,17 +126,6 @@ export function MietvertragOverviewTab({
         vertrag={vertrag}
         einheit={einheit}
         immobilie={immobilie}
-        isGlobalEditMode={isGlobalEditMode}
-        editedValues={editedValues}
-        onUpdateEditedValue={onUpdateEditedValue}
-        editingMeter={editingMeter}
-        editingMeterNumber={editingMeterNumber}
-        onEditMeter={onEditMeter}
-        onStartEditMeter={onStartEditMeter}
-        onCancelEditMeter={onCancelEditMeter}
-        onEditMeterNumber={onEditMeterNumber}
-        onStartEditMeterNumber={onStartEditMeterNumber}
-        onCancelEditMeterNumber={onCancelEditMeterNumber}
       />
 
       {/* Payments Section */}

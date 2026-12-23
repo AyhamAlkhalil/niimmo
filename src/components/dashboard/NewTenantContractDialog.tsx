@@ -23,13 +23,13 @@ import { sucheMieter } from "@/utils/mietvertrag/entwurf";
 import { alleSeiten } from "@/utils/supabaseSeiten";
 import { EURO_BETRAG_HINWEIS, leseEuroBetrag } from "@/utils/euroBetrag";
 import type { Tables } from "@/integrations/supabase/types";
-import { format } from "date-fns";
 import { einheitZaehlerarten, type ObjektZaehlerKonfiguration } from "@/utils/zaehlerarten";
 import { parseZaehlerstand } from "@/utils/zaehlerstandUtils";
-import { zaehlerstandHistorienZeilen, type ZaehlerstandAenderungen } from "@/utils/vertragZaehlerstaende";
+import { vertragszaehlerstandSpeichern, zaehlerFehlerText } from "@/lib/zaehler";
 import { zaehlerAnsichtenAktualisieren } from "@/lib/zaehlerAblesung";
 import { useSchliessenMitRueckfrage } from "@/hooks/useSchliessenMitRueckfrage";
 import { berlinerKalendertag } from "@/utils/mahnungVersand";
+import { istPlausiblesDatum } from "@/utils/pdf/briefLayout";
 import { nachholErfolgText, nachholHinweis, nachzuholendeMonate } from "@/utils/sollstellungNachholen";
 
 /** Eine nie ausgefüllte Karte im Reiter „Neue Mieter" — zählt nicht und sperrt nichts. */
@@ -85,6 +85,8 @@ interface ContractData {
   gas_einzug: string;
   kaltwasser_einzug: string;
   warmwasser_einzug: string;
+  /** Tag, an dem die Einzugsstände abgelesen wurden — nicht der Mietbeginn */
+  einzug_abgelesen_am: string;
 }
 
 export const NewTenantContractDialog = ({ 
@@ -142,7 +144,8 @@ export const NewTenantContractDialog = ({
     strom_einzug: '',
     gas_einzug: '',
     kaltwasser_einzug: '',
-    warmwasser_einzug: ''
+    warmwasser_einzug: '',
+    einzug_abgelesen_am: ''
   });
   // Sichtbare Einzugsfelder: die Zählerarten des Objekts, dazu jedes Feld mit Wert — die PDF-Auslese füllt alle
   // vier; ein ausgelesener Wert für einen abgewählten Zähler bleibt so sichtbar und änderbar (Review 26.11.2026)
@@ -218,7 +221,8 @@ export const NewTenantContractDialog = ({
         strom_einzug: '',
         gas_einzug: '',
         kaltwasser_einzug: '',
-        warmwasser_einzug: ''
+        warmwasser_einzug: '',
+        einzug_abgelesen_am: ''
       });
       setUploadedFiles([]);
       setProcessingOCR(false);
@@ -521,12 +525,18 @@ export const NewTenantContractDialog = ({
         throw new Error('Bitte füllen Sie alle Pflichtfelder aus (Kaltmiete, Betriebskosten, Mietbeginn).');
       }
       // Einzugsstände vor dem Anlegen prüfen: Eine unlesbare Eingabe wird nicht still zu „nicht erfasst“
-      const einzugStaende: ZaehlerstandAenderungen = {};
+      const einzugStaende: Array<{ art: string; label: string; stand: number }> = [];
       for (const f of EINZUG_FELDER) {
         const roh = contractData[f.feld].trim();
         const wert = parseZaehlerstand(roh);
         if (roh && wert === null) throw new Error(`${f.label}: „${roh}“ ist kein gültiger Zählerstand.`);
-        einzugStaende[f.feld] = wert;
+        if (wert !== null) einzugStaende.push({ art: f.art, label: f.label, stand: wert });
+      }
+      if (einzugStaende.length > 0 && !istPlausiblesDatum(contractData.einzug_abgelesen_am)) {
+        throw new Error('Bitte angeben, wann die Zählerstände bei Einzug abgelesen wurden.');
+      }
+      if (einzugStaende.length > 0 && contractData.einzug_abgelesen_am > berlinerKalendertag()) {
+        throw new Error('Das Ablesedatum der Zählerstände liegt in der Zukunft.');
       }
       
       
@@ -620,8 +630,6 @@ export const NewTenantContractDialog = ({
           bankkonto_mieter: contractData.bankkonto_mieter?.trim() || null,
           ruecklastschrift_gebuehr: gebuehr,
           verwendungszweck: contractData.verwendungszweck?.trim() ? [contractData.verwendungszweck.trim()] : null,
-          // parseZaehlerstand statt parseFloat: „12.345.678“ wurde sonst still zu 12,345
-          ...einzugStaende,
           kaution_status: 'offen',
           status: 'aktiv'
         })
@@ -662,21 +670,17 @@ export const NewTenantContractDialog = ({
         throw new Error('Fehler: Nicht alle Mieter wurden korrekt verknüpft.');
       }
 
-      // Step 5a: Einzugsstände auch als Ablesung, wie die Vertragsbearbeitung (useMietvertragMutations,
-      // schreibeZaehlerHistorie). Bis zum 26.11.2026 standen sie nur am Vertrag und erschienen nie in
-      // Zählerliste und Historie; den aktuellen Stand der Einheit zieht die Datenbank nach (Migration 20261126100000).
+      // Step 5a: Einzugsstände als Ablesungen mit Ablesetag und Zähler; den Wert am Vertrag und den aktuellen Stand der
+      // Einheit zieht die Datenbank nach (Migration 20261223180000). Bis zum 23.12.2026 stand in der Historie der
+      // Mietbeginn als Ablesedatum, auch wenn erst Wochen später übergeben wurde.
       // Erst hier, nach dem letzten Schritt, der den Vertrag zurücknehmen kann (Review 26.11.2026): Der
       // Fremdschlüssel steht auf ON DELETE SET NULL, eine frühere Ablesung bliebe sonst als „aktueller Stand“ stehen.
-      const einzugZeilen = zaehlerstandHistorienZeilen(
-        einzugStaende,
-        { start_datum: contractData.start_datum, ende_datum: contractData.ende_datum || null },
-        { id: einheitId },
-        format(new Date(), 'yyyy-MM-dd'),
-        contractResult.id
-      );
-      if (einzugZeilen.length > 0) {
-        const { error: historieFehler } = await supabase.from('zaehlerstand_historie').insert(einzugZeilen);
-        if (historieFehler) hinweise.push('Die Einzugsstände stehen am Vertrag, aber nicht in der Zählerhistorie.');
+      for (const e of einzugStaende) {
+        try {
+          await vertragszaehlerstandSpeichern({ vertragId: contractResult.id, typ: e.art, anlass: 'einzug', stand: e.stand, datum: contractData.einzug_abgelesen_am });
+        } catch (fehler) {
+          hinweise.push(`Einzugsstand ${e.label} nicht gespeichert: ${zaehlerFehlerText(fehler, 'Speichern fehlgeschlagen.')} Bitte in der Vertragsansicht nachtragen.`);
+        }
       }
 
       // Step 5b: Forderungen seit Mietbeginn — wie beim Aktivieren eines Entwurfs. Bis zum 27.10.2026
@@ -1201,6 +1205,19 @@ export const NewTenantContractDialog = ({
             </div>
           ))}
         </div>
+        {einzugFelder.some((f) => contractData[f.feld].trim() !== '') && (
+          <div>
+            <Label htmlFor="einzug_abgelesen_am">Abgelesen am *</Label>
+            <Input
+              id="einzug_abgelesen_am"
+              type="date"
+              max={berlinerKalendertag()}
+              value={contractData.einzug_abgelesen_am}
+              onChange={(e) => setContractData(prev => ({ ...prev, einzug_abgelesen_am: e.target.value }))}
+            />
+            <p className="mt-1 text-xs text-muted-foreground">Meist der Tag der Übergabe, nicht der Mietbeginn.</p>
+          </div>
+        )}
       </div>
       )}
       

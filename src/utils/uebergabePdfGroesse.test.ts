@@ -150,7 +150,7 @@ describe('Übergabe-Dialog', () => {
 
   it('prüft die PDF-Größe vor dem ersten Schreibzugriff', () => {
     const pruefung = dialog.indexOf('if (protokollZuGross(aktuellesPdf.size))');
-    const ersterSchreibzugriff = dialog.indexOf('// 2. Zählerstände am Vertrag');
+    const ersterSchreibzugriff = dialog.indexOf('// 2. Zählernummern und Zählerwechsel');
     expect(pruefung).toBeGreaterThan(-1);
     expect(ersterSchreibzugriff).toBeGreaterThan(pruefung);
   });

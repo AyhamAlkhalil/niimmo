@@ -1,4 +1,6 @@
 
+import { sucheZaehler, type ZaehlerTreffer } from "@/lib/zaehler";
+import { zaehlerTypName } from "@/components/dashboard/zaehler/zaehlerDarstellung";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -127,15 +129,26 @@ export const SearchPanel = ({ onImmobilieSelect, onMietvertragClick, onDarlehenS
       if (immobilienFehler) throw immobilienFehler;
 
       // Suche Einheiten (Zählernummern, Etage)
-      const { data: einheiten, error: einheitenFehler } = await jedesWort(supabase
-        .from('einheiten')
-        .select(`
+      const einheitSpalten = `
           id, zaehler, qm, etage, einheitentyp,
           strom_zaehler, gas_zaehler, kaltwasser_zaehler, warmwasser_zaehler,
           immobilie_id,
           immobilien!inner(id, name, adresse)
-        `), ['strom_zaehler', 'gas_zaehler', 'kaltwasser_zaehler', 'warmwasser_zaehler', 'etage'], woerter);
+        `;
+      const { data: nachText, error: einheitenFehler } = await jedesWort(supabase
+        .from('einheiten')
+        .select(einheitSpalten), ['strom_zaehler', 'gas_zaehler', 'kaltwasser_zaehler', 'warmwasser_zaehler', 'etage'], woerter);
       if (einheitenFehler) throw einheitenFehler;
+      // Zählernummern unabhängig von Leerzeichen, auch die ausgebauter Zähler (seit 23.12.2026)
+      const nummerTreffer = await sucheZaehler(searchTerm);
+      const fehlend = [...new Set(nummerTreffer.map((z) => z.einheit_id))].filter((id) => !(nachText ?? []).some((e: any) => e.id === id));
+      let nachNummer: any[] = [];
+      if (fehlend.length > 0) {
+        const { data, error } = await supabase.from('einheiten').select(einheitSpalten).in('id', fehlend);
+        if (error) throw error;
+        nachNummer = data ?? [];
+      }
+      const einheiten = [...(nachText ?? []), ...nachNummer].map((e: any) => ({ ...e, zaehlerTreffer: nummerTreffer.filter((z) => z.einheit_id === e.id) }));
 
       // Suche Versicherungen
       const { data: versicherungen, error: versicherungenFehler } = await jedesWort(supabase
@@ -470,12 +483,9 @@ export const SearchPanel = ({ onImmobilieSelect, onMietvertragClick, onDarlehenS
                 </h4>
                 <div className="space-y-2">
                   {searchResults.einheiten.map((einheit: any) => {
-                    const matchedZaehler = [
-                      einheit.strom_zaehler?.toLowerCase().includes(searchTerm.toLowerCase()) ? `Strom: ${einheit.strom_zaehler}` : null,
-                      einheit.gas_zaehler?.toLowerCase().includes(searchTerm.toLowerCase()) ? `Gas: ${einheit.gas_zaehler}` : null,
-                      einheit.kaltwasser_zaehler?.toLowerCase().includes(searchTerm.toLowerCase()) ? `Kaltwasser: ${einheit.kaltwasser_zaehler}` : null,
-                      einheit.warmwasser_zaehler?.toLowerCase().includes(searchTerm.toLowerCase()) ? `Warmwasser: ${einheit.warmwasser_zaehler}` : null,
-                    ].filter(Boolean);
+                    const matchedZaehler = (einheit.zaehlerTreffer as ZaehlerTreffer[]).map(
+                      (z) => `${zaehlerTypName(z.zaehler_typ)}: ${z.nummer}${z.status === 'ausgebaut' ? ' (ausgebaut)' : ''}`
+                    );
 
                     const einheitLabel = einheit.zaehler
                       ? `Einheit ${String(einheit.zaehler).padStart(2, '0')}`

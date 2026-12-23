@@ -17,6 +17,7 @@ import {
   zahlungsMonat,
 } from '../../_shared/mietkonto.ts';
 import { ID, MONAT_FELD, objekt } from '../eingabe.ts';
+import { ladeZaehlerplatz, vertragszaehler } from './zaehler.ts';
 import {
   einheitText,
   EINHEIT_SPALTEN,
@@ -182,7 +183,8 @@ const mietvertragAnzeigen: Werkzeug = {
   titel: 'Mietvertrag anzeigen',
   beschreibung:
     'Ein Mietvertrag mit Mietern, Mietsache, Laufzeit (maßgebliches Ende), Miete, Kaution, Mahnstufe, Mietanpassung und ' +
-    'Zählerständen bei Ein- und Auszug, dazu der Stand des Mietkontos. Bankdaten gibt der Server nicht heraus.',
+    'Zählerständen bei Ein- und Auszug mit Ablesetag und Verbrauch (nur übernehmen, nie selbst aus Ständen rechnen: ein ' +
+    'Zählerwechsel verfälscht die Differenz), dazu der Stand des Mietkontos. Bankdaten gibt der Server nicht heraus.',
   eingabe: objekt({ mietvertrag_id: ID('ID des Mietvertrags') }, ['mietvertrag_id']),
   rollen: NUR_ADMIN,
   schreibt: false,
@@ -200,9 +202,8 @@ const mietvertragAnzeigen: Werkzeug = {
     const mieter = (await ladeVertragsmieter(ctx, [v.id])).get(v.id) ?? [];
     const { forderungen, zahlungen } = await ladeKonto(ctx, [v.id]);
     const mietkonto = kontostand(v, forderungen, zahlungen, ctx.stichtag);
-    const zaehler = (['strom', 'gas', 'kaltwasser', 'warmwasser'] as const)
-      .map((art) => ({ art, einzug: v[`${art}_einzug`] ?? null, auszug: v[`${art}_auszug`] ?? null }))
-      .filter((z) => z.einzug != null || z.auszug != null);
+    const amPlatz = v.einheit_id ? await ladeZaehlerplatz(ctx, { ort: 'einheit', id: v.einheit_id }) : { zaehler: [], ablesungen: [] };
+    const zaehler = vertragszaehler(v, getVertragsende(v), amPlatz.zaehler, amPlatz.ablesungen, ctx.heute);
     return {
       stichtag: ctx.heute,
       vertrag: {

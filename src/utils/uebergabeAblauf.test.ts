@@ -11,29 +11,9 @@ import {
   referenzText,
   schrittZustaende,
   zaehlerHinweise,
-  zaehlernummerHinweis,
   uebergabeZaehlerTypen,
   type AblaufEingaben,
 } from "./uebergabeAblauf";
-
-describe("zaehlernummerHinweis", () => {
-  it("schweigt, solange die Nummer aus den Stammdaten gilt", () => {
-    expect(zaehlernummerHinweis(undefined, "A", false)).toBeNull();
-    expect(zaehlernummerHinweis(" A ", "A", false)).toBeNull();
-    expect(zaehlernummerHinweis("", null, false)).toBeNull();
-  });
-
-  it("sagt, was an der Einheit geschieht", () => {
-    expect(zaehlernummerHinweis("WW-1", null, false)).toBe("Wird beim Speichern an der Einheit hinterlegt.");
-    expect(zaehlernummerHinweis("B", "A", false)).toBe("Bisher Nr. A. Wird beim Speichern an der Einheit geändert.");
-    expect(zaehlernummerHinweis("", "A", false)).toBe("Im Protokoll ohne Nummer. An der Einheit bleibt Nr. A hinterlegt.");
-  });
-
-  it("ein neuerer Stand an der Einheit lässt deren Nummer stehen", () => {
-    expect(zaehlernummerHinweis("B", "A", true)).toBe("Gilt nur für dieses Protokoll. An der Einheit steht schon ein neuerer Stand, dort bleibt Nr. A.");
-    expect(zaehlernummerHinweis("B", null, true)).toBe("Gilt nur für dieses Protokoll. An der Einheit steht schon ein neuerer Stand, dort bleibt die Nummer leer.");
-  });
-});
 
 const V = "vertrag-1";
 
@@ -146,6 +126,16 @@ describe("pruefpunkte und schrittZustaende", () => {
   it("ohne Zählerstand ein Hinweis", () => {
     const punkte = pruefpunkte(eingaben({ zaehlerstaende: { [V]: {} } }), [V]);
     expect(punkte).toContainEqual({ schritt: "zaehler", art: "hinweis", text: "Kein Zählerstand erfasst." });
+  });
+});
+
+describe("pruefpunkte: Zählernummern (23.12.2026)", () => {
+  it("eine ungeklärte Nummer sperrt das Speichern und lässt keinen grünen Punkt stehen", () => {
+    const punkte = pruefpunkte(
+      { uebergabeDatum: "2026-04-17", zaehlerstaende: { v1: { strom: "7917" } }, zaehlerfotos: {}, zaehlernummernFehler: ["Strom: Nr. 9 ist hier neu."], unterschriftVermieter: true, unterschriftMieter: true },
+      ["v1"]
+    ).filter((p) => p.schritt === "zaehler");
+    expect(punkte).toEqual([{ schritt: "zaehler", art: "fehler", text: "Strom: Nr. 9 ist hier neu." }]);
   });
 });
 
@@ -300,6 +290,11 @@ describe("vergleichsAblesungen", () => {
 
   it("behält eine echte 0 aus einer Ablesung oder Übergabe", () => {
     expect(vergleichsAblesungen([a({ stand: 0, quelle: "manuell" }), a({ stand: 0, quelle: "Übergabe (Auszug)" })], ["v1"])).toHaveLength(2);
+  });
+
+  it("beim Auszug bleibt der eigene Einzug mit seinem Ablesetag Vergleichswert (leere Vertragsliste)", () => {
+    const einzug = { stand: 5, quelle: "Übergabe (Einzug)", mietvertrag_id: "v1" };
+    expect(vergleichsAblesungen([einzug], [])).toEqual([einzug]);
   });
 
   it("lässt den Einzug der übergebenen Verträge weg, nicht den anderer", () => {

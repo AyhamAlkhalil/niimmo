@@ -10,7 +10,8 @@ import { WERKZEUGE } from '../../../supabase/functions/mcp/server.ts';
 import { Fachfehler, heuteInBerlin, type Kontext, ohneIban, type Rolle } from '../../../supabase/functions/mcp/werkzeug.ts';
 import { belegung, einheitZaehler, hausanschluesse, objektUebersicht, zaehlerartenText } from '../../../supabase/functions/mcp/werkzeuge/bestand.ts';
 import { kontostand, rueckstandsliste } from '../../../supabase/functions/mcp/werkzeuge/mietkonto.ts';
-import { ablesungPlan, mieterFelder, zaehlerartenFelder, zaehlerSpalten, zaehlerVorhanden } from '../../../supabase/functions/mcp/werkzeuge/pflege.ts';
+import { mieterFelder, zaehlerartenFelder } from '../../../supabase/functions/mcp/werkzeuge/pflege.ts';
+import { zaehlerSpalten, zaehlerVorhanden } from '../../../supabase/functions/mcp/werkzeuge/zaehler.ts';
 import { giltAbErlaubt, kuendigungsfristPruefen, mietendePlausibel, vertragsFelder } from '../../../supabase/functions/mcp/werkzeuge/vertraege.ts';
 import {
   AUFGABEN_PRIORITAET,
@@ -96,7 +97,7 @@ describe('Werkzeugkatalog', () => {
 
   it('gibt dem Hausmeister nur die Zähler — wie die Ablesetabelle der App, ohne Mieten und Mieterdaten', () => {
     const hausmeister = WERKZEUGE.filter((w) => w.rollen.includes('hausmeister'));
-    expect(hausmeister.map((w) => w.name).sort()).toEqual(['zaehler_auflisten', 'zaehlernummer_aendern', 'zaehlerstaende_anzeigen', 'zaehlerstand_erfassen']);
+    expect(hausmeister.map((w) => w.name).sort()).toEqual(['zaehler_auflisten', 'zaehler_wechseln', 'zaehlernummer_aendern', 'zaehlerstaende_anzeigen', 'zaehlerstand_erfassen']);
     // Mietkonto, Zahlungen, Dokumente, Aufgaben, Darlehen und Versicherungen sind in RLS nur für Admins lesbar
     for (const name of ['mietkonto_anzeigen', 'rueckstaende_auflisten', 'zahlungen_suchen', 'dokumente_auflisten', 'aufgaben_auflisten', 'darlehen_auflisten', 'versicherungen_auflisten']) {
       expect(werkzeug(name).rollen).toEqual(['admin']);
@@ -229,12 +230,7 @@ describe('Zahlungen, Verträge, Pflege', () => {
     expect(ohneIban(null)).toBeNull();
   });
 
-  it('schreibt Ablesungen wie die Zählerverwaltung', () => {
-    expect(ablesungPlan({ stand: 120, datum: '2026-11-16' }, { stand: 100, datum: '2026-10-01' })).toEqual({ stammsatz: 'stand_und_datum', historie: true });
-    expect(ablesungPlan({ stand: 90, datum: '2026-09-01' }, { stand: 100, datum: '2026-10-01' })).toEqual({ stammsatz: 'nichts', historie: true });
-    expect(ablesungPlan({ stand: 100, datum: '2026-11-16' }, { stand: 100, datum: '2026-10-01' })).toEqual({ stammsatz: 'nur_datum', historie: true });
-    expect(ablesungPlan({ stand: 100, datum: '2026-09-01' }, { stand: 100, datum: '2026-10-01' })).toEqual({ stammsatz: 'nichts', historie: false });
-    expect(ablesungPlan({ stand: 5, datum: '2026-11-16' }, { stand: null, datum: null })).toEqual({ stammsatz: 'stand_und_datum', historie: true });
+  it('kennt die Spalten je Zähler', () => {
     expect(zaehlerSpalten('objekt', 'wasser', 2)).toEqual({ stand: 'allgemein_wasser_stand_2', datum: 'allgemein_wasser_datum_2', nummer: 'allgemein_wasser_zaehler_2', typ: 'wasser_2' });
     expect(() => zaehlerSpalten('einheit', 'wasser')).toThrow(Fachfehler);
   });
@@ -334,21 +330,6 @@ describe('Schreibwege', () => {
     await expect(werkzeug('mieterhoehung_vereinbaren').ausfuehren({ mietvertrag_id: V1, neue_kaltmiete: 550, gilt_ab: '2026-12-01' }, ctx(db)))
       .rejects.toThrow(/nicht zurückgenommen/);
     fehlerLog.mockRestore();
-  });
-
-  it('lässt den Hausmeister nur Zählerspalten schreiben und führt die Historie', async () => {
-    const { db, aufrufe } = attrappe((a) => {
-      if (a.tabelle === 'einheiten' && a.art === 'select') return ok({ id: E1, strom_stand_aktuell: 100, strom_stand_datum: '2026-10-01', strom_zaehler: 'S-1' });
-      if (a.art === 'update') return ok([{ id: E1 }]);
-      if (a.art === 'insert') return ok(null);
-      throw new Error('unerwartet');
-    });
-    const ergebnis = await werkzeug('zaehlerstand_erfassen').ausfuehren({ einheit_id: E1, zaehler: 'strom', stand: 130 }, ctx(db, ['hausmeister']));
-    expect(aufrufe.find((a) => a.art === 'update')?.daten).toEqual({ strom_stand_aktuell: 130, strom_stand_datum: '2026-11-16' });
-    expect(aufrufe.find((a) => a.art === 'insert')?.daten).toEqual({
-      einheit_id: E1, zaehler_typ: 'strom', zaehler_nummer: 'S-1', stand: 130, datum: '2026-11-16', quelle: 'manuell', erstellt_von: 'u1',
-    });
-    expect(ergebnis).toMatchObject({ aktueller_stand_geaendert: true, historie: true });
   });
 
   it('erfasst die Kündigung des Mieters mit beiden Datumsfeldern', async () => {
@@ -461,24 +442,5 @@ describe('Zählerwerkzeuge mit Zählerarten', () => {
     expect(ergebnis).toMatchObject({ nachher: { hausanschluss: ['wasser', 'strom'], zweiter_zaehler: ['wasser'], einheiten: ['kaltwasser', 'strom', 'gas'] } });
     expect((ergebnis as { hinweis?: string }).hinweis).toMatch(/gas hat keinen Hausanschlusszähler/);
     expect(werkzeug('zaehlerarten_festlegen').rollen).toEqual(['admin']);
-  });
-
-  it('ablesung_korrigieren lehnt ein Datum in der Zukunft ab und nennt danach den aktuellen Stand', async () => {
-    const ablesung = { id: Z1, einheit_id: E1, immobilie_id: null, zaehler_typ: 'gas', zaehler_nummer: 'G-7', stand: 21936.049, datum: '2026-11-07', quelle: 'manuell' };
-    const { db, aufrufe } = attrappe((a) => {
-      if (a.tabelle === 'zaehlerstand_historie' && a.art === 'select') return ok(ablesung);
-      if (a.art === 'update') return ok([{ id: Z1 }]);
-      if (a.tabelle === 'einheiten') return ok({ id: E1, gas_stand_aktuell: 21936.049, gas_stand_datum: '2026-10-29' });
-      throw new Error('unerwartet');
-    });
-    await expect(werkzeug('ablesung_korrigieren').ausfuehren({ ablesung_id: Z1, datum: '2026-12-01' }, ctx(db))).rejects.toThrow(/Zukunft/);
-    const ergebnis = await werkzeug('ablesung_korrigieren').ausfuehren({ ablesung_id: Z1, datum: '2026-10-29' }, ctx(db));
-    expect(aufrufe.find((a) => a.art === 'update')?.daten).toEqual({ datum: '2026-10-29' });
-    expect(ergebnis).toMatchObject({ vorher: { datum: '2026-11-07' }, aktueller_stand: { stand: 21936.049, datum: '2026-10-29' } });
-  });
-
-  it('ablesung_loeschen ist nur für Admins und als zerstörend markiert', () => {
-    expect(werkzeug('ablesung_loeschen').rollen).toEqual(['admin']);
-    expect(werkzeug('ablesung_loeschen').zerstoerend).toBe(true);
   });
 });

@@ -2,7 +2,7 @@ import { AlertTriangle, Droplet, Droplets, Flame, Zap } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
-import { punktAlsKomma, zaehlerstandText } from "@/utils/zaehlerstandUtils";
+import { punktAlsKomma, sanitizeZaehlerstand, zaehlerstandText } from "@/utils/zaehlerstandUtils";
 import { dateiendung } from "@/utils/storagePfad";
 import { ZAEHLERNUMMER_MAX } from "@/utils/uebergabeSpeicherung";
 import {
@@ -13,6 +13,8 @@ import {
   type ZaehlerHinweis,
   type ZaehlerTyp,
 } from "@/utils/uebergabeAblauf";
+import { LEERE_KLAERUNG, type Nummernklaerung, type Nummernlage } from "@/utils/uebergabeZaehler";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { FotoAufnahme } from "./FotoAufnahme";
 
 const SYMBOL: Record<ZaehlerTyp, typeof Zap> = { strom: Zap, gas: Flame, wasser: Droplet, warmwasser: Droplets };
@@ -35,8 +37,12 @@ interface ZaehlerFeldProps {
   /** Zählernummer im Feld: die eingetragene, sonst die aus den Stammdaten der Einheit */
   nummer: string;
   onNummerChange: (wert: string) => void;
-  /** Was eine geänderte Nummer bewirkt (utils/uebergabeAblauf.ts, zaehlernummerHinweis) */
-  nummerHinweis: string | null;
+  /** Was die eingetragene Nummer bedeutet (utils/uebergabeZaehler.ts) */
+  nummernlage: Nummernlage;
+  bisherigeNummer: string | null;
+  /** Antwort bei einer neuen Nummer: falsch erfasst oder gewechselt */
+  klaerung: Nummernklaerung | undefined;
+  onKlaerungChange: (klaerung: Nummernklaerung) => void;
   referenz: Referenzstand | null;
   hinweise: ZaehlerHinweis[];
 }
@@ -62,7 +68,10 @@ export const ZaehlerFeld = ({
   onFotoFehler,
   nummer,
   onNummerChange,
-  nummerHinweis,
+  nummernlage,
+  bisherigeNummer,
+  klaerung,
+  onKlaerungChange,
   referenz,
   hinweise,
 }: ZaehlerFeldProps) => {
@@ -70,6 +79,8 @@ export const ZaehlerFeld = ({
   const einheit = ZAEHLER_EINHEIT[typ];
   const id = `zaehler-${contractId}-${typ}`;
   const nummerId = `zaehlernummer-${contractId}-${typ}`;
+  // Nur fragen, wenn es einen bisherigen Zähler mit Nummer gibt, zu dem die neue nicht passt
+  const fragen = !!bisherigeNummer && ["offen", "berichtigung", "wechsel"].includes(nummernlage.art);
   const unlesbar = hinweise.some((h) => h.art === "unlesbar");
   const art = isEinzug ? "einzug" : "auszug";
 
@@ -113,7 +124,64 @@ export const ZaehlerFeld = ({
           />
         </div>
       </div>
-      {nummerHinweis && <p className="text-xs text-muted-foreground">{nummerHinweis}</p>}
+      {fragen && (
+        <div className="space-y-3 rounded-md border bg-muted/40 p-3">
+          <p id={`${nummerId}-frage`} className="text-sm font-medium">
+            Bisher Nr. {bisherigeNummer}. Warum steht am Zähler eine andere Nummer?
+          </p>
+          <RadioGroup
+            aria-labelledby={`${nummerId}-frage`}
+            value={klaerung?.art ?? ""}
+            onValueChange={(art) => onKlaerungChange({ ...LEERE_KLAERUNG, ...klaerung, art: art as Nummernklaerung["art"] })}
+            className="gap-1"
+          >
+            {[
+              { art: "berichtigung", text: "Derselbe Zähler, die Nummer war falsch erfasst" },
+              { art: "wechsel", text: "Der Zähler wurde gewechselt" },
+            ].map((o) => (
+              <Label key={o.art} htmlFor={`${nummerId}-${o.art}`} className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-normal">
+                <RadioGroupItem id={`${nummerId}-${o.art}`} value={o.art} />
+                {o.text}
+              </Label>
+            ))}
+          </RadioGroup>
+          {!klaerung && nummernlage.aehnlich && (
+            <p className="text-xs text-muted-foreground">Die letzten Ziffern stimmen überein, wahrscheinlich ist es derselbe Zähler.</p>
+          )}
+          {klaerung?.art === "wechsel" && (
+            <div className="space-y-3">
+              <div>
+                <Label htmlFor={`${nummerId}-tag`} className="text-xs">Gewechselt am *</Label>
+                <Input id={`${nummerId}-tag`} type="date" value={klaerung.datum} onChange={(e) => onKlaerungChange({ ...klaerung, datum: e.target.value })} className="h-11 text-base" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                {(["ausbaustand", "einbaustand"] as const).map((feld) => (
+                  <div key={feld}>
+                    <Label htmlFor={`${nummerId}-${feld}`} className="text-xs">{feld === "ausbaustand" ? "Endstand alter Zähler" : "Anfangsstand neuer Zähler"}</Label>
+                    <Input
+                      id={`${nummerId}-${feld}`}
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      value={klaerung[feld]}
+                      onChange={(e) => onKlaerungChange({ ...klaerung, [feld]: sanitizeZaehlerstand(e.target.value) })}
+                      className="h-11 text-base tabular-nums"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {nummernlage.fehler ? (
+        <p className="flex items-start gap-1.5 text-xs text-destructive">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          {nummernlage.fehler}
+        </p>
+      ) : (
+        nummernlage.hinweis && <p className="text-xs text-muted-foreground">{nummernlage.hinweis}</p>
+      )}
 
       <FotoAufnahme
         inputId={`zaehlerfoto-${contractId}-${typ}`}

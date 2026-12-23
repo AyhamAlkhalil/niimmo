@@ -67,6 +67,8 @@ export interface HistorieEintrag {
   erstellt_von: string | null;
   // Herkunft (seit 22.10.2026, setzt nur die Übergabe)
   mietvertrag_id?: string | null;
+  /** Zähler der Ablesung (seit 23.12.2026); fehlt er, findet ihn die Datenbank über die Nummer */
+  zaehler_id?: string;
   zaehler_nummer?: string | null;
   protokoll_pfad?: string | null;
   foto_pfad?: string | null;
@@ -83,7 +85,7 @@ export interface HistorieHerkunft {
   mietvertragId: string | null;
   protokollPfad: string | null;
   /** je Zähler, Schlüssel wie im Formular (wasser = Kaltwasser) */
-  je?: Partial<Record<keyof ZaehlerEingaben, { nummer?: string | null; foto?: string | null; erfassung?: Erfassung; erkannt?: number | null }>>;
+  je?: Partial<Record<keyof ZaehlerEingaben, { zaehlerId?: string | null; nummer?: string | null; foto?: string | null; erfassung?: Erfassung; erkannt?: number | null }>>;
 }
 
 const HISTORIE_TYP: Array<[keyof ZaehlerEingaben, HistorieZaehlerTyp]> = [
@@ -112,7 +114,9 @@ export function historieEintraege(
       const je = herkunft.je?.[feld];
       eintrag.mietvertrag_id = herkunft.mietvertragId;
       eintrag.protokoll_pfad = herkunft.protokollPfad;
-      eintrag.zaehler_nummer = textOderNull(je?.nummer);
+      // Eines von beiden: Die Nummer an der Ablesung ist nur ein Abbild des Zählers und folgt ihm in der Datenbank
+      if (je?.zaehlerId) eintrag.zaehler_id = je.zaehlerId;
+      else eintrag.zaehler_nummer = textOderNull(je?.nummer);
       eintrag.foto_pfad = textOderNull(je?.foto);
       eintrag.erfassung = je?.erfassung ?? "hand";
       eintrag.erkannter_stand = je?.erkannt ?? null;
@@ -137,7 +141,7 @@ export interface Rueckbau {
    * vorhandenen Historienzeile ist das der Protokollpfad dieses Laufs.
    */
   zeilen: Array<{
-    tabelle: "mietvertrag" | "einheiten" | "zaehlerstand_historie";
+    tabelle: "mietvertrag" | "zaehlerstand_historie";
     id: string;
     neu: Record<string, number | string>;
     vorher: Record<string, unknown>;
@@ -152,14 +156,12 @@ export interface Rueckbau {
 
 /** Schlichte Datensatz-ID (UUID oder Kurzform), nichts, was sich als Filter lesen ließe */
 const ID = /^[\w-]{1,64}$/;
-const RUECKBAU_TABELLEN = ["mietvertrag", "einheiten", "zaehlerstand_historie"] as const;
+const RUECKBAU_TABELLEN = ["mietvertrag", "zaehlerstand_historie"] as const;
 /** Nur die Spalten, die das Speichern der Übergabe schreibt — ein veränderter Entwurf kann sonst beliebige setzen */
 const ZAEHLER_SPALTEN = ["strom", "gas", "kaltwasser", "warmwasser"];
 const RUECKBAU_SPALTEN: Record<(typeof RUECKBAU_TABELLEN)[number], string[]> = {
   mietvertrag: ZAEHLER_SPALTEN.flatMap((t) => [`${t}_einzug`, `${t}_auszug`]),
-  // Seit 12.11.2026 auch die Zählernummer, die die Übergabe an der Einheit nachzieht
-  einheiten: ZAEHLER_SPALTEN.flatMap((t) => [`${t}_stand_aktuell`, `${t}_stand_datum`, `${t}_zaehler`]),
-  zaehlerstand_historie: ["stand", "mietvertrag_id", "zaehler_nummer", "protokoll_pfad", "foto_pfad", "erfassung", "erkannter_stand"],
+  zaehlerstand_historie: ["stand", "mietvertrag_id", "zaehler_id", "protokoll_pfad", "foto_pfad", "erfassung", "erkannter_stand"],
 };
 /** Genau ein PDF im Protokollordner eines Vertrags, wie es uebergabePdfPfad erzeugt (kein .., kein %) */
 const PROTOKOLL_PFAD = /^uebergabeprotokolle\/[0-9a-f-]{36}\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.pdf$/i;
@@ -183,18 +185,22 @@ export function rueckbauLesen(roh: unknown): Rueckbau | null {
   for (const z of r.zeilen) {
     const zeile = z as Record<string, unknown>;
     if (!zeile || typeof zeile !== "object") return null;
+    // Entwürfe von vor dem 23.12.2026: Stand und Nummer der Einheit folgen seitdem in der Datenbank den Ablesungen
+    if (zeile.tabelle === "einheiten") continue;
     if (!RUECKBAU_TABELLEN.includes(zeile.tabelle as (typeof RUECKBAU_TABELLEN)[number])) return null;
     if (typeof zeile.id !== "string" || !ID.test(zeile.id)) return null;
     if (!flach(zeile.neu) || !flach(zeile.vorher)) return null;
+    // Ebenso die Nummer an der Ablesung: Zurückgesetzt würde sie einen inzwischen berichtigten Zähler umbenennen
+    const { zaehler_nummer: _nummer, ...vorher } = zeile.vorher;
     const erlaubt = RUECKBAU_SPALTEN[zeile.tabelle as (typeof RUECKBAU_TABELLEN)[number]];
-    if (![...Object.keys(zeile.neu), ...Object.keys(zeile.vorher)].every((spalte) => erlaubt.includes(spalte))) return null;
+    if (![...Object.keys(zeile.neu), ...Object.keys(vorher)].every((spalte) => erlaubt.includes(spalte))) return null;
     if (!Object.values(zeile.neu).every((v) => typeof v === "string" || typeof v === "number")) return null;
     if (Object.keys(zeile.neu).length === 0) return null;
     zeilen.push({
       tabelle: zeile.tabelle as Rueckbau["zeilen"][number]["tabelle"],
       id: zeile.id,
       neu: zeile.neu as Record<string, number | string>,
-      vorher: zeile.vorher,
+      vorher,
     });
   }
   // Ein vorhandener, aber fremder Pfad verwirft alles: Ohne ihn liefe das Löschen
@@ -237,12 +243,9 @@ export function istNetzfehler(fehler: unknown): boolean {
 
 /** Eine Ablesung, die einen vom Rückbau berührten Wert ebenfalls trägt */
 export interface Beleg {
-  einheitId?: string;
   mietvertragId?: string;
   zaehlerTyp: string;
   stand: number;
-  /** yyyy-MM-dd */
-  datum?: string;
   quelle?: string;
 }
 
@@ -258,8 +261,7 @@ export interface BelegAblesung {
 
 /**
  * Welche Ablesungen den Wert einer Rückbau-Zeile belegen würden. Steht derselbe
- * Wert auch aus einem anderen Speichern da — der Einzug des Nachmieters am selben
- * Tag mit denselben Ständen, oder dieselbe Übergabe von einem zweiten Gerät —,
+ * Wert auch aus einem anderen Speichern da — dieselbe Übergabe von einem zweiten Gerät —,
  * gehört er diesem und bleibt stehen. Bis zum 24.10.2026 setzte der Rückbau ihn
  * zurück, weil er nur die Werte verglich (24.10.2026).
  */
@@ -270,21 +272,14 @@ export function belegeFuer(zeile: Rueckbau["zeilen"][number]): Beleg[] {
   });
 }
 
-/** Beleg zu einer geschriebenen Spalte und die Spalten, die er abdeckt (Stand samt Datum). */
+/** Beleg zu einer geschriebenen Spalte und die Spalten, die er abdeckt. */
 function belegFuerSpalte(
   zeile: Rueckbau["zeilen"][number],
   spalte: string,
   wert: unknown
 ): { beleg: Beleg; spalten: string[] } | null {
   if (typeof wert !== "number") return null;
-  if (zeile.tabelle === "einheiten") {
-    const typ = /^(strom|gas|kaltwasser|warmwasser)_stand_aktuell$/.exec(spalte)?.[1];
-    const datum = typ ? zeile.neu[`${typ}_stand_datum`] : undefined;
-    if (typ && typeof datum === "string") {
-      // Die mit dem Stand geschriebene Zählernummer gehört zu derselben Ablesung (12.11.2026)
-      return { beleg: { einheitId: zeile.id, zaehlerTyp: typ, stand: wert, datum }, spalten: [spalte, `${typ}_stand_datum`, `${typ}_zaehler`] };
-    }
-  } else if (zeile.tabelle === "mietvertrag") {
+  if (zeile.tabelle === "mietvertrag") {
     const treffer = /^(strom|gas|kaltwasser|warmwasser)_(einzug|auszug)$/.exec(spalte);
     if (treffer) {
       return {
@@ -333,9 +328,7 @@ export function fremdBelegt(belege: Beleg[], ablesungen: BelegAblesung[], eigene
         a.stand !== null &&
         a.stand !== "" &&
         Number(a.stand) === b.stand &&
-        (b.einheitId === undefined || a.einheit_id === b.einheitId) &&
         (b.mietvertragId === undefined || a.mietvertrag_id === b.mietvertragId) &&
-        (b.datum === undefined || (a.datum ?? "").slice(0, 10) === b.datum) &&
         (b.quelle === undefined || a.quelle === b.quelle)
     )
   );
@@ -362,100 +355,6 @@ export function zaehlernummerText(wert: string | null | undefined): string {
  */
 export function effektiveZaehlernummer(eingabe: string | undefined, stamm: string | null | undefined): string | null {
   return zaehlernummerText(eingabe !== undefined ? eingabe : stamm) || null;
-}
-
-/**
- * Nummer, die beim Speichern an der Einheit hinterlegt wird: nur eine eingetragene, die von
- * den Stammdaten abweicht. Eine geleerte Eingabe löscht dort nichts.
- */
-export function nummerFuerStammdaten(eingabe: string | undefined, stamm: string | null | undefined): string | null {
-  if (eingabe === undefined) return null;
-  const neu = zaehlernummerText(eingabe);
-  return neu && neu !== zaehlernummerText(stamm) ? neu : null;
-}
-
-/**
- * Nimmt Zählernummern aus `neu` heraus, wenn an der Einheit inzwischen eine andere steht als
- * beim Öffnen des Dialogs (`beimOeffnen`, je Spalte). Ein alter Entwurf oder ein lange offener
- * Dialog schriebe sonst über einen Zählertausch, den jemand anderes eingetragen hat; nach einem
- * Ladefehler (dann ist beim Öffnen nichts bekannt) über jede vorhandene Nummer. Die eingetragene
- * Nummer bleibt dann nur im Protokoll (Review 12.11.2026). `verworfen`: die herausgenommenen Spalten.
- */
-export function nummernAbgleichen(
-  neu: Record<string, number | string>,
-  vorher: Record<string, unknown>,
-  beimOeffnen: Record<string, string | null | undefined>
-): { neu: Record<string, number | string>; verworfen: string[] } {
-  const ergebnis = { ...neu };
-  const verworfen: string[] = [];
-  for (const spalte of Object.keys(neu)) {
-    if (!/^(strom|gas|kaltwasser|warmwasser)_zaehler$/.test(spalte)) continue;
-    const jetzt = typeof vorher[spalte] === "string" ? (vorher[spalte] as string) : "";
-    if (zaehlernummerText(jetzt) !== zaehlernummerText(beimOeffnen[spalte])) {
-      delete ergebnis[spalte];
-      verworfen.push(spalte);
-    }
-  }
-  return { neu: ergebnis, verworfen };
-}
-
-export interface EinheitAenderung {
-  /** Datumsspalte des Zählers an der Einheit — entscheidet, ob geschrieben wird (standFilter) */
-  datumSpalte: string;
-  /** Spalten der Tabelle einheiten mit neuem Wert, z. B. strom_stand_aktuell, strom_stand_datum, strom_zaehler */
-  neu: Record<string, number | string>;
-}
-
-/**
- * Was die Übergabe je Zähler an der Einheit nachzieht: den aktuellen Stand (Zählerverwaltung)
- * aus den erfassten Werten und eine neue Zählernummer (`nummern`: nur die zu schreibenden,
- * siehe nummerFuerStammdaten). Geschrieben wird beides nur, wenn das Übergabedatum nicht älter
- * ist als der dort hinterlegte Stand; das prüft der Aufrufer im Filter des Updates. Bis zum
- * 22.10.2026 zog die Übergabe den Stand nie nach, er war bei allen Einheiten leer.
- */
-export function einheitAenderungen(
-  z: ZaehlerEingaben,
-  datum: string,
-  nummern: Partial<Record<keyof ZaehlerEingaben, string | null>> = {}
-): EinheitAenderung[] {
-  return HISTORIE_TYP.flatMap(([feld, typ]) => {
-    const neu: Record<string, number | string> = {};
-    const stand = parseZaehlerstand(z[feld]);
-    if (stand !== null) {
-      neu[`${typ}_stand_aktuell`] = stand;
-      neu[`${typ}_stand_datum`] = datum;
-    }
-    const nummer = zaehlernummerText(nummern[feld]);
-    if (nummer) neu[`${typ}_zaehler`] = nummer;
-    return Object.keys(neu).length > 0 ? [{ datumSpalte: `${typ}_stand_datum`, neu }] : [];
-  });
-}
-
-/**
- * Mit welchem Filter der aktuelle Stand der Einheit geschrieben wird, gewählt nach dem
- * Datum, das unmittelbar vorher an der Einheit gelesen wurde:
- * - „leer“: Dort steht noch kein Datum, Filter `is null`.
- * - „bis_datum“: Dort steht ein Stand vom Übergabetag oder früher, Filter `lte`.
- * - „spaeter_vorhanden“: Dort steht schon ein späterer Stand, also nichts schreiben.
- * Der Filter bleibt die eigentliche Sperre. Hat sich das Datum seit dem Lesen geändert,
- * trifft das Update keine Zeile, und ein späterer Stand wird nie überschrieben.
- *
- * Bis zum 12.11.2026 stand die Bedingung als `or=(datum.is.null,datum.lte.X)` im Update.
- * PostgREST wendet einen or-Filter bei einem Update mit Rückgabe ein zweites Mal auf die
- * zurückgegebenen Zeilen an. Die enthielten nur `id`, deshalb kam „column
- * einheiten.strom_stand_datum does not exist“ (42703, HTTP 400). Seit dem 22.10.2026
- * scheiterte so jede Übergabe mit Zählerstand an diesem Schritt und wurde zurückgenommen.
- * Einfache Filter wiederholt PostgREST nicht; das wurde am 12.11.2026 gegen die Live-API geprüft.
- */
-export type StandFilter = "leer" | "bis_datum" | "spaeter_vorhanden";
-
-export function standFilter(vorherDatum: unknown, uebergabeDatum: string): StandFilter {
-  if (vorherDatum === null || vorherDatum === undefined) return "leer";
-  const tag = typeof vorherDatum === "string" ? vorherDatum.slice(0, 10) : "";
-  // Ein lesbares späteres Datum: Das Update träfe ohnehin nichts, also gar nicht erst senden
-  if (/^\d{4}-\d{2}-\d{2}$/.test(tag) && tag > uebergabeDatum) return "spaeter_vorhanden";
-  // Sonst entscheidet der Filter in der Datenbank
-  return "bis_datum";
 }
 
 /**

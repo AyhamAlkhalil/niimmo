@@ -20,6 +20,7 @@ import { VERTRAGS_WERKZEUGE } from './werkzeuge/vertraege.ts';
 import { VERTRAGSDOKUMENT_WERKZEUGE } from './werkzeuge/vertragsdokumente.ts';
 import { VERTRAGSGERUEST_WERKZEUGE } from './werkzeuge/vertragsgeruest.ts';
 import { VERWALTUNGS_WERKZEUGE } from './werkzeuge/verwaltung.ts';
+import { ZAEHLER_WERKZEUGE } from './werkzeuge/zaehler.ts';
 import { ZAHLUNGS_WERKZEUGE } from './werkzeuge/zahlungen.ts';
 import { ZAHLUNG_AUFTEILEN_WERKZEUGE } from './werkzeuge/zahlungAufteilen.ts';
 
@@ -30,6 +31,7 @@ export const WERKZEUGE: readonly Werkzeug[] = [
   ...ZAHLUNG_AUFTEILEN_WERKZEUGE,
   ...VERTRAGS_WERKZEUGE,
   ...PFLEGE_WERKZEUGE,
+  ...ZAEHLER_WERKZEUGE,
   ...ANSCHRIFTEN_WERKZEUGE,
   ...VERWALTUNGS_WERKZEUGE,
   ...HOCHLADE_WERKZEUGE,
@@ -68,7 +70,9 @@ export const SERVER: ServerBeschreibung = {
   // Freigabe-Code, Aufteilung ändern und aufheben — dieselben DB-Funktionen wie die App; Recht zahlungen_aufteilen
   // 1.12.0 am 19.12.2026: Schreibvorlagen auch für Mahnung, Mieterhöhung, Kündigung, Kündigungsbestätigung und die
   // E-Mails zu Mahnung, Bestätigung und Betriebskostenabrechnung
-  version: '1.12.0',
+  // 1.13.0 am 23.12.2026: Zähler mit eigener Identität — Nummer berichtigen und Zählerwechsel getrennt, Ein- und
+  // Auszugsstände mit Ablesetag, Verbrauch je Vertrag über Zählerwechsel hinweg
+  version: '1.13.0',
   hinweise: [
     'Zugang zur Immobilienverwaltung der NiImmo Gruppe (Objekte, Einheiten, Mieter, Mietverträge, Mietkonten, Zahlungen,',
     'Zähler, Aufgaben, Versicherungen, Darlehen, Dokumente). Jeder Aufruf läuft mit den Rechten des angemeldeten Kontos.',
@@ -84,6 +88,9 @@ export const SERVER: ServerBeschreibung = {
     '  aus dem Beleg (Rechnung, Zahlungsavis) oder der Angabe des Nutzers bilden — nie schätzen —, zahlung_aufteilen_vorschau',
     '  zeigen (Teile, Folgen für erstellte Abrechnungen) und erst nach seinem ausdrücklichen Ja zahlung_aufteilen mit dem',
     '  freigabe_code. Ohne Freigabe nie aufteilen. Zurück geht es mit zahlung_aufteilung_aufheben (ebenfalls mit Vorschau).',
+    '- Zähler: Eine andere Nummer am Gerät ist entweder ein Tippfehler (zaehlernummer_aendern) oder ein neuer Zähler',
+    '  (zaehler_wechseln, mit Tag, End- und Anfangsstand) — immer nachfragen, nie annehmen. Ablesedatum, Mietbeginn,',
+    '  Übergabe- und Vertragsdatum sind verschiedene Tage. Fehlt ein Stand, das sagen und nichts schätzen.',
     '- Die Mahnstufe steigt nur durch den Versand einer Mahnung (mahnung_versenden) — von Hand lässt sie sich nur senken.',
     '- Dateien hochladen geht über dokument_upload_vorbereiten und dokument_upload_abschliessen: dazwischen die Datei',
     '  aus der Arbeitsumgebung per HTTP-PUT an die upload_url schicken (curl-Befehl steht in der Antwort).',

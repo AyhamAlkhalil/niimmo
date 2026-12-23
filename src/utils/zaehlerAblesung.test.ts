@@ -77,11 +77,28 @@ describe("Verdrahtung: Masken schreiben nur Ablesungen", () => {
     expect(quelle).not.toMatch(DIREKT_GESCHRIEBEN);
   });
 
-  it("Korrekturen in der Historie und in der Vertragsbearbeitung laden alle Zähleransichten neu", () => {
-    expect(lies("../components/dashboard/ZaehlerHistorie.tsx")).toContain("zaehlerAnsichtenAktualisieren(");
-    const vertrag = lies("../hooks/useMietvertragMutations.ts");
-    expect(vertrag).toContain("zaehlerAnsichtenAktualisieren(");
-    expect(vertrag).toContain("geleerteZaehlerstaende(");
+  it("Korrekturen in Historie, Zählerdialog und Vertragsansicht laden alle Zähleransichten neu", () => {
+    for (const datei of ["ZaehlerHistorie.tsx", "zaehler/ZaehlerDialog.tsx", "mietvertrag-details/VertragszaehlerstandDialog.tsx", "NewTenantContractDialog.tsx"]) {
+      expect(lies(`../components/dashboard/${datei}`), datei).toContain("zaehlerAnsichtenAktualisieren(");
+    }
+  });
+
+  it("Vertragsbearbeitung und Neuvertrag schreiben Ein- und Auszugsstände nur über die Datenbankfunktion (23.12.2026)", () => {
+    // Bis dahin schrieben beide den Stand an den Vertrag und dazu eine Ablesung mit dem Mietbeginn als Ablesetag
+    expect(lies("../hooks/useMietvertragMutations.ts")).not.toMatch(/_einzug|_auszug|zaehlerstand_historie/);
+    const neu = lies("../components/dashboard/NewTenantContractDialog.tsx");
+    expect(neu).toContain("vertragszaehlerstandSpeichern(");
+    expect(neu).not.toMatch(/from\(['"]zaehlerstand_historie/);
+    expect(neu).toContain("datum: contractData.einzug_abgelesen_am");
+  });
+
+  it("eine vorhandene Nummer ändert nur der Zählerdialog, nie ein freies Textfeld", () => {
+    for (const datei of ["ZaehlerVerwaltung.tsx", "HausmeisterDashboard.tsx", "ImmobilienDetail.tsx"]) {
+      const quelle = lies(`../components/dashboard/${datei}`);
+      expect(quelle, datei).toContain("<ZaehlerNummerFeld");
+      expect(quelle, datei).not.toMatch(/<Input\s+placeholder="(Zähler-Nr\.|Nr\.|Zählernr\.)"/);
+    }
+    expect(lies("../components/dashboard/zaehler/ZaehlerNummerFeld.tsx")).toContain("ZaehlerDialog");
   });
 
   it("die Migration hält aktuellen Stand und Historie in beide Richtungen zusammen", () => {

@@ -26,6 +26,7 @@ import { einheitZaehlerarten, hausanschlussZaehlerarten, hausanschlussZweiterZae
 import { parseZaehlerstand } from "@/utils/zaehlerstandUtils";
 import { ablesungAktion, ablesungHinweis } from "@/utils/zaehlerAblesung";
 import { ablesungSpeichern, zaehlerAnsichtenAktualisieren, zaehlerSpeicherFehler } from "@/lib/zaehlerAblesung";
+import { ZaehlerNummerFeld } from "@/components/dashboard/zaehler/ZaehlerNummerFeld";
 
 interface MeterReading {
   einheitId: string;
@@ -570,10 +571,14 @@ export const HausmeisterDashboard = () => {
                                 <span className="text-xs font-medium">{getMeterLabel(type)}</span>
                               </div>
                               <div className="space-y-0.5">
-                                <Input
-                                  placeholder="Zähler-Nr."
-                                  value={editedZaehler ?? currentZaehler ?? ''}
-                                  onChange={(e) => handlePropertyInputChange(immobilie.id, type, 'zaehler', e.target.value)}
+                                <ZaehlerNummerFeld
+                                  ort={{ immobilieId: immobilie.id }}
+                                  typ={type}
+                                  nummer={currentZaehler}
+                                  wert={editedZaehler ?? ''}
+                                  onChange={(wert) => handlePropertyInputChange(immobilie.id, type, 'zaehler', wert)}
+                                  // Nach Berichtigung oder Wechsel gelten eingetippte Stände dieses Zählers nicht mehr
+                                  onGeaendert={() => setEditedPropertyReadings(prev => { const next = { ...prev }; delete next[`${immobilie.id}-${type}`]; return next; })}
                                   className="h-5 text-xs px-1.5"
                                 />
                                 <Input
@@ -624,10 +629,14 @@ export const HausmeisterDashboard = () => {
                                     <span className="text-xs font-medium">{getMeterLabel(baseType)} (2)</span>
                                   </div>
                                   <div className="space-y-0.5">
-                                    <Input
-                                      placeholder="Zähler-Nr."
-                                      value={editedZaehler ?? currentZaehler ?? ''}
-                                      onChange={(e) => handlePropertyInputChange(immobilie.id, type, 'zaehler', e.target.value)}
+                                    <ZaehlerNummerFeld
+                                      ort={{ immobilieId: immobilie.id }}
+                                      typ={type}
+                                      nummer={currentZaehler}
+                                      wert={editedZaehler ?? ''}
+                                      onChange={(wert) => handlePropertyInputChange(immobilie.id, type, 'zaehler', wert)}
+                                      // Nach Berichtigung oder Wechsel gelten eingetippte Stände dieses Zählers nicht mehr
+                                      onGeaendert={() => setEditedPropertyReadings(prev => { const next = { ...prev }; delete next[`${immobilie.id}-${type}`]; return next; })}
                                       className="h-5 text-xs px-1.5"
                                     />
                                     <Input
@@ -705,10 +714,14 @@ export const HausmeisterDashboard = () => {
                                   return (
                                     <TableCell key={type} className="py-1.5">
                                       <div className="flex flex-col gap-0.5">
-                                        <Input
-                                          placeholder="Nr."
-                                          value={editedZaehler ?? currentZaehler ?? ''}
-                                          onChange={(e) => handleInputChange(einheit.id, type, 'zaehler', e.target.value)}
+                                        <ZaehlerNummerFeld
+                                          ort={{ einheitId: einheit.id }}
+                                          typ={type}
+                                          nummer={currentZaehler}
+                                          wert={editedZaehler ?? ''}
+                                          onChange={(wert) => handleInputChange(einheit.id, type, 'zaehler', wert)}
+                                          // Nach Berichtigung oder Wechsel gelten eingetippte Stände dieses Zählers nicht mehr
+                                          onGeaendert={() => setEditedReadings(prev => { const next = { ...prev }; delete next[`${einheit.id}-${type}`]; return next; })}
                                           className="h-6 text-xs px-1.5"
                                         />
                                         <Input

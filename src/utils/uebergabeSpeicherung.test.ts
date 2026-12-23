@@ -12,12 +12,8 @@ import {
   fremdBelegt,
   unbelegterRueckbau,
   mitZeitlimit,
-  einheitAenderungen,
   effektiveZaehlernummer,
-  nummerFuerStammdaten,
-  nummernAbgleichen,
   zaehlernummerText,
-  standFilter,
   fehlendeDokumente,
   dateienHochladen,
   LEERE_ZAEHLER,
@@ -104,28 +100,6 @@ describe("historieEintraege mit Herkunft", () => {
   });
 });
 
-describe("einheitAenderungen", () => {
-  it("liefert je erfasstem Zähler Stand und Datum an der Einheit, Kaltwasser als kaltwasser", () => {
-    expect(einheitAenderungen({ ...LEERE_ZAEHLER, strom: "1.234,5", wasser: "7" }, "2026-10-16")).toEqual([
-      { datumSpalte: "strom_stand_datum", neu: { strom_stand_aktuell: 1234.5, strom_stand_datum: "2026-10-16" } },
-      { datumSpalte: "kaltwasser_stand_datum", neu: { kaltwasser_stand_aktuell: 7, kaltwasser_stand_datum: "2026-10-16" } },
-    ]);
-    expect(einheitAenderungen(LEERE_ZAEHLER, "2026-10-16")).toEqual([]);
-  });
-
-  it("nimmt eine neue Zählernummer mit, auch ohne Stand", () => {
-    expect(einheitAenderungen({ ...LEERE_ZAEHLER, strom: "1159" }, "2026-10-16", { strom: " 1 EFR21 4709 6163 ", warmwasser: "WW-1" })).toEqual([
-      { datumSpalte: "strom_stand_datum", neu: { strom_stand_aktuell: 1159, strom_stand_datum: "2026-10-16", strom_zaehler: "1 EFR21 4709 6163" } },
-      // Ohne Stand nur die Nummer — das Datum bleibt die Sperre gegen einen späteren Stand
-      { datumSpalte: "warmwasser_stand_datum", neu: { warmwasser_zaehler: "WW-1" } },
-    ]);
-  });
-
-  it("schreibt keine leere Nummer", () => {
-    expect(einheitAenderungen(LEERE_ZAEHLER, "2026-10-16", { gas: "  ", wasser: null })).toEqual([]);
-  });
-});
-
 describe("Zählernummer aus der Übergabe", () => {
   it("nimmt die eingetragene Nummer, sonst die aus den Stammdaten", () => {
     expect(effektiveZaehlernummer(undefined, " 9 DEL24 36122535 ")).toBe("9 DEL24 36122535");
@@ -144,73 +118,38 @@ describe("Zählernummer aus der Übergabe", () => {
     // Bis 12.11.2026 gingen die Stammdaten direkt in PDF und Historie
     expect(dialog).not.toMatch(/zaehlernummern: vertragsZaehler\[c\.id\]\?\.nummern/);
     expect(dialog).not.toMatch(/nummer: vertragsZaehler\[contract\.id\]\?\.nummern\[typ\]/);
-    expect((dialog.match(/effektiveZaehlernummer\(nummerEingabe\(/g) ?? []).length).toBe(3);
-    expect(dialog).toMatch(/nummerFuerStammdaten\(nummerEingabe\(contract\.id, typ\), stammNummer\(contract\.id, typ\)\)/);
-    // Review 12.11.2026: vor dem Schreiben gegen die Nummer beim Öffnen abgleichen
-    expect(dialog).toMatch(/nummernAbgleichen\(a\.neu, vorher, beimOeffnen\)/);
+    // PDF, Zusammenfassung, Ablesung und der Stand der Vorschau
+    expect((dialog.match(/effektiveZaehlernummer\(nummerEingabe\(/g) ?? []).length).toBe(4);
   });
 
   it("entfernt unsichtbare Zeichen, damit kein Nullbreiten-Leerzeichen als Nummer gilt", () => {
     expect(zaehlernummerText("\u200B")).toBe("");
     expect(zaehlernummerText(" 1\u200BEFR21\uFEFF ")).toBe("1EFR21");
-    expect(nummerFuerStammdaten("\u200B", null)).toBeNull();
-    expect(nummerFuerStammdaten("A\u200B", "A")).toBeNull();
     expect(effektiveZaehlernummer("\u2060", "A")).toBeNull();
-    expect(einheitAenderungen(LEERE_ZAEHLER, "2026-10-16", { strom: "\u200B\u200C" })).toEqual([]);
-  });
-
-  it("schreibt eine Nummer nur, wenn an der Einheit noch die vom Öffnen steht", () => {
-    const neu = { strom_stand_aktuell: 5, strom_stand_datum: "2026-10-16", strom_zaehler: "B" };
-    // Unverändert seit dem Öffnen: wird geschrieben
-    expect(nummernAbgleichen(neu, { strom_zaehler: "A " }, { strom_zaehler: "A" })).toEqual({ neu, verworfen: [] });
-    expect(nummernAbgleichen({ gas_zaehler: "G" }, { gas_zaehler: null }, { gas_zaehler: null })).toEqual({ neu: { gas_zaehler: "G" }, verworfen: [] });
-    // Inzwischen von jemand anderem geändert: nur Stand und Datum
-    expect(nummernAbgleichen(neu, { strom_zaehler: "C" }, { strom_zaehler: "A" })).toEqual({
-      neu: { strom_stand_aktuell: 5, strom_stand_datum: "2026-10-16" },
-      verworfen: ["strom_zaehler"],
-    });
-    // Stammdaten ließen sich nicht laden: eine vorhandene Nummer wird nie überschrieben
-    expect(nummernAbgleichen({ kaltwasser_zaehler: "K" }, { kaltwasser_zaehler: "X" }, {})).toEqual({ neu: {}, verworfen: ["kaltwasser_zaehler"] });
-  });
-
-  it("hinterlegt an der Einheit nur eine eingetragene, abweichende Nummer und löscht dort nichts", () => {
-    expect(nummerFuerStammdaten(undefined, "A")).toBeNull();
-    expect(nummerFuerStammdaten("A ", "A")).toBeNull();
-    expect(nummerFuerStammdaten("", "A")).toBeNull();
-    expect(nummerFuerStammdaten("B", "A")).toBe("B");
-    expect(nummerFuerStammdaten(" B ", null)).toBe("B");
   });
 });
 
-describe("standFilter", () => {
-  it("schreibt in ein leeres Datum mit is null", () => {
-    expect(standFilter(null, "2026-10-16")).toBe("leer");
-    expect(standFilter(undefined, "2026-10-16")).toBe("leer");
+describe("Zähler in der Übergabe (23.12.2026)", () => {
+  const dialog = readFileSync("src/components/dashboard/handover/UebergabeDialog.tsx", "utf-8");
+  const speichern = dialog.slice(dialog.indexOf("// 2. Zählernummern und Zählerwechsel"), dialog.indexOf("// 5. Fotos und PDF als Dokumente"));
+
+  it("die Ablesung nennt den Zähler, nicht nur seine Nummer", () => {
+    const [z] = historieEintraege("e1", "i1", { ...LEERE_ZAEHLER, strom: "7917" }, "2026-04-17", "Übergabe (Einzug)", null, {
+      mietvertragId: "v1", protokollPfad: "p.pdf", je: { strom: { zaehlerId: "z1", nummer: "1 DZG00" } },
+    });
+    expect(z).toMatchObject({ zaehler_id: "z1", mietvertrag_id: "v1", datum: "2026-04-17", stand: 7917 });
+    expect(z).not.toHaveProperty("zaehler_nummer");
   });
 
-  it("schreibt über einen Stand vom selben oder einem früheren Tag", () => {
-    expect(standFilter("2026-10-16", "2026-10-16")).toBe("bis_datum");
-    expect(standFilter("2026-02-24", "2026-10-16")).toBe("bis_datum");
-    expect(standFilter("2026-02-24T00:00:00+00:00", "2026-10-16")).toBe("bis_datum");
+  it("Nummern und Wechsel laufen über die Datenbankfunktionen und vor den Ablesungen", () => {
+    expect(speichern.length).toBeGreaterThan(1000);
+    expect(speichern.indexOf("zaehlerWechseln(")).toBeGreaterThan(0);
+    expect(speichern.indexOf("zaehlerWechseln(")).toBeLessThan(speichern.indexOf("historieEintraege("));
   });
 
-  it("lässt einen späteren Stand stehen und sendet dann gar nichts", () => {
-    expect(standFilter("2026-10-17", "2026-10-16")).toBe("spaeter_vorhanden");
-    expect(standFilter("2027-01-01T00:00:00", "2026-10-16")).toBe("spaeter_vorhanden");
-  });
-
-  it("überlässt Unlesbares dem Filter in der Datenbank", () => {
-    expect(standFilter("kein Datum", "2026-10-16")).toBe("bis_datum");
-    expect(standFilter(20261017, "2026-10-16")).toBe("bis_datum");
-  });
-
-  it("der Dialog schreibt den Stand der Einheit ohne or-Filter", () => {
-    // 12.11.2026: or-Filter im Update mit Rückgabe → 42703, jede Übergabe mit Zählerstand scheiterte
-    const dialog = readFileSync("src/components/dashboard/handover/UebergabeDialog.tsx", "utf-8");
-    const schritt = dialog.slice(dialog.indexOf("// 5. Aktueller Stand und geänderte Zählernummer"), dialog.indexOf("// 6. Fotos und PDF als Dokumente"));
-    expect(schritt.length).toBeGreaterThan(500);
-    expect(schritt).toMatch(/standFilter\(vorher\[a\.datumSpalte\], historieDatum\)/);
-    expect(schritt).not.toMatch(/\.or\(/);
+  it("schreibt Stände weder an der Einheit noch am Vertrag selbst — beides folgt der Ablesung", () => {
+    expect(speichern).not.toMatch(/_stand_aktuell|_stand_datum/);
+    expect(speichern).not.toMatch(/from\("mietvertrag"\)\s*\.update/);
   });
 });
 
@@ -334,7 +273,7 @@ describe("rueckbauLesen", () => {
   const ID = "11111111-1111-4111-8111-111111111111";
   const gut = {
     historieIds: [ID],
-    zeilen: [{ tabelle: "einheiten", id: ID, neu: { strom_stand_aktuell: 5, strom_stand_datum: "2026-10-23" }, vorher: { strom_stand_aktuell: null, strom_stand_datum: null } }],
+    zeilen: [{ tabelle: "mietvertrag", id: ID, neu: { strom_einzug: 5 }, vorher: { strom_einzug: null } }],
     pdfPfad: `uebergabeprotokolle/${ID}/einzug-2026-10-23-1500.pdf`,
   };
 
@@ -342,10 +281,14 @@ describe("rueckbauLesen", () => {
     expect(rueckbauLesen(gut)).toEqual(gut);
   });
 
-  it("nimmt die Zählernummer der Einheit an (seit 12.11.2026), aber keine anderen Stammdaten", () => {
-    const mitNummer = { ...gut, zeilen: [{ ...gut.zeilen[0], neu: { strom_zaehler: "1 EFR21" }, vorher: { strom_zaehler: null } }] };
-    expect(rueckbauLesen(mitNummer)).toEqual(mitNummer);
-    expect(rueckbauLesen({ ...gut, zeilen: [{ ...gut.zeilen[0], neu: { zaehler: 3 }, vorher: { zaehler: 2 } }] })).toBeNull();
+  it("lässt Zeilen der Einheit aus alten Entwürfen weg — Stand und Nummer folgen in der Datenbank", () => {
+    const alt = { tabelle: "einheiten", id: ID, neu: { strom_stand_aktuell: 5, strom_zaehler: "1 EFR21" }, vorher: { strom_stand_aktuell: null, strom_zaehler: null } };
+    expect(rueckbauLesen({ ...gut, zeilen: [alt, ...gut.zeilen] })).toEqual(gut);
+  });
+
+  it("setzt die Nummer an der Ablesung nie zurück — sie würde einen berichtigten Zähler umbenennen", () => {
+    const r = { historieIds: [], zeilen: [{ tabelle: "zaehlerstand_historie", id: ID, neu: { protokoll_pfad: gut.pdfPfad }, vorher: { stand: 4, zaehler_nummer: "ALT" } }] };
+    expect(rueckbauLesen(r)?.zeilen[0].vorher).toEqual({ stand: 4 });
   });
 
   it("nimmt eine vorhandene Historienzeile mit Protokollpfad als Bedingung an", () => {
@@ -364,7 +307,7 @@ describe("rueckbauLesen", () => {
     ["Bedingung mit null", { ...gut, zeilen: [{ ...gut.zeilen[0], neu: { a: null } }] }],
     ["fremde Spalte", { ...gut, zeilen: [{ ...gut.zeilen[0], vorher: { kaltmiete: 1 } }] }],
     ["Spaltenname als Filter", { ...gut, zeilen: [{ ...gut.zeilen[0], neu: { "id.neq.0,or=(1": 1 } }] }],
-    ["unendlicher Wert", { ...gut, zeilen: [{ ...gut.zeilen[0], neu: { strom_stand_aktuell: Infinity } }] }],
+    ["unendlicher Wert", { ...gut, zeilen: [{ ...gut.zeilen[0], neu: { strom_einzug: Infinity } }] }],
   ])("verwirft %s", (_, roh) => {
     expect(rueckbauLesen(roh)).toBeNull();
   });
@@ -409,16 +352,11 @@ describe("istNetzfehler", () => {
 
 describe("Belege für den Rückbau", () => {
   const PFAD = "uebergabeprotokolle/v/a.pdf";
-  const einheit = { tabelle: "einheiten" as const, id: "e1", neu: { strom_stand_aktuell: 4711.5, strom_stand_datum: "2026-10-01" }, vorher: { strom_stand_aktuell: 4000, strom_stand_datum: "2026-04-01" } };
   const vertrag = { tabelle: "mietvertrag" as const, id: "v1", neu: { strom_auszug: 4711.5, kaltwasser_auszug: 80 }, vorher: { strom_auszug: null, kaltwasser_auszug: null } };
   const ablesung = (teil: Partial<BelegAblesungTest>): BelegAblesungTest => ({
     einheit_id: "e1", mietvertrag_id: "v2", zaehler_typ: "strom", stand: 4711.5, datum: "2026-10-01", quelle: "Übergabe (Einzug)", protokoll_pfad: "uebergabeprotokolle/v2/b.pdf", ...teil,
   });
   type BelegAblesungTest = Parameters<typeof fremdBelegt>[1][number];
-
-  it("liest aus der Einheit Zähler, Stand und Datum", () => {
-    expect(belegeFuer(einheit)).toEqual([{ einheitId: "e1", zaehlerTyp: "strom", stand: 4711.5, datum: "2026-10-01" }]);
-  });
 
   it("liest aus dem Vertrag Zähler, Stand und Übergabeart", () => {
     expect(belegeFuer(vertrag)).toEqual([
@@ -427,14 +365,11 @@ describe("Belege für den Rückbau", () => {
     ]);
   });
 
-  it("Einzug des Nachmieters am selben Tag mit denselben Ständen belegt den Stand der Einheit", () => {
-    expect(fremdBelegt(belegeFuer(einheit), [ablesung({})], PFAD)).toBe(true);
-  });
-
-  it("die eigene Ablesung belegt nichts, andere Stände oder Tage auch nicht", () => {
-    expect(fremdBelegt(belegeFuer(einheit), [ablesung({ protokoll_pfad: PFAD })], PFAD)).toBe(false);
-    expect(fremdBelegt(belegeFuer(einheit), [ablesung({ stand: 4712 })], PFAD)).toBe(false);
-    expect(fremdBelegt(belegeFuer(einheit), [ablesung({ datum: "2026-10-02" })], PFAD)).toBe(false);
+  it("die eigene Ablesung belegt nichts, andere Stände oder Verträge auch nicht", () => {
+    const eigene = { mietvertrag_id: "v1", quelle: "Übergabe (Auszug)" };
+    expect(fremdBelegt(belegeFuer(vertrag), [ablesung({ ...eigene, protokoll_pfad: PFAD })], PFAD)).toBe(false);
+    expect(fremdBelegt(belegeFuer(vertrag), [ablesung({ ...eigene, stand: 4712 })], PFAD)).toBe(false);
+    expect(fremdBelegt(belegeFuer(vertrag), [ablesung({ ...eigene, mietvertrag_id: "v2" })], PFAD)).toBe(false);
   });
 
   it("setzt nur die Spalten zurück, die keine fremde Ablesung belegt", () => {
@@ -451,21 +386,10 @@ describe("Belege für den Rückbau", () => {
     });
   });
 
-  it("lässt eine Zeile ganz stehen, wenn alle Spalten belegt sind, und nimmt Stand und Datum der Einheit gemeinsam heraus", () => {
-    expect(unbelegterRueckbau(einheit, [ablesung({})], PFAD)).toBeNull();
-    expect(unbelegterRueckbau(einheit, [], PFAD)).toBe(einheit);
-  });
-
-  it("die mit dem Stand geschriebene Zählernummer bleibt mit ihm stehen, eine allein geänderte wird zurückgesetzt", () => {
-    const mitNummer = {
-      ...einheit,
-      neu: { ...einheit.neu, strom_zaehler: "NEU-1", gas_zaehler: "NEU-2" },
-      vorher: { ...einheit.vorher, strom_zaehler: "ALT-1", gas_zaehler: null },
-    };
-    expect(unbelegterRueckbau(mitNummer, [ablesung({})], PFAD)).toEqual({
-      ...einheit, neu: { gas_zaehler: "NEU-2" }, vorher: { gas_zaehler: null },
-    });
-    expect(unbelegterRueckbau(mitNummer, [], PFAD)).toBe(mitNummer);
+  it("lässt eine Zeile ganz stehen, wenn alle Spalten belegt sind", () => {
+    const nurStrom = { ...vertrag, neu: { strom_auszug: 4711.5 }, vorher: { strom_auszug: null } };
+    expect(unbelegterRueckbau(nurStrom, [ablesung({ mietvertrag_id: "v1", quelle: "Übergabe (Auszug)" })], PFAD)).toBeNull();
+    expect(unbelegterRueckbau(nurStrom, [], PFAD)).toBe(nurStrom);
   });
 
   it("dieselbe Übergabe von einem zweiten Gerät belegt die Vertragsstände", () => {
@@ -475,12 +399,12 @@ describe("Belege für den Rückbau", () => {
   });
 
   it("eine Ablesung ohne Stand belegt keine 0", () => {
-    const null0 = { ...einheit, neu: { strom_stand_aktuell: 0, strom_stand_datum: "2026-10-01" } };
-    expect(fremdBelegt(belegeFuer(null0), [ablesung({ stand: null })], PFAD)).toBe(false);
+    const null0 = { ...vertrag, neu: { strom_auszug: 0 } };
+    expect(fremdBelegt(belegeFuer(null0), [ablesung({ mietvertrag_id: "v1", quelle: "Übergabe (Auszug)", stand: null })], PFAD)).toBe(false);
   });
 
   it("Stände als Text aus der Datenbank werden als Zahl verglichen", () => {
-    expect(fremdBelegt(belegeFuer(einheit), [ablesung({ stand: "4711.5" })], PFAD)).toBe(true);
+    expect(fremdBelegt(belegeFuer(vertrag), [ablesung({ mietvertrag_id: "v1", quelle: "Übergabe (Auszug)", stand: "4711.5" })], PFAD)).toBe(true);
   });
 });
 

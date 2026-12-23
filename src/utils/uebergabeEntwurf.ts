@@ -19,6 +19,7 @@
  */
 import { isValid, parse } from "date-fns";
 import { rueckbauLesen, ZAEHLERNUMMER_MAX, type Rueckbau, type ZaehlerEingaben } from "./uebergabeSpeicherung";
+import type { Nummernklaerung } from "./uebergabeZaehler";
 
 export interface UebergabeEingaben {
   /** yyyy-MM-dd */
@@ -32,6 +33,8 @@ export interface UebergabeEingaben {
    * Text heißt „ohne Nummer“.
    */
   zaehlernummern?: Record<string, Partial<Record<keyof ZaehlerEingaben, string>>>;
+  /** Je neuer Zählernummer die Antwort: falsch erfasst oder Zähler gewechselt (seit 23.12.2026, utils/uebergabeZaehler.ts) */
+  zaehlerklaerung?: Record<string, Partial<Record<keyof ZaehlerEingaben, Nummernklaerung>>>;
   notizen: string;
   notizenFotos: string[];
   unterschriftVermieter: string | null;
@@ -181,6 +184,24 @@ export function entwurfLesen(
     if (Object.keys(je).length > 0) nummernEintraege.push([id, je]);
   }
   const zaehlernummern = Object.fromEntries(nummernEintraege);
+  const klaerungRoh = objekt(r.zaehlerklaerung);
+  const zaehlerklaerung = Object.fromEntries(
+    vertragIds.flatMap((id) => {
+      const k = Object.prototype.hasOwnProperty.call(klaerungRoh, id) ? objekt(klaerungRoh[id]) : {};
+      const je = ZAEHLER.flatMap((t) => {
+        const e = objekt(k[t]);
+        if (e.art !== "berichtigung" && e.art !== "wechsel") return [];
+        const datum = text(e.datum);
+        return [[t, {
+          art: e.art,
+          datum: /^\d{4}-\d{2}-\d{2}$/.test(datum) ? datum : "",
+          ausbaustand: text(e.ausbaustand).slice(0, 20),
+          einbaustand: text(e.einbaustand).slice(0, 20),
+        } satisfies Nummernklaerung] as const];
+      });
+      return je.length > 0 ? [[id, Object.fromEntries(je)] as const] : [];
+    })
+  );
   const emailsRoh = objekt(r.mieterEmails);
   const mieterEmails: Record<string, string> = {};
   for (const [id, mail] of Object.entries(emailsRoh)) {
@@ -213,6 +234,7 @@ export function entwurfLesen(
     zaehlerstaende,
     zaehlerfotos,
     ...(Object.keys(zaehlernummern).length > 0 ? { zaehlernummern } : {}),
+    ...(Object.keys(zaehlerklaerung).length > 0 ? { zaehlerklaerung } : {}),
     notizen: text(r.notizen),
     notizenFotos: textListe(r.notizenFotos),
     unterschriftVermieter: unterschrift(r.unterschriftVermieter),

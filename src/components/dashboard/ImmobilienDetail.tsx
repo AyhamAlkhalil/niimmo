@@ -16,6 +16,8 @@ import { ZaehlerartenAuswahl } from "@/components/dashboard/ZaehlerartenAuswahl"
 import { ablesungAktion, ablesungHinweis } from "@/utils/zaehlerAblesung";
 import { zaehlerstandAnzeige } from "@/utils/zaehlerstandUtils";
 import { ablesungSpeichern, zaehlerAnsichtenAktualisieren } from "@/lib/zaehlerAblesung";
+import { zaehlerFehlerText } from "@/lib/zaehler";
+import { ZaehlerNummerFeld } from "@/components/dashboard/zaehler/ZaehlerNummerFeld";
 import { useEditableField } from "@/hooks/useEditableField";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
@@ -438,11 +440,14 @@ export const ImmobilienDetail = ({
                             <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
                             {isEditing ? (
                               <div className="flex-1 flex flex-col gap-1">
-                                <Input
-                                  placeholder="Zählernr."
-                                  defaultValue={meterValues[`${key}_zaehler`] ?? zaehlerVal}
-                                  onChange={(e) => setMeterValues(prev => ({ ...prev, [`${key}_zaehler`]: e.target.value }))}
-                                  className="h-7 text-xs"
+                                <ZaehlerNummerFeld
+                                  ort={{ immobilieId }}
+                                  typ={key}
+                                  nummer={zaehlerVal}
+                                  wert={meterValues[`${key}_zaehler`] ?? ''}
+                                  onChange={(wert) => setMeterValues(prev => ({ ...prev, [`${key}_zaehler`]: wert }))}
+                                  onGeaendert={() => setEditingMeter(null)}
+                                  className="h-7 px-2 text-xs"
                                 />
                                 <div className="flex gap-1">
                                   <Input
@@ -490,8 +495,8 @@ export const ImmobilienDetail = ({
                                       if (hinweis) toast.info('Gespeichert', { description: hinweis });
                                       else toast.success('Gespeichert');
                                       setEditingMeter(null);
-                                    } catch {
-                                      toast.error('Fehler beim Speichern');
+                                    } catch (fehler) {
+                                      toast.error(zaehlerFehlerText(fehler, 'Fehler beim Speichern'));
                                     }
                                   }}>
                                     <Check className="h-3 w-3 text-green-600" />

@@ -32,6 +32,9 @@ import { getLaufenderVertrag } from "@/utils/contractUtils";
 import { parseZaehlerstand, zaehlerstandAnzeige } from "@/utils/zaehlerstandUtils";
 import { ablesungAktion, ablesungHinweis } from "@/utils/zaehlerAblesung";
 import { ablesungSpeichern, zaehlerAnsichtenAktualisieren } from "@/lib/zaehlerAblesung";
+import { zaehlerFehlerText } from "@/lib/zaehler";
+import { zaehlernummerEnthaelt } from "@/utils/zaehler";
+import { ZaehlerNummerFeld } from "@/components/dashboard/zaehler/ZaehlerNummerFeld";
 
 interface ZaehlerVerwaltungProps {
   onBack: () => void;
@@ -241,7 +244,7 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
 
     setSavingUnit(true);
     try {
-      // Erst die Nummer: Eine Ablesung nach einem Zählertausch gehört zur neuen
+      // Nur bei einem Platz ohne Nummer; eine vorhandene ändert der Dialog (ZaehlerNummerFeld)
       if (Object.keys(nummern).length > 0) await updateUnitMutation.mutateAsync({ einheitId: einheit.id, updates: nummern });
       const hinweise: string[] = [];
       for (const p of ablesungen) {
@@ -252,8 +255,8 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
       cancelEditUnit();
       if (hinweise.length > 0) toast.info('Zählerstände gespeichert', { description: hinweise.join(' ') });
       else toast.success('Zählerstände gespeichert');
-    } catch {
-      toast.error('Fehler beim Speichern');
+    } catch (fehler) {
+      toast.error(zaehlerFehlerText(fehler, 'Fehler beim Speichern'));
     } finally {
       setSavingUnit(false);
     }
@@ -337,8 +340,8 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
       cancelEditProperty();
       if (hinweise.length > 0) toast.info('Hausanschlusszähler gespeichert', { description: hinweise.join(' ') });
       else toast.success('Hausanschlusszähler gespeichert');
-    } catch {
-      toast.error('Fehler beim Speichern');
+    } catch (fehler) {
+      toast.error(zaehlerFehlerText(fehler, 'Fehler beim Speichern'));
     } finally {
       setSavingProperty(false);
     }
@@ -391,16 +394,11 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
   const getPropertyMeterTypes = (immobilie: any) => hausanschlussZaehlerarten(immobilie);
   const getUnitMeterTypes = (immobilie: any): UnitType[] => einheitZaehlerarten(immobilie);
 
-  const matchesSearch = (value: string | null | undefined) => {
-    if (!searchTerm || !value) return false;
-    return value.toLowerCase().replace(/\s+/g, '').includes(searchTerm.toLowerCase().replace(/\s+/g, ''));
-  };
+  const matchesSearch = (value: string | null | undefined) => zaehlernummerEnthaelt(value, searchTerm);
 
   const filteredImmobilien = immobilien?.filter(i => {
     if (!searchTerm) return true;
-    const norm = (v: string) => v.toLowerCase().replace(/\s+/g, '');
-    const s = norm(searchTerm);
-    const match = (v: string | null | undefined) => !!v && norm(v).includes(s);
+    const match = (v: string | null | undefined) => zaehlernummerEnthaelt(v, searchTerm);
     if (match(i.name) || match(i.adresse)) return true;
     if (match(i.allgemein_strom_zaehler) || match(i.allgemein_gas_zaehler) || match(i.allgemein_wasser_zaehler) ||
         match(i.allgemein_strom_zaehler_2) || match(i.allgemein_gas_zaehler_2) || match(i.allgemein_wasser_zaehler_2))
@@ -587,10 +585,13 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
                                         </div>
                                         {isEditingProp ? (
                                           <div className="space-y-0.5">
-                                            <Input
-                                              placeholder="Zähler-Nr."
-                                              value={propertyDraft[`${draftKey}_zaehler`] ?? ''}
-                                              onChange={(e) => setPropertyDraft(prev => ({ ...prev, [`${draftKey}_zaehler`]: e.target.value }))}
+                                            <ZaehlerNummerFeld
+                                              ort={{ immobilieId: immobilie.id }}
+                                              typ={draftKey}
+                                              nummer={dbZ}
+                                              wert={propertyDraft[`${draftKey}_zaehler`] ?? ''}
+                                              onChange={(wert) => setPropertyDraft(prev => ({ ...prev, [`${draftKey}_zaehler`]: wert }))}
+                                              onGeaendert={cancelEditProperty}
                                               className={`h-6 text-xs px-1.5${matchesSearch(dbZ) ? ' ring-2 ring-red-500' : ''}`}
                                             />
                                             <Input
@@ -686,10 +687,13 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
                                         <TableCell key={type} className="py-1.5">
                                           {isEditingUnit ? (
                                             <div className="flex flex-col gap-0.5">
-                                              <Input
-                                                placeholder="Nr."
-                                                value={unitDraft[`${type}_zaehler`] ?? ''}
-                                                onChange={(e) => setUnitDraft(prev => ({ ...prev, [`${type}_zaehler`]: e.target.value }))}
+                                              <ZaehlerNummerFeld
+                                                ort={{ einheitId: einheit.id }}
+                                                typ={type}
+                                                nummer={currentZaehler}
+                                                wert={unitDraft[`${type}_zaehler`] ?? ''}
+                                                onChange={(wert) => setUnitDraft(prev => ({ ...prev, [`${type}_zaehler`]: wert }))}
+                                                onGeaendert={cancelEditUnit}
                                                 className={`h-6 text-xs px-1.5${matchesSearch(currentZaehler) ? ' ring-2 ring-red-500' : ''}`}
                                               />
                                               <Input

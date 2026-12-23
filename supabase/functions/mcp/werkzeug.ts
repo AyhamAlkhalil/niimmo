@@ -127,7 +127,8 @@ export interface DbFehler {
  */
 export function schreibfehler(fehler: DbFehler, was: string): Fachfehler {
   console.error(`[mcp] ${was}:`, fehler.code ?? '', fehler.message);
-  if (fehler.code === 'P0001' && !fehler.hint) return new Fachfehler(fehler.message);
+  // Zähler (Migration 20261223180000) sagen im Text, was zu tun ist; der Code ist dort nur für die App
+  if (fehler.code === 'P0001' && (!fehler.hint || fehler.hint.startsWith('ZAEHLER_'))) return new Fachfehler(fehler.message);
   if (fehler.code === '23505') return new Fachfehler(`${was}: Ein solcher Eintrag besteht schon.`);
   if (fehler.code === '23514' || fehler.code === '23502') return new Fachfehler(`${was}: Die Werte verletzen eine Regel der Datenbank.`);
   if (fehler.code === '23503') return new Fachfehler(`${was}: Ein verknüpfter Datensatz fehlt oder hängt noch an anderen Daten.`);

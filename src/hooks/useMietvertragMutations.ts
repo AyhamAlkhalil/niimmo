@@ -3,23 +3,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useActivityLog } from "@/hooks/useActivityLog";
-import { format } from "date-fns";
 import { erhoehungsMeldung, mieterhoehungAlsVorgangAnlegen } from "@/utils/mieterhoehungVorgang";
 import { vereinbarteMieterhoehungKey } from "@/hooks/useVereinbarteMieterhoehung";
 import { getVertragsende, istVergangenerTag, mietendeFelder, statusNachMietende } from "@/utils/contractUtils";
-import {
-  VERTRAG_ZAEHLER_FELDER,
-  geaenderteZaehlernummern,
-  geaenderteZaehlerstaende,
-  istVertragZaehlerFeld,
-  zaehlerFeldBezeichnung,
-  zaehlerstandHistorienZeilen,
-  type VertragDatumsangaben,
-  type VertragZaehlerEinheit,
-  type ZaehlerstandAenderungen,
-  geleerteZaehlerstaende,
-} from "@/utils/vertragZaehlerstaende";
-import { zaehlerAnsichtenAktualisieren } from "@/lib/zaehlerAblesung";
 import { geaenderteKaution, kautionFeldBezeichnung, leseKautionsbetrag } from "@/utils/vertragKaution";
 import { geaenderteMietbetraege, mietFeldBezeichnung, mietfeldVorbelegung } from "@/utils/vertragMiete";
 import { EURO_BETRAG_HINWEIS, leseEuroBetrag } from "@/utils/euroBetrag";
@@ -49,8 +35,6 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
   // Per-field editing state
   const [editingKaution, setEditingKaution] = useState<'soll' | 'ist' | null>(null);
   const [editingMietvertrag, setEditingMietvertrag] = useState<'kaltmiete' | 'betriebskosten' | 'ruecklastschrift_gebuehr' | 'start_datum' | 'ende_datum' | 'anzahl_personen' | 'mahnstufe' | null>(null);
-  const [editingMeter, setEditingMeter] = useState<string | null>(null);
-  const [editingMeterNumber, setEditingMeterNumber] = useState<string | null>(null);
 
   // Global edit mode state
   const [isGlobalEditMode, setIsGlobalEditMode] = useState(false);
@@ -387,118 +371,6 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
     }
   };
 
-  // Historienzeilen zu geänderten Zählerständen. Liefert false, wenn das Einfügen scheiterte --
-  // der Vertrag ist dann schon gespeichert, nur die Historie fehlt. Der Aufrufer meldet das im
-  // Abschluss-Toast, weil die App nur einen Toast zugleich zeigt (TOAST_LIMIT = 1).
-  const schreibeZaehlerHistorie = async (
-    aenderungen: ZaehlerstandAenderungen,
-    vertragNachher: VertragDatumsangaben | null,
-    einheitNachher: VertragZaehlerEinheit | null = einheitData
-  ): Promise<boolean> => {
-    if (!einheitNachher?.id) return true;
-    // Geleerte Stände: die Ablesung dieses Vertrags entfernen (geleerteZaehlerstaende, 26.11.2026)
-    for (const geleert of geleerteZaehlerstaende(aenderungen)) {
-      const { error: loeschFehler } = await supabase
-        .from('zaehlerstand_historie')
-        .delete()
-        .eq('einheit_id', einheitNachher.id)
-        .eq('zaehler_typ', geleert.zaehler_typ)
-        .eq('quelle', geleert.quelle)
-        .eq('mietvertrag_id', vertragId);
-      if (loeschFehler) return false;
-    }
-    const zeilen = zaehlerstandHistorienZeilen(aenderungen, vertragNachher, einheitNachher, format(new Date(), 'yyyy-MM-dd'), vertragId);
-    // Die Zählerliste zeigt die jüngste Ablesung; die Datenbank zieht sie nach (Migration 20261126100000)
-    if (zeilen.length === 0) {
-      await zaehlerAnsichtenAktualisieren(queryClient);
-      return true;
-    }
-    // Eine zweite Korrektur desselben Felds aktualisiert ihre Zeile: Zwei Zeilen
-    // am selben Tag machten es zum Zufall, welche die Übergabe als Vergleich nimmt
-    for (const zeile of zeilen) {
-      const { data: vorhanden, error: leseFehler } = await supabase
-        .from('zaehlerstand_historie')
-        .select('id')
-        .eq('einheit_id', zeile.einheit_id)
-        .eq('zaehler_typ', zeile.zaehler_typ)
-        .eq('quelle', zeile.quelle)
-        .eq('datum', zeile.datum)
-        .eq('mietvertrag_id', vertragId)
-        .limit(1);
-      if (leseFehler) return false;
-      const { error: histError } = vorhanden && vorhanden.length > 0
-        ? await supabase
-            .from('zaehlerstand_historie')
-            // Eine fehlende Nummer an der Einheit löscht nicht die der Zeile
-            .update(zeile.zaehler_nummer ? { stand: zeile.stand, zaehler_nummer: zeile.zaehler_nummer } : { stand: zeile.stand })
-            .eq('id', vorhanden[0].id)
-        : await supabase.from('zaehlerstand_historie').insert(zeile);
-      if (histError) return false;
-    }
-    await zaehlerAnsichtenAktualisieren(queryClient);
-    return true;
-  };
-
-  const HISTORIE_FEHLT_TOAST = {
-    title: "Gespeichert, Historie unvollständig",
-    description: "Die Änderungen sind gespeichert, die Zählerhistorie konnte aber nicht ergänzt werden.",
-    variant: "destructive" as const,
-  };
-
-  const handleEditMeter = async (field: string, value: string) => {
-    try {
-      // Leer heißt „nicht erfasst" (null), nicht 0 -- bis 23.10.2026 wurde jeder Stand
-      // mit parseFloat gelesen und landete samt Historienzeile vom heutigen Tag im Vertrag.
-      const { aenderungen, ungueltig } = geaenderteZaehlerstaende(vertrag, { [field]: value });
-      if (!istVertragZaehlerFeld(field) || ungueltig.length > 0) {
-        toast({ title: "Fehler", description: "Bitte geben Sie einen gültigen Zählerstand ein oder leeren Sie das Feld.", variant: "destructive" });
-        return;
-      }
-      if (!(field in aenderungen)) {
-        setEditingMeter(null);
-        return;
-      }
-      const neuerStand = aenderungen[field] ?? null;
-      const { error } = await supabase.from('mietvertrag').update({ [field]: neuerStand }).eq('id', vertragId);
-      if (error) throw error;
-
-      const historieOk = await schreibeZaehlerHistorie(aenderungen, vertrag);
-
-      toast(historieOk
-        ? { title: "Aktualisiert", description: neuerStand === null ? "Zählerstand wurde entfernt." : "Zählerstand wurde erfolgreich aktualisiert." }
-        : HISTORIE_FEHLT_TOAST);
-      setEditingMeter(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', vertragId] }),
-        invalidateObjektansicht(),
-      ]);
-    } catch (error) {
-      toast({ title: "Fehler", description: "Zählerstand konnte nicht aktualisiert werden.", variant: "destructive" });
-    }
-  };
-
-  const handleEditMeterNumber = async (field: string, value: string) => {
-    try {
-      if (!einheitData?.id) {
-        toast({ title: "Fehler", description: "Einheit nicht gefunden.", variant: "destructive" });
-        return;
-      }
-      // Leer heißt „nicht gesetzt" (null), nicht ''
-      const { error } = await supabase.from('einheiten').update({ [field]: value.trim() || null }).eq('id', einheitData.id);
-      if (error) throw error;
-      toast({ title: "Aktualisiert", description: "Zählernummer wurde erfolgreich aktualisiert." });
-      setEditingMeterNumber(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['mietvertrag-detail', vertragId] }),
-        queryClient.invalidateQueries({ queryKey: ['einheit-detail', einheitData.id] }),
-        invalidateObjektansicht(),
-        queryClient.invalidateQueries({ queryKey: ['einheiten'] }),
-      ]);
-    } catch (error) {
-      toast({ title: "Fehler", description: "Zählernummer konnte nicht aktualisiert werden.", variant: "destructive" });
-    }
-  };
-
   const handleTerminationSuccess = () => {
     setShowTerminationDialog(false);
     invalidateAll();
@@ -522,16 +394,7 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
       kaution_betrag: vertrag?.kaution_betrag ?? null,
       kaution_ist_grundwert: (vertrag as { kaution_ist_grundwert?: number | null } | undefined)?.kaution_ist_grundwert ?? null,
     };
-    // Zählerstände mit dem geladenen Wert vorbelegen, leer bleibt null. Bis 23.10.2026 stand
-    // hier `|| 0` -- jeder leere Stand wurde beim nächsten Speichern zu 0 (535 Historienzeilen).
-    VERTRAG_ZAEHLER_FELDER.forEach((feld) => {
-      initialValues[feld] = vertrag?.[feld] ?? null;
-    });
     if (einheitData) {
-      initialValues.kaltwasser_zaehler = einheitData.kaltwasser_zaehler || '';
-      initialValues.warmwasser_zaehler = einheitData.warmwasser_zaehler || '';
-      initialValues.strom_zaehler = einheitData.strom_zaehler || '';
-      initialValues.gas_zaehler = einheitData.gas_zaehler || '';
       initialValues.qm = einheitData.qm ?? null;
       initialValues.soll_miete = einheitData.soll_miete ?? null;
     }
@@ -582,13 +445,8 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
         return;
       }
 
-      // Nur Zählerstände, die sich gegenüber dem geladenen Vertrag geändert haben
-      const zaehler = geaenderteZaehlerstaende(vertrag, editedValues);
-      if (zaehler.ungueltig.length > 0) {
-        toast({ title: "Ungültiger Zählerstand", description: `Bitte prüfen: ${zaehler.ungueltig.map(zaehlerFeldBezeichnung).join(', ')}. Gültige Zahl eintragen oder Feld leeren.`, variant: "destructive" });
-        return;
-      }
-      // Ebenso die Kaution: nur geänderte Felder, leer bleibt null
+      // Zählerstände und -nummern haben seit dem 23.12.2026 eigene Dialoge (Ablesetag, Zähler, Wechsel)
+      // Kaution: nur geänderte Felder, leer bleibt null
       const kaution = geaenderteKaution(vertrag, editedValues);
       if (kaution.ungueltig.length > 0) {
         toast({ title: "Ungültige Kaution", description: `Bitte prüfen: ${kaution.ungueltig.map(kautionFeldBezeichnung).join(', ')}. Gültigen Betrag eintragen oder Feld leeren.`, variant: "destructive" });
@@ -648,7 +506,7 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
           mietvertragUpdates[field] = editedValues[field];
         }
       });
-      Object.assign(mietvertragUpdates, zaehler.aenderungen, kaution.aenderungen, miete.aenderungen);
+      Object.assign(mietvertragUpdates, kaution.aenderungen, miete.aenderungen);
 
       const weiter = async () => {
         // Check if kaltmiete changed
@@ -689,11 +547,8 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
         vormonateAnpassen.current = true;
       }
 
-      // Zählernummern nur, wenn geändert -- bis 26.10.2026 wurde jede fehlende Nummer als '' zurückgeschrieben.
-      // Die Einheit vor der Historie: Scheitert sie, steht keine Zeile mit einer Nummer, die die Einheit nicht hat.
-      const nummern = geaenderteZaehlernummern(einheitData, editedValues);
       if (einheitData) {
-        const einheitUpdates: Partial<Einheit> = { ...nummern };
+        const einheitUpdates: Partial<Einheit> = {};
         if (editedValues.qm !== undefined) einheitUpdates.qm = editedValues.qm as number | null;
         // Geprüft in handleSaveGlobalEdit; ein unlesbarer Wert wird nie geschrieben
         const sollMiete = editedValues.soll_miete !== undefined ? leseEuroBetrag(editedValues.soll_miete) : undefined;
@@ -703,15 +558,6 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
           if (error) throw error;
         }
       }
-
-      // Historie nur für die geänderten Zählerstände (mietvertragUpdates enthält seit 23.10.2026
-      // keine unveränderten mehr). Datum nach dem gespeicherten Stand, falls Beginn/Ende mitgeändert wurden;
-      // die Nummer nach der gespeicherten Einheit, damit ein Zählertausch die neue Nummer bekommt.
-      const historieOk = await schreibeZaehlerHistorie(
-        mietvertragUpdates,
-        { ...vertrag, ...mietvertragUpdates },
-        einheitData ? { ...einheitData, ...nummern } : null
-      );
 
       // Update mieter data
       if (mieter) {
@@ -753,7 +599,7 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
       ]);
 
       // Eine Mieterhöhung speichert seit dem 29.10.2026 mieterhoehungVereinbaren als Vorgang, nicht diese Funktion
-      toast(historieOk ? { title: "Erfolgreich gespeichert", description: "Alle Änderungen wurden übernommen." } : HISTORIE_FEHLT_TOAST);
+      toast({ title: "Erfolgreich gespeichert", description: "Alle Änderungen wurden übernommen." });
 
       const mieterNameGlobal = mieter?.map(m => `${m.vorname} ${m.nachname}`.trim()).join(', ') || undefined;
       const feldLabels: Record<string, string> = {
@@ -764,7 +610,7 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
       };
       const lesbareFelder = Object.keys(mietvertragUpdates)
         .filter(f => f !== 'letzte_mieterhoehung_am' && f !== 'status')
-        .map(f => (istVertragZaehlerFeld(f) ? zaehlerFeldBezeichnung(f) : feldLabels[f] ?? f));
+        .map(f => feldLabels[f] ?? f);
       logActivity(
         'mietvertrag_geaendert',
         'mietvertrag',
@@ -795,8 +641,6 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
     // Per-field editing
     editingKaution, setEditingKaution,
     editingMietvertrag, setEditingMietvertrag,
-    editingMeter, setEditingMeter,
-    editingMeterNumber, setEditingMeterNumber,
 
     // Global edit
     isGlobalEditMode, editedValues,
@@ -806,8 +650,6 @@ export function useMietvertragMutations({ vertragId, vertrag, einheitData, miete
     // Mutations
     handleEditMietvertrag,
     handleEditKaution,
-    handleEditMeter,
-    handleEditMeterNumber,
     handleTerminationSuccess,
 
     // Rent increase confirmation

@@ -72,11 +72,7 @@ import {
   vertragsStaende,
   historieEintraege,
   historieAufteilen,
-  einheitAenderungen,
   effektiveZaehlernummer,
-  nummerFuerStammdaten,
-  nummernAbgleichen,
-  standFilter,
   fehlendeDokumente,
   LEERE_ZAEHLER,
   istNetzfehler,
@@ -90,7 +86,18 @@ import {
   type HistorieHerkunft,
   type Rueckbau,
 } from "@/utils/uebergabeSpeicherung";
-import type { Tables, TablesUpdate } from "@/integrations/supabase/types";
+import {
+  nummernlage,
+  nummernschritt,
+  vergleichbareAblesungen,
+  zaehlerplatz,
+  type Nummernklaerung,
+  type Nummernlage,
+  type Zaehlerplatz,
+} from "@/utils/uebergabeZaehler";
+import { ablesungAnlass, type Zaehler } from "@/utils/zaehler";
+import { ladeZaehler, zaehlerFehlerText, zaehlernummerKorrigieren, zaehlerWechseln, type AblesungMitBeleg } from "@/lib/zaehler";
+import type { TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
 import {
   browserAblage,
   entwurfSchluessel,
@@ -128,7 +135,6 @@ import {
   vergleichsAblesungen,
   vorschlagDatum,
   zaehlerHinweise,
-  zaehlernummerHinweis,
   type Referenzstand,
   type UebergabeSchritt,
   type ZaehlerTyp,
@@ -181,23 +187,21 @@ interface MeterPhotosPerContract {
   };
 }
 
-/** Zählernummern und Einzugsstände je Vertrag — für Vergleich und Protokoll */
-interface VertragsZaehler {
-  start: string | null;
-  /** aus den Stammdaten der Einheit; in der Übergabe änderbar (zaehlernummernPerContract) */
-  nummern: Partial<Record<MeterTyp, string | null>>;
-  /** Datum des aktuellen Stands an der Einheit — ein späteres lässt die Stammdaten unverändert */
-  standDatum: Partial<Record<MeterTyp, string | null>>;
-  einzug: Partial<Record<MeterTyp, number | null>>;
-}
+/** Einzugsstände je Vertrag — für den Vergleich beim Auszug, wenn es dazu keine Ablesung gibt */
+type Einzugsstaende = Partial<Record<MeterTyp, number | null>>;
 
-interface Ablesung {
+/** Schon vorhandene Ablesung derselben Übergabe, mit den Werten für den Rückbau */
+interface VorhandeneAblesung {
+  id: string;
   einheit_id: string;
   zaehler_typ: string;
   stand: number | null;
-  datum: string | null;
-  quelle: string | null;
   mietvertrag_id: string | null;
+  zaehler_id: string;
+  protokoll_pfad: string | null;
+  foto_pfad: string | null;
+  erfassung: string | null;
+  erkannter_stand: number | null;
 }
 
 /**
@@ -310,6 +314,10 @@ export const UebergabeDialog = ({
       aktiv = false;
     };
   }, [objektIdsSchluessel]);
+  // Antwort auf „Nummer ist neu“: falsch erfasst oder Zähler gewechselt (seit 23.12.2026, utils/uebergabeZaehler.ts)
+  const [zaehlerklaerung, setZaehlerklaerung] = useState<Record<string, Partial<Record<MeterTyp, Nummernklaerung>>>>(
+    () => geladenerEntwurf?.zaehlerklaerung ?? {}
+  );
   // In der Übergabe eingetragene oder geänderte Zählernummern (seit 12.11.2026). Nur die
   // geänderten stehen hier; sonst gilt die aus den Stammdaten. So schreibt das bloße Öffnen
   // nichts in den Entwurf, auch wenn die Stammdaten erst danach geladen sind.
@@ -486,8 +494,28 @@ export const UebergabeDialog = ({
   const nachsendeLaufRef = useRef<Promise<string | null> | null>(null);
 
   // Zählernummern, Einzugsstände und Ablesungen für den Vergleich
-  const [vertragsZaehler, setVertragsZaehler] = useState<Record<string, VertragsZaehler>>({});
-  const [ablesungen, setAblesungen] = useState<Ablesung[]>([]);
+  const [einzugsstaende, setEinzugsstaende] = useState<Record<string, Einzugsstaende>>({});
+  const [zaehlerListe, setZaehlerListe] = useState<Zaehler[]>([]);
+  const [ablesungen, setAblesungen] = useState<AblesungMitBeleg[]>([]);
+  const uebergabeTag = uebergabeDatum ? format(uebergabeDatum, "yyyy-MM-dd") : null;
+  /** Je Vertrag und Zählerart die Zähler der Einheit und der am Übergabetag eingebaute */
+  const zaehlerplaetze = useMemo(
+    () =>
+      Object.fromEntries(
+        contracts.map((c) => [
+          c.id,
+          Object.fromEntries(METER_TYPEN.map((typ) => [typ, zaehlerplatz(c.einheit.id, ZAEHLER_DB_TYP[typ], zaehlerListe, ablesungen, uebergabeTag)])),
+        ])
+      ) as Record<string, Record<MeterTyp, Zaehlerplatz>>,
+    [contracts, zaehlerListe, ablesungen, uebergabeTag]
+  );
+  /** Eingetragene Nummer, sonst undefined: Dann gilt die des eingebauten Zählers */
+  const nummerEingabe = (contractId: string, typ: MeterTyp): string | undefined => zaehlernummernPerContract[contractId]?.[typ];
+  const stammNummer = (contractId: string, typ: MeterTyp): string | null => zaehlerplaetze[contractId]?.[typ]?.amTag?.nummer ?? null;
+  // Nummern, wie sie im Protokoll stehen — als Text, damit ein Neuladen derselben Zähler die Vorschau nicht verwirft
+  const gedruckteNummern = JSON.stringify(
+    contracts.map((c) => METER_TYPEN.map((typ) => effektiveZaehlernummer(nummerEingabe(c.id, typ), stammNummer(c.id, typ))))
+  );
   // Nummern und Vergleichsstände geladen (oder gescheitert) — sonst füllten sie die Felder unter dem Finger
   const [zaehlerDatenFertig, setZaehlerDatenFertig] = useState(false);
   const [zaehlerWartezeitUm, setZaehlerWartezeitUm] = useState(false);
@@ -559,13 +587,12 @@ export const UebergabeDialog = ({
         notizenPhotos,
         vermieterSignature,
         mieterSignature,
-        vertragsZaehler,
-        zaehlernummernPerContract,
+        gedruckteNummern,
         !isEinzug && anschriftBegonnen(neueAnschrift) ? neueAnschrift : null,
       ]),
     [uebergabeDatum, schluesselHaustuer, schluesselWohnung, schluesselBriefkasten, schluesselKeller,
-      zaehlerstaendePerContract, meterPhotosPerContract, protokollNotizen, notizenPhotos, vermieterSignature, mieterSignature, vertragsZaehler,
-      zaehlernummernPerContract, isEinzug, neueAnschrift]
+      zaehlerstaendePerContract, meterPhotosPerContract, protokollNotizen, notizenPhotos, vermieterSignature, mieterSignature, gedruckteNummern,
+      isEinzug, neueAnschrift]
   );
 
   const eingaben = useMemo<UebergabeEingaben>(
@@ -575,6 +602,7 @@ export const UebergabeDialog = ({
       zaehlerstaende: zaehlerstaendePerContract,
       zaehlerfotos: meterPhotosPerContract,
       ...(Object.values(zaehlernummernPerContract).some((n) => Object.keys(n).length > 0) ? { zaehlernummern: zaehlernummernPerContract } : {}),
+      ...(Object.values(zaehlerklaerung).some((n) => Object.keys(n).length > 0) ? { zaehlerklaerung } : {}),
       notizen: protokollNotizen,
       notizenFotos: notizenPhotos,
       unterschriftVermieter: vermieterSignature,
@@ -586,7 +614,7 @@ export const UebergabeDialog = ({
       ...(offenerRueckbau ? { offenerRueckbau } : {}),
     }),
     [uebergabeDatum, schluesselHaustuer, schluesselWohnung, schluesselBriefkasten, schluesselKeller, zaehlerstaendePerContract,
-      meterPhotosPerContract, zaehlernummernPerContract, protokollNotizen, notizenPhotos, vermieterSignature, mieterSignature, versorgerSelected,
+      meterPhotosPerContract, zaehlernummernPerContract, zaehlerklaerung, protokollNotizen, notizenPhotos, vermieterSignature, mieterSignature, versorgerSelected,
       mieterEmails, neueAnschrift, isEinzug, schritt, offenerRueckbau]
   );
   const ungespeicherteEingaben = !isSaved && (hatEingaben(eingaben) || fotosLaden);
@@ -772,6 +800,8 @@ export const UebergabeDialog = ({
   // fehlten dann einfach, als gäbe es sie nicht.
   const [ladeFehler, setLadeFehler] = useState({ mieter: false, versorger: false, zaehler: false });
   const [ladeVersuch, setLadeVersuch] = useState(0);
+  /** Hat dieser Lauf schon Nummern oder einen Zählerwechsel gespeichert? Dann nach einem Fehler neu laden */
+  const neuLadenNachFehlerRef = useRef(false);
   const ladeFehlerRef = useRef(false);
   ladeFehlerRef.current = ladeFehler.mieter || ladeFehler.versorger || ladeFehler.zaehler;
   const eingabenRef = useRef(eingaben);
@@ -862,44 +892,22 @@ export const UebergabeDialog = ({
   // Zählernummern, Einzugsstände und bisherige Ablesungen: zeigen vor Ort, welcher
   // Zähler gemeint ist, und machen Tippfehler sichtbar, bevor sie im Protokoll stehen
   useEffect(() => {
-    const ladeZaehler = async () => {
+    const ladeZaehlerdaten = async () => {
       if (vertragIds.length === 0) return;
       const { data, error } = await supabase
         .from("mietvertrag")
-        // Ein einziges Literal: Aus verketteten Teilen leitet supabase-js keine Typen mehr ab
-        .select("id, start_datum, strom_einzug, gas_einzug, kaltwasser_einzug, warmwasser_einzug, einheiten(strom_zaehler, gas_zaehler, kaltwasser_zaehler, warmwasser_zaehler, strom_stand_datum, gas_stand_datum, kaltwasser_stand_datum, warmwasser_stand_datum)")
+        .select("id, strom_einzug, gas_einzug, kaltwasser_einzug, warmwasser_einzug")
         .in("id", vertragIds);
       if (error) throw error;
-      const neu: Record<string, VertragsZaehler> = {};
-      for (const v of data ?? []) {
-        const e = (Array.isArray(v.einheiten) ? v.einheiten[0] : v.einheiten) as
-          | {
-              strom_zaehler: string | null; gas_zaehler: string | null; kaltwasser_zaehler: string | null; warmwasser_zaehler: string | null;
-              strom_stand_datum: string | null; gas_stand_datum: string | null; kaltwasser_stand_datum: string | null; warmwasser_stand_datum: string | null;
-            }
-          | null;
-        neu[v.id] = {
-          start: v.start_datum ?? null,
-          nummern: { strom: e?.strom_zaehler, gas: e?.gas_zaehler, wasser: e?.kaltwasser_zaehler, warmwasser: e?.warmwasser_zaehler },
-          standDatum: { strom: e?.strom_stand_datum, gas: e?.gas_stand_datum, wasser: e?.kaltwasser_stand_datum, warmwasser: e?.warmwasser_stand_datum },
-          einzug: { strom: v.strom_einzug, gas: v.gas_einzug, wasser: v.kaltwasser_einzug, warmwasser: v.warmwasser_einzug },
-        };
-      }
+      const neu: Record<string, Einzugsstaende> = {};
+      for (const v of data ?? []) neu[v.id] = { strom: v.strom_einzug, gas: v.gas_einzug, wasser: v.kaltwasser_einzug, warmwasser: v.warmwasser_einzug };
       const einheitIds = [...new Set(contracts.map((c) => c.einheit.id).filter(Boolean))];
-      const liste = einheitIds.length
-        ? await alleSeiten<Ablesung>((von, bis, mitZaehlung) =>
-            supabase
-              .from("zaehlerstand_historie")
-              .select("einheit_id, zaehler_typ, stand, datum, quelle, mietvertrag_id", { count: mitZaehlung ? "exact" : undefined })
-              .in("einheit_id", einheitIds)
-              .order("id")
-              .range(von, bis)
-          )
-        : [];
-      setVertragsZaehler(neu);
-      setAblesungen(liste);
+      const jeEinheit = await Promise.all(einheitIds.map((einheitId) => ladeZaehler({ einheitId })));
+      setEinzugsstaende(neu);
+      setZaehlerListe(jeEinheit.flatMap((e) => e.zaehler));
+      setAblesungen(jeEinheit.flatMap((e) => e.ablesungen));
     };
-    ladeZaehler()
+    ladeZaehlerdaten()
       .then(() => fehlerSetzen("zaehler", false))
       .catch(() => fehlerSetzen("zaehler", true))
       .finally(() => setZaehlerDatenFertig(true));
@@ -926,9 +934,6 @@ export const UebergabeDialog = ({
     }));
   };
 
-  /** Eingetragene Nummer, sonst undefined: Dann gilt die aus den Stammdaten */
-  const nummerEingabe = (contractId: string, typ: MeterTyp): string | undefined => zaehlernummernPerContract[contractId]?.[typ];
-  const stammNummer = (contractId: string, typ: MeterTyp): string | null => vertragsZaehler[contractId]?.nummern[typ] ?? null;
 
   const updateZaehlernummer = (contractId: string, typ: MeterTyp, wert: string) => {
     const stamm = stammNummer(contractId, typ) ?? "";
@@ -941,6 +946,8 @@ export const UebergabeDialog = ({
       return { ...prev, [contractId]: je };
     });
   };
+  const updateZaehlerklaerung = (contractId: string, typ: MeterTyp, klaerung: Nummernklaerung) =>
+    setZaehlerklaerung((prev) => ({ ...prev, [contractId]: { ...prev[contractId], [typ]: klaerung } }));
 
   // Ein Doppelklick auf „Weiter“ traf bis zum 23.10.2026 mit dem zweiten Klick
   // „Protokoll speichern“ an derselben Stelle und speicherte, ohne dass jemand den
@@ -1004,6 +1011,7 @@ export const UebergabeDialog = ({
     setZaehlerstaendePerContract(initialZaehler);
     setMeterPhotosPerContract(initialPhotos);
     setZaehlernummernPerContract({});
+    setZaehlerklaerung({});
     setProtokollNotizen("");
     setNotizenPhotos([]);
     setVermieterSignature(null);
@@ -1338,26 +1346,39 @@ export const UebergabeDialog = ({
       const rueckbau: Rueckbau = { historieIds: [], zeilen: [] };
       rueckbauRef.current = rueckbau;
 
-      // 2. Zählerstände am Vertrag — ein leeres Feld lässt den vorhandenen Stand stehen
+      // 2. Zählernummern und Zählerwechsel — vor den Ablesungen, die zu diesen Zählern gehören. Jeder Schritt ist für sich
+      // richtig und bleibt auch stehen, wenn danach etwas scheitert; ein zweiter Versuch ändert daran nichts mehr.
+      const zaehlerJeFeld: Record<string, Partial<Record<MeterTyp, string>>> = {};
+      neuLadenNachFehlerRef.current = false;
       for (const contract of contracts) {
-        const staende = vertragsStaende(zaehlerstaendePerContract[contract.id] ?? LEERE_ZAEHLER, isEinzug);
-        const spalten = Object.keys(staende);
-        if (spalten.length === 0) continue;
-        const { data: vorherRoh, error: leseFehler } = await db(supabase
-          .from("mietvertrag")
-          .select(spalten.join(","))
-          .eq("id", contract.id)
-          .maybeSingle(), "Vertragsstände lesen");
-        if (leseFehler) throw leseFehler;
-        // Vor dem Schreiben merken: Geht nur die Antwort verloren, kennt der Rückbau
-        // den Schreibzugriff trotzdem; kam er nicht an, greift die Bedingung nicht
-        rueckbau.zeilen.push({ tabelle: "mietvertrag", id: contract.id, neu: staende, vorher: (vorherRoh ?? {}) as unknown as Record<string, unknown> });
-        rueckbauMerken(rueckbau);
-        const { error: vertragError } = await db(supabase
-          .from("mietvertrag")
-          .update(staende)
-          .eq("id", contract.id), "Vertragsstände schreiben");
-        if (vertragError) throw vertragError;
+        zaehlerJeFeld[contract.id] = {};
+        for (const typ of METER_TYPEN) {
+          const lage = nummernlagen[contract.id]?.[typ];
+          const platz = zaehlerplaetze[contract.id]?.[typ];
+          if (!lage || !platz) continue;
+          if (lage.zaehler) zaehlerJeFeld[contract.id][typ] = lage.zaehler.id;
+          const schrittNummer = nummernschritt(lage, platz, nummerEingabe(contract.id, typ), zaehlerklaerung[contract.id]?.[typ]);
+          if (!schrittNummer) continue;
+          neuLadenNachFehlerRef.current = true;
+          if (schrittNummer.art === "anlegen") {
+            const { error } = await db(
+              supabase.from("einheiten").update({ [`${ZAEHLER_DB_TYP[typ]}_zaehler`]: schrittNummer.nummer } as TablesUpdate<"einheiten">).eq("id", contract.einheit.id),
+              "Zählernummer hinterlegen"
+            );
+            if (error) throw error;
+          } else if (schrittNummer.art === "korrigieren") {
+            const ergebnis = await db(zaehlernummerKorrigieren(schrittNummer.zaehlerId, schrittNummer.nummer), "Zählernummer berichtigen");
+            if ("konflikt" in ergebnis) {
+              throw Object.assign(new Error(`${METER_LABELS[typ]}: Nr. ${ergebnis.nummer} gibt es an dieser Einheit schon. Bitte die Zählerdaten neu laden.`), { code: "P0001" });
+            }
+          } else {
+            const ergebnis = await db(zaehlerWechseln({ ...schrittNummer, neueNummer: schrittNummer.nummer }), "Zählerwechsel speichern");
+            if ("konflikt" in ergebnis) {
+              throw Object.assign(new Error(`${METER_LABELS[typ]}: Zum bisherigen Zähler gibt es Ablesungen nach dem Wechseltag. Bitte den Wechsel in der Zählerhistorie eintragen.`), { code: "P0001" });
+            }
+            zaehlerJeFeld[contract.id][typ] = ergebnis.zaehler_id;
+          }
+        }
       }
 
       // 3. PDF ablegen — vor der Historie, damit jede Ablesung auf ihr Protokoll
@@ -1410,7 +1431,7 @@ export const UebergabeDialog = ({
           METER_TYPEN.map((typ) => {
             const fotos = meterPhotosPerContract[contract.id]?.[typ] ?? [];
             const nummer = effektiveZaehlernummer(nummerEingabe(contract.id, typ), stammNummer(contract.id, typ));
-            return [typ, { nummer, foto: fotos[fotos.length - 1] ?? null, erfassung: "hand" as const }] as const;
+            return [typ, { zaehlerId: zaehlerJeFeld[contract.id]?.[typ] ?? null, nummer, foto: fotos[fotos.length - 1] ?? null, erfassung: "hand" as const }] as const;
           })
         ),
       });
@@ -1425,21 +1446,36 @@ export const UebergabeDialog = ({
           herkunftFuer(contract)
         )
       );
+      // Ein- und Auszugsstand am Vertrag schreibt die Datenbank mit der Ablesung (Trigger, seit 23.12.2026). Hier nur
+      // merken, was dort stand: Nimmt der Rückbau die Ablesung zurück, soll auch der alte Wert wiederkommen.
+      for (const contract of contracts) {
+        const staende = vertragsStaende(zaehlerstaendePerContract[contract.id] ?? LEERE_ZAEHLER, isEinzug);
+        const spalten = Object.keys(staende);
+        if (spalten.length === 0) continue;
+        const { data: vorherRoh, error: leseFehler } = await db(supabase
+          .from("mietvertrag")
+          .select(spalten.join(","))
+          .eq("id", contract.id)
+          .maybeSingle(), "Vertragsstände lesen");
+        if (leseFehler) throw leseFehler;
+        rueckbau.zeilen.push({ tabelle: "mietvertrag", id: contract.id, neu: staende, vorher: (vorherRoh ?? {}) as unknown as Record<string, unknown> });
+        rueckbauMerken(rueckbau);
+      }
       if (historie.length > 0) {
         // Mit den bisherigen Werten: Eine übernommene Zeile wird im Rückbau wiederhergestellt
-        const HISTORIE_SPALTEN = ["stand", "mietvertrag_id", "zaehler_nummer", "protokoll_pfad", "foto_pfad", "erfassung", "erkannter_stand"] as const;
+        const HISTORIE_SPALTEN = ["stand", "mietvertrag_id", "zaehler_id", "protokoll_pfad", "foto_pfad", "erfassung", "erkannter_stand"] as const;
         // Zeitlimit je Seite (db), nicht über alle Seiten zusammen
-        const vorhandeneAblesungen = await alleSeiten<Pick<Tables<"zaehlerstand_historie">, "id" | "einheit_id" | "zaehler_typ" | (typeof HISTORIE_SPALTEN)[number]>>((von, bis, mitZaehlung) =>
+        const vorhandeneAblesungen = await alleSeiten<VorhandeneAblesung>((von, bis, mitZaehlung) =>
           db(supabase
             .from("zaehlerstand_historie")
-            .select("id, einheit_id, zaehler_typ, stand, mietvertrag_id, zaehler_nummer, protokoll_pfad, foto_pfad, erfassung, erkannter_stand", {
+            .select("id, einheit_id, zaehler_typ, stand, mietvertrag_id, zaehler_id, protokoll_pfad, foto_pfad, erfassung, erkannter_stand", {
               count: mitZaehlung ? "exact" : undefined,
             })
             .in("einheit_id", [...new Set(historie.map((e) => e.einheit_id))])
             .eq("datum", historieDatum)
             .eq("quelle", historieQuelle)
             .order("id")
-            .range(von, bis), "Ablesungen lesen")
+            .range(von, bis) as unknown as PromiseLike<{ data: VorhandeneAblesung[] | null; error: { message: string } | null; count: number | null }>, "Ablesungen lesen")
         );
         const { einfuegen, aktualisieren } = historieAufteilen(historie, vorhandeneAblesungen);
         for (const eintrag of aktualisieren) {
@@ -1457,12 +1493,12 @@ export const UebergabeDialog = ({
             .update({
               stand: eintrag.stand,
               mietvertrag_id: eintrag.mietvertrag_id,
-              zaehler_nummer: eintrag.zaehler_nummer,
+              ...(eintrag.zaehler_id ? { zaehler_id: eintrag.zaehler_id } : { zaehler_nummer: eintrag.zaehler_nummer }),
               protokoll_pfad: eintrag.protokoll_pfad,
               foto_pfad: eintrag.foto_pfad,
               erfassung: eintrag.erfassung,
               erkannter_stand: eintrag.erkannter_stand,
-            })
+            } as TablesUpdate<"zaehlerstand_historie">)
             .eq("einheit_id", eintrag.einheit_id)
             .eq("zaehler_typ", eintrag.zaehler_typ)
             .eq("datum", eintrag.datum)
@@ -1472,7 +1508,7 @@ export const UebergabeDialog = ({
         if (einfuegen.length > 0) {
           const { data: eingefuegt, error: historieError, status: historieStatus } = await db(supabase
             .from("zaehlerstand_historie")
-            .insert(einfuegen)
+            .insert(einfuegen as TablesInsert<"zaehlerstand_historie">[])
             .select("id"), "Ablesungen speichern");
           if (historieError) throw Object.assign(historieError, { status: historieStatus });
           // Kam die Antwort nicht an, findet der Rückbau die Zeilen über den Protokollpfad
@@ -1481,66 +1517,9 @@ export const UebergabeDialog = ({
         }
       }
 
-      // 5. Aktueller Stand und geänderte Zählernummer an der Einheit (Zählerverwaltung) —
-      // nur, wenn die Übergabe nicht älter ist als der dort stehende Stand. Der Filter
-      // entscheidet in der Datenbank; ein späteres Ablesen wird so nie überschrieben.
-      // Zählernummern, die inzwischen an der Einheit geändert wurden: bleiben nur im Protokoll
-      const nummernNurImProtokoll: string[] = [];
-      for (const contract of contracts) {
-        const aenderungen = einheitAenderungen(
-          zaehlerstaendePerContract[contract.id] ?? LEERE_ZAEHLER,
-          historieDatum,
-          Object.fromEntries(METER_TYPEN.map((typ) => [typ, nummerFuerStammdaten(nummerEingabe(contract.id, typ), stammNummer(contract.id, typ))]))
-        );
-        if (aenderungen.length === 0) continue;
-        const spalten = [...new Set(aenderungen.flatMap((a) => [...Object.keys(a.neu), a.datumSpalte]))];
-        const { data: vorherRoh, error: leseFehler } = await db(supabase
-          .from("einheiten")
-          .select(spalten.join(","))
-          .eq("id", contract.einheit.id)
-          .maybeSingle(), "Zählerstände der Einheit lesen");
-        if (leseFehler) throw leseFehler;
-        const vorher = (vorherRoh ?? {}) as unknown as Record<string, unknown>;
-        const beimOeffnen = Object.fromEntries(
-          METER_TYPEN.map((typ) => [`${ZAEHLER_DB_TYP[typ]}_zaehler`, stammNummer(contract.id, typ)])
-        );
-        for (const a of aenderungen) {
-          // Kein or-Filter: PostgREST wendet ihn auf die Rückgabe noch einmal an und
-          // scheiterte daran mit 400 (utils/uebergabeSpeicherung.ts, standFilter)
-          const filter = standFilter(vorher[a.datumSpalte], historieDatum);
-          if (filter === "spaeter_vorhanden") continue;
-          const { neu, verworfen } = nummernAbgleichen(a.neu, vorher, beimOeffnen);
-          for (const spalte of verworfen) {
-            const typ = METER_TYPEN.find((t) => `${ZAEHLER_DB_TYP[t]}_zaehler` === spalte);
-            if (typ) nummernNurImProtokoll.push(METER_LABELS[typ]);
-          }
-          if (Object.keys(neu).length === 0) continue;
-          const zeile: Rueckbau["zeilen"][number] = {
-            tabelle: "einheiten",
-            id: contract.einheit.id,
-            neu,
-            vorher: Object.fromEntries(Object.keys(neu).map((spalte) => [spalte, vorher[spalte] ?? null])),
-          };
-          rueckbau.zeilen.push(zeile);
-          rueckbauMerken(rueckbau);
-          const aenderung = supabase
-            .from("einheiten")
-            .update(neu as TablesUpdate<"einheiten">)
-            .eq("id", contract.einheit.id);
-          const { data: getroffen, error: standFehler } = await db(
-            (filter === "leer" ? aenderung.is(a.datumSpalte, null) : aenderung.lte(a.datumSpalte, historieDatum)).select("id"),
-            "Zählerstand der Einheit schreiben"
-          );
-          if (standFehler) throw standFehler;
-          // Das Datum an der Einheit hat sich seit dem Lesen geändert — nichts geschrieben, nichts zurückzunehmen
-          if (!getroffen || getroffen.length === 0) {
-            rueckbau.zeilen.splice(rueckbau.zeilen.indexOf(zeile), 1);
-            rueckbauMerken(rueckbau);
-          }
-        }
-      }
+      // Aktueller Stand und Nummer an der Einheit folgen in der Datenbank (Trigger zu zaehlerstand_historie und zaehler)
 
-      // 6. Fotos und PDF als Dokumente — in einem Insert, ohne schon Eingetragenes
+      // 5. Fotos und PDF als Dokumente — in einem Insert, ohne schon Eingetragenes
       const uebergabeTypLabel = isEinzug ? "Einzug" : "Auszug";
       const datumLabel = format(uebergabeDatum!, "dd.MM.yyyy", { locale: de });
       const dokumenteInserts = contracts.flatMap((contract) => {
@@ -1616,8 +1595,6 @@ export const UebergabeDialog = ({
         anschriftHinweis,
         fehlendeFotos > 0 &&
           `${fehlendeFotos === 1 ? "1 Foto fehlt" : `${fehlendeFotos} Fotos fehlen`} im Protokoll-PDF. Die Fotos selbst sind beim Vertrag unter Dokumente eingetragen.`,
-        nummernNurImProtokoll.length > 0 &&
-          `Die Zählernummer ${[...new Set(nummernNurImProtokoll)].join(", ")} wurde inzwischen an der Einheit geändert. Im Protokoll steht die eingetragene, an der Einheit bleibt die dortige.`,
       ].filter(Boolean);
       if (nachSpeichern.length > 0) {
         melden({
@@ -1675,10 +1652,14 @@ export const UebergabeDialog = ({
         });
         return;
       }
+      // Zählerdaten neu laden: Eine schon gespeicherte Nummer oder ein Wechsel gilt jetzt, und was jemand anderes
+      // inzwischen geändert hat, soll beim zweiten Versuch sichtbar sein
+      if (neuLadenNachFehlerRef.current || (error as { code?: string } | null)?.code === "P0001") setLadeVersuch((v) => v + 1);
+      const zaehlerMeldung = (error as { code?: string } | null)?.code === "P0001" ? zaehlerFehlerText(error, "") : null;
       melden({
         art: "fehler",
         titel: "Nicht gespeichert",
-        text: anmeldeMeldung ?? (zurueckgenommen
+        text: anmeldeMeldung ?? (zurueckgenommen && zaehlerMeldung ? zaehlerMeldung : null) ?? (zurueckgenommen
           ? "Die Übergabe konnte nicht gespeichert werden. Die Eingaben bleiben erhalten — bitte erneut auf „Protokoll speichern“ tippen."
           : "Die Übergabe konnte nicht gespeichert werden, und ein Teil stand schon in der Datenbank. Bitte bei Verbindung auf „Erneut prüfen“ tippen; bis dahin ist das Formular gesperrt."),
       });
@@ -1703,9 +1684,7 @@ export const UebergabeDialog = ({
       let abfrage = (
         z.tabelle === "mietvertrag"
           ? supabase.from("mietvertrag").update(z.vorher as TablesUpdate<"mietvertrag">).eq("id", z.id)
-          : z.tabelle === "einheiten"
-            ? supabase.from("einheiten").update(z.vorher as TablesUpdate<"einheiten">).eq("id", z.id)
-            : supabase.from("zaehlerstand_historie").update(z.vorher as TablesUpdate<"zaehlerstand_historie">).eq("id", z.id)
+          : supabase.from("zaehlerstand_historie").update(z.vorher as TablesUpdate<"zaehlerstand_historie">).eq("id", z.id)
       ) as unknown as Filterbar;
       for (const [spalte, wert] of Object.entries(z.neu)) abfrage = abfrage.eq(spalte, wert);
       const { error } = await db(abfrage as unknown as PromiseLike<{ error: unknown }>, "Stand zurücksetzen");
@@ -1726,7 +1705,7 @@ export const UebergabeDialog = ({
       const { error } = await db(supabase.from("zaehlerstand_historie").delete().eq("protokoll_pfad", r.pdfPfad), "Ablesungen zurücknehmen");
       if (error) throw error;
     }
-    // 3. Vertrag und Einheit — außer, ein anderes Speichern belegt denselben Wert
+    // 3. Vertrag — außer, ein anderes Speichern belegt denselben Wert
     for (const z of [...r.zeilen].reverse()) {
       if (z.tabelle === "zaehlerstand_historie") continue;
       const belege = belegeFuer(z);
@@ -1735,7 +1714,7 @@ export const UebergabeDialog = ({
         const { data: ablesungen, error } = await db(supabase
           .from("zaehlerstand_historie")
           .select("einheit_id, mietvertrag_id, zaehler_typ, stand, datum, quelle, protokoll_pfad")
-          .eq(z.tabelle === "einheiten" ? "einheit_id" : "mietvertrag_id", z.id)
+          .eq("mietvertrag_id", z.id)
           .in("zaehler_typ", [...new Set(belege.map((b) => b.zaehlerTyp))])
           .in("stand", [...new Set(belege.map((b) => b.stand))])
           .limit(500), "Belege prüfen");
@@ -1931,22 +1910,47 @@ export const UebergabeDialog = ({
     ...(ladeFehler.versorger && versorgerData.length === 0 ? ["die Versorger-Benachrichtigung"] : []),
   ];
   const datumText = uebergabeDatum ? format(uebergabeDatum, "yyyy-MM-dd") : null;
+  const nummernlagen = useMemo(() => {
+    const heute = format(new Date(), "yyyy-MM-dd");
+    return Object.fromEntries(
+      contracts.map((c) => [
+        c.id,
+        Object.fromEntries(
+          METER_TYPEN.map((typ) => [
+            typ,
+            nummernlage({
+              eingabe: zaehlernummernPerContract[c.id]?.[typ],
+              klaerung: zaehlerklaerung[c.id]?.[typ],
+              platz: zaehlerplaetze[c.id][typ],
+              mitStand: !!zaehlerstaendePerContract[c.id]?.[typ]?.trim(),
+              uebergabeDatum: uebergabeTag,
+              heute,
+            }),
+          ])
+        ),
+      ])
+    ) as Record<string, Record<MeterTyp, Nummernlage>>;
+  }, [contracts, zaehlernummernPerContract, zaehlerklaerung, zaehlerplaetze, zaehlerstaendePerContract, uebergabeTag]);
+  // Vergleichswerte nur vom selben Zähler: Der Endstand des alten sagt nichts über den Stand des neuen
   const referenzen = useMemo(() => {
     const r: Record<string, Partial<Record<MeterTyp, Referenzstand | null>>> = {};
     for (const c of contracts) {
       r[c.id] = {};
-      const daten = vertragsZaehler[c.id];
       for (const typ of METER_TYPEN) {
-        const eigene = vergleichsAblesungen(ablesungen, vertragIds)
-          .filter((a) => a.einheit_id === c.einheit.id && a.zaehler_typ === ZAEHLER_DB_TYP[typ])
-          .map((a) => ({ stand: a.stand === null ? null : Number(a.stand), datum: a.datum }));
-        // Beim Einzug ist der eigene Einzugsstand kein Vergleich — er entsteht gerade
-        const einzug = !isEinzug && daten ? { stand: daten.einzug[typ] ?? null, datum: daten.start } : null;
-        r[c.id][typ] = referenzstand(eigene, einzug, datumText);
+        const platz = zaehlerplaetze[c.id][typ];
+        const lage = nummernlagen[c.id][typ];
+        const eigene = vergleichsAblesungen(platz.ablesungen as AblesungMitBeleg[], isEinzug ? vertragIds : []);
+        const vergleich = vergleichbareAblesungen(lage, zaehlerklaerung[c.id]?.[typ], eigene).map((a) => ({ stand: a.stand === null ? null : Number(a.stand), datum: a.datum }));
+        // Einzugsstand nur vom Vertrag, wenn es keine Ablesung dazu gibt: ohne Datum (der Mietbeginn ist kein Ablesetag)
+        // und nur, solange hier nie ein anderer Zähler war
+        const mitAblesung = platz.ablesungen.some((a) => a.mietvertrag_id === c.id && ablesungAnlass(a.quelle) === "einzug");
+        const wert = einzugsstaende[c.id]?.[typ];
+        const einzug = !isEinzug && !mitAblesung && wert && platz.amPlatz.length <= 1 && lage.art !== "wechsel" ? { stand: Number(wert), datum: null } : null;
+        r[c.id][typ] = referenzstand(vergleich, einzug, datumText);
       }
     }
     return r;
-  }, [contracts, vertragsZaehler, ablesungen, isEinzug, datumText, vertragIds]);
+  }, [contracts, zaehlerplaetze, nummernlagen, zaehlerklaerung, einzugsstaende, isEinzug, datumText, vertragIds]);
 
   const fotoAnzahl = useMemo(() => {
     const r: Record<string, Partial<Record<MeterTyp, number>>> = {};
@@ -1982,6 +1986,12 @@ export const UebergabeDialog = ({
           zaehlerfotos: fotoAnzahl,
           referenzen,
           zaehlerTypen: zaehlerTypenJeVertrag,
+          zaehlernummernFehler: contracts.flatMap((c) =>
+            (zaehlerTypenJeVertrag[c.id] ?? METER_TYPEN).flatMap((typ) => {
+              const fehler = nummernlagen[c.id]?.[typ]?.fehler;
+              return fehler ? [`${METER_LABELS[typ]}: ${fehler}`] : [];
+            })
+          ),
           unterschriftVermieter: !!vermieterSignature,
           unterschriftMieter: !!mieterSignature,
           heute: format(new Date(), "yyyy-MM-dd"),
@@ -1989,7 +1999,7 @@ export const UebergabeDialog = ({
         },
         contracts.map((c) => c.id)
       ),
-    [datumText, zaehlerstaendePerContract, fotoAnzahl, referenzen, zaehlerTypenJeVertrag, vermieterSignature, mieterSignature, contracts, isEinzug, neueAnschrift]
+    [datumText, zaehlerstaendePerContract, fotoAnzahl, referenzen, zaehlerTypenJeVertrag, nummernlagen, vermieterSignature, mieterSignature, contracts, isEinzug, neueAnschrift]
   );
   const zustaende = schrittZustaende(punkte);
   const speichernGesperrt = punkte.some((p) => p.art === "fehler");
@@ -2191,11 +2201,10 @@ export const UebergabeDialog = ({
                 onFotoFehler={(text) => melden({ art: "fehler", titel: `${METER_LABELS[typ]}-Foto`, text })}
                 nummer={nummerEingabe(contract.id, typ) ?? stammNummer(contract.id, typ) ?? ""}
                 onNummerChange={(w) => updateZaehlernummer(contract.id, typ, w)}
-                nummerHinweis={zaehlernummerHinweis(
-                  nummerEingabe(contract.id, typ),
-                  stammNummer(contract.id, typ),
-                  !!datumText && standFilter(vertragsZaehler[contract.id]?.standDatum[typ], datumText) === "spaeter_vorhanden"
-                )}
+                nummernlage={nummernlagen[contract.id][typ]}
+                bisherigeNummer={stammNummer(contract.id, typ)}
+                klaerung={zaehlerklaerung[contract.id]?.[typ]}
+                onKlaerungChange={(k) => updateZaehlerklaerung(contract.id, typ, k)}
                 referenz={referenzen[contract.id]?.[typ] ?? null}
                 hinweise={zaehlerHinweise(
                   zaehlerstaendePerContract[contract.id]?.[typ],
