@@ -28,6 +28,9 @@ Drei verschiedene Dinge, die früher ein einziges Textfeld waren:
 | Früheren Zähler nachtragen | `zaehler_frueheren_nachtragen` | ein Gerät vor dem heutigen, ohne dieses zu ändern |
 | Ein-/Auszugsstand setzen | `vertragszaehlerstand_speichern` | Ablesung mit Datum am Zähler, der an diesem Tag eingebaut war |
 
+Ein- und Auszugsstände darf nur die Verwaltung setzen, auch nicht auf dem Umweg über eine Ablesung (`42501`). Einen Stand
+vom Vertrag zu entfernen löst nur die Verknüpfung, die Ablesung bleibt.
+
 Eine unbekannte Nummer über einen anderen Weg lehnt die Datenbank ab (`ZAEHLER_UNBEKANNT`). Jede Änderung an Nummer,
 Stand, Datum oder Zuordnung steht mit altem und neuem Wert in `activity_logs`.
 

@@ -47,7 +47,7 @@ function sql(text) {
     const datei = join(ordner, "lauf.sql");
     writeFileSync(datei, text, { mode: 0o600 });
     const r = spawnSync("supabase", ["db", "query", "--linked", "-o", "json", "-f", datei], { encoding: "utf-8", maxBuffer: 64e6 });
-    if (r.status !== 0) ende(`Fehler, die Transaktion ist zurückgerollt. ${(r.stderr || String(r.error)).trim()}`);
+    if (r.status !== 0) ende(`Abgebrochen. Bei einem Fehler der Datenbank ist nichts geändert, bei Zeitüberschreitung oder Verbindungsabbruch bitte mit einem neuen Probelauf prüfen. ${(r.stderr || String(r.error)).trim()}`);
     const antwort = JSON.parse(r.stdout.slice(r.stdout.search(/[[{]/)));
     const zeilen = Array.isArray(antwort) ? antwort : antwort.rows;
     return zeilen[0].ergebnis;
@@ -66,11 +66,14 @@ if (args.includes("--zuruecknehmen")) {
   if (!UUID.test(lauf)) ende("Die Nummer des Laufs ist ungültig.");
   console.log(`${sql(zuruecknehmenSql(lauf)).length} Änderungen zurückgenommen (Lauf ${lauf}).`);
 } else if (args.includes("--ausfuehren")) {
+  if (args.includes("--objekt")) ende("--objekt gehört zum Probelauf: Ausgeführt wird immer der ganze gezeigte Plan.");
   const datei = wert("--plan") ?? ende("Zum Ausführen gehört der Plan aus dem Probelauf: --plan <datei>");
   const { plan } = JSON.parse(readFileSync(datei, "utf-8"));
   const fehler = planFehler(plan);
   if (fehler.length > 0) ende(`Nichts geändert.\n${fehler.join("\n")}`);
   const lauf = randomUUID();
+  // Vor dem Ausführen nennen: Bricht die Verbindung ab, braucht die Rücknahme diese Nummer
+  console.error(`Lauf ${lauf} startet …`);
   const getan = sql(ausfuehrenSql(plan, lauf));
   console.log(getan.length === 0 ? `Nichts zu tun: Alle ${plan.length} Änderungen sind schon erledigt.` : `${getan.length} von ${plan.length} Änderungen ausgeführt, ${plan.length - getan.length} waren schon erledigt.\nLauf ${lauf}\nZurück: node scripts/zaehler/reparatur.mjs --zuruecknehmen ${lauf}`);
 } else {

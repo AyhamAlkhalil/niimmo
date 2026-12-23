@@ -190,7 +190,8 @@ begin
   v_r := public.vertragszaehlerstand_speichern(pg_temp.id('v3'), 'strom', 'einzug', 500, '2026-01-20');
   assert (v_r ->> 'verknuepft')::boolean and (select count(*) from public.zaehlerstand_historie where einheit_id = pg_temp.id('e3') and zaehler_typ = 'strom') = 1, '14 verknüpft';
   perform public.vertragszaehlerstand_speichern(pg_temp.id('v3'), 'strom', 'einzug', null);
-  assert (select strom_einzug from public.mietvertrag where id = pg_temp.id('v3')) is null and (select strom_stand_aktuell from public.einheiten where id = pg_temp.id('e3')) is null, '14 entfernt';
+  assert (select strom_einzug from public.mietvertrag where id = pg_temp.id('v3')) is null and (select strom_stand_aktuell from public.einheiten where id = pg_temp.id('e3')) = 500
+     and (select quelle = 'manuell' and mietvertrag_id is null from public.zaehlerstand_historie where einheit_id = pg_temp.id('e3') and zaehler_typ = 'strom'), '14 gelöst, die Ablesung bleibt';
   assert pg_temp.scheitert(format($q$select public.vertragszaehlerstand_speichern(%L, 'gas', 'einzug', 1, null)$q$, pg_temp.id('v3'))) like '%Tag der Ablesung%', '14 ohne Tag';
 
   -- 15) Am Wechseltag ist der Zähler nicht eindeutig: nachfragen statt raten
@@ -231,7 +232,30 @@ begin
     assert pg_temp.scheitert(format($q$select public.zaehler_wechseln(%L, 'H-3', '2026-05-10', null, null, true)$q$, v_r ->> 'zaehler_id')) like '%nur Admins%', '19 Umhängen';
     assert pg_temp.scheitert(format($q$select public.vertragszaehlerstand_speichern(%L, 'gas', 'einzug', 1, '2026-01-01')$q$, pg_temp.id('v3'))) like '%nur Admins%', '19 Vertrag';
     assert pg_temp.scheitert(format($q$update public.zaehlerstand_historie set stand = 99 where zaehler_id = %L$q$, v_a)) like '%nur das Datum%', '19 Stand ändern';
+    -- Review 23.12.2026: Über eine Ablesung ließ sich der Vertrag fortschreiben
+    assert pg_temp.scheitert(format($q$insert into public.zaehlerstand_historie (einheit_id, zaehler_typ, stand, datum, quelle, mietvertrag_id) values (%L, 'gas', 999, '2026-12-01', 'einzug', %L)$q$, pg_temp.id('e3'), pg_temp.id('v3'))) like '%nur die Verwaltung%', '19 Vertrag über Ablesung';
+    assert pg_temp.scheitert(format($q$insert into public.zaehlerstand_historie (einheit_id, zaehler_typ, stand, datum, quelle, protokoll_pfad) values (%L, 'kaltwasser', 20, '2026-12-01', 'manuell', 'x')$q$, pg_temp.id('e4'))) like '%nur die Verwaltung%', '19 Protokollpfad';
+    -- Derselbe Wechsel noch einmal: fehlende Stände ergänzen, vorhandene nicht ersetzen
+    v_r := public.zaehler_wechseln((v_r ->> 'zaehler_id')::uuid, 'H-4', '2026-05-20');
+    v_r := public.zaehler_wechseln((v_r ->> 'alter_zaehler_id')::uuid, 'H-4', '2026-05-20', 3, 0.5);
+    assert (v_r ->> 'bereits')::boolean and (select count(*) = 2 from public.zaehlerstand_historie where einheit_id = pg_temp.id('e4') and datum = '2026-05-20'), '19 Stände ergänzt';
+    assert pg_temp.scheitert(format($q$select public.zaehler_wechseln(%L, 'H-4', '2026-05-20', 4, 0.5)$q$, v_r ->> 'alter_zaehler_id')) like '%schon mit dem Stand 3 erfasst%', '19 anderer Stand';
   end if;
+
+  -- 19b) Vertrag weicht von seiner Ablesung ab: Nummer oder Tag berichtigen lässt ihn stehen, ein neuer Stand nicht
+  perform pg_temp.als('admin');
+  v_r := public.vertragszaehlerstand_speichern(pg_temp.id('v3'), 'gas', 'einzug', 5, '2026-06-20');
+  perform set_config('role', 'postgres', true);
+  update public.mietvertrag set gas_einzug = 5.5 where id = pg_temp.id('v3');
+  perform pg_temp.als('admin');
+  perform public.zaehlernummer_korrigieren((v_r ->> 'zaehler_id')::uuid, (select z.nummer || ' ' || 'x' from public.zaehler z where z.id = (v_r ->> 'zaehler_id')::uuid));
+  update public.zaehlerstand_historie set datum = '2026-06-21' where id = (v_r ->> 'ablesung_id')::uuid;
+  assert (select gas_einzug = 5.5 from public.mietvertrag where id = pg_temp.id('v3')), '19b Vertrag bleibt';
+  update public.zaehlerstand_historie set stand = 6 where id = (v_r ->> 'ablesung_id')::uuid;
+  assert (select gas_einzug = 6 from public.mietvertrag where id = pg_temp.id('v3')), '19b Vertrag folgt';
+  perform public.vertragszaehlerstand_speichern(pg_temp.id('v3'), 'gas', 'einzug', null);
+  assert (select gas_einzug is null from public.mietvertrag where id = pg_temp.id('v3'))
+     and (select mietvertrag_id is null and stand = 6 and quelle = 'manuell' from public.zaehlerstand_historie where id = (v_r ->> 'ablesung_id')::uuid), '19b gelöst statt gelöscht';
 
   -- 20) Ohne Rolle: gar nichts; die Tabelle ist über die Schnittstelle nie beschreibbar
   perform pg_temp.als('fremd');

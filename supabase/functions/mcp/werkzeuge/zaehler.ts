@@ -119,7 +119,7 @@ export function vertragszaehler(
   const beendet = !!ende && ende.slice(0, 10) < heute;
   return EINHEIT_ZAEHLER.flatMap((art) => {
     const wert = (anlass: string) => vertrag[`${art}_${anlass}`] as number | string | null | undefined;
-    const r = vertragsverbrauch({ vertragId: vertrag.id, typ: art, beendet, einzugAmVertrag: wert('einzug'), auszugAmVertrag: wert('auszug'), zaehler, ablesungen, heute });
+    const r = vertragsverbrauch({ vertragId: vertrag.id, typ: art, beendet, einzugAmVertrag: wert('einzug'), auszugAmVertrag: wert('auszug'), zaehler, ablesungen, heute, mietbeginn: vertrag.start_datum as string | null });
     const auszug = standText(vertragsstand(vertrag.id, art, 'auszug', wert('auszug'), ablesungen));
     if (r.einzug.art === 'fehlt' && !auszug && !zaehler.some((z) => z.zaehler_typ === art)) return [];
     return [{

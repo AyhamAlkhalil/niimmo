@@ -70,6 +70,7 @@ export function MietvertragMeterReadings({ vertrag, einheit, immobilie }: Mietve
       auszug: vertragsstand(vertrag.id, typ, "auszug", vertrag[`${typ}_auszug`], ablesungen),
       verbrauch: vertragsverbrauch({
         vertragId: vertrag.id, typ, beendet, einzugAmVertrag: vertrag[`${typ}_einzug`], auszugAmVertrag: vertrag[`${typ}_auszug`], zaehler, ablesungen, heute,
+        mietbeginn: vertrag.start_datum,
       }),
       einheitText: zaehlerMasseinheit(typ),
     };

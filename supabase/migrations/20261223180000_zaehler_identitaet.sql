@@ -107,7 +107,9 @@ alter table public.zaehlerstand_historie add column zaehler_id uuid;
 create temporary table zaehler_bestand on commit drop as
 with ablesungen as (
   select z.id, z.einheit_id, case when z.einheit_id is null then z.immobilie_id end as immobilie_id, z.zaehler_typ,
-         nullif(btrim(z.zaehler_nummer), '') as nummer, public.zaehlernummer_norm(z.zaehler_nummer) as norm, z.datum, z.erstellt_am
+         nullif(btrim(z.zaehler_nummer), '') as nummer, public.zaehlernummer_norm(z.zaehler_nummer) as norm,
+         -- Nur ein abgelesener, nicht zukunftsdatierter Stand sagt etwas darüber, welcher Zähler eingebaut ist
+         case when z.stand is not null and z.datum <= public.heute_berlin() then z.datum end as datum, z.erstellt_am
   from public.zaehlerstand_historie z
 ), stamm as (
   select e.id as einheit_id, null::uuid as immobilie_id, s.typ as zaehler_typ, nullif(btrim(s.nummer), '') as nummer, public.zaehlernummer_norm(s.nummer) as norm
@@ -133,9 +135,10 @@ with ablesungen as (
   from alle group by einheit_id, immobilie_id, zaehler_typ, norm
 )
 select gen_random_uuid() as id, z.*,
-       -- Eingebaut ist der Zähler mit der jüngsten Ablesung (so zeigt die App schon heute den Stand); ohne Ablesung der der Stammdaten
+       -- Eingebaut ist der Zähler mit der jüngsten Ablesung (so zeigt die App schon heute den Stand). Steht in den Stammdaten
+       -- eine Nummer, die noch nie abgelesen wurde, ist sie nach allen Ablesungen eingetragen worden: der neue Zähler
        row_number() over (partition by einheit_id, immobilie_id, zaehler_typ
-                          order by letzte desc nulls last, letzte_erfasst desc nulls last, ist_stamm desc, nummer) as rang,
+                          order by (ist_stamm and letzte is null) desc, letzte desc nulls last, letzte_erfasst desc nulls last, ist_stamm desc, nummer) as rang,
        count(*) over (partition by einheit_id, immobilie_id, zaehler_typ) as anzahl
 from zaehler z
 -- Ablesungen ohne Nummer gehören zum einzigen Zähler des Platzes; nur ohne einen solchen entsteht einer ohne Nummer
@@ -332,7 +335,9 @@ as $function$
   ), passend as (
     select id from platz
     where anzahl = 1
-       or (p_datum >= coalesce(eingebaut_am, case when exists (select 1 from platz y where y.id <> platz.id and coalesce(y.letzte, '-infinity') < coalesce(platz.erste, 'infinity')) then erste end, '-infinity'::date)
+       or (p_datum >= coalesce(eingebaut_am, case when exists (select 1 from platz y where y.id <> platz.id and coalesce(y.letzte, '-infinity') < coalesce(platz.erste, 'infinity')) then
+             -- ohne eigene Ablesung frühestens ab dem Ausbau des Vorgängers
+             coalesce(erste, (select max(coalesce(y.ausgebaut_am, y.letzte)) from platz y where y.id <> platz.id)) end, '-infinity'::date)
            and p_datum <= case when status = 'eingebaut' then 'infinity'::date else coalesce(ausgebaut_am, letzte, '-infinity'::date) end)
   )
   select case when count(*) = 1 then (array_agg(id))[1] end from passend
@@ -354,6 +359,17 @@ declare
 begin
   if v_einheit is null and v_immobilie is null then
     raise exception 'Eine Ablesung braucht eine Einheit oder ein Objekt.';
+  end if;
+
+  if tg_op = 'INSERT' then
+    -- Ein- und Auszugsstände schreiben den Mietvertrag fort. Der Hausmeister darf Verträge weder lesen noch ändern, also
+    -- auch nicht auf diesem Umweg (Review 23.12.2026). Ohne Anmeldung laufen nur Migrationen und Skripte.
+    if (new.mietvertrag_id is not null or new.protokoll_pfad is not null or public.zaehlerablesung_anlass(new.quelle) in ('einzug', 'auszug'))
+       and (select auth.uid()) is not null and not public.is_admin((select auth.uid())) then
+      raise exception 'Ein- und Auszugsstände erfasst nur die Verwaltung.' using errcode = '42501';
+    end if;
+    -- Nacheinander mit allen Vorgängen am selben Platz; auch zwei erste Ablesungen legten sonst zwei Zähler an
+    perform pg_advisory_xact_lock(hashtextextended('zaehler:' || coalesce(v_einheit, v_immobilie)::text || ':' || new.zaehler_typ, 0));
   end if;
 
   if tg_op = 'UPDATE' and new.zaehler_id is not distinct from old.zaehler_id
@@ -379,7 +395,6 @@ begin
       raise exception 'Der Zähler gehört nicht zu diesem Platz.';
     end if;
   else
-    -- Gleichzeitige erste Ablesungen am selben Platz nacheinander, sonst entstünden zwei Zähler
     perform pg_advisory_xact_lock(hashtextextended('zaehler:' || coalesce(v_einheit, v_immobilie)::text || ':' || new.zaehler_typ, 0));
     if v_norm is not null then
       select * into v_zaehler from public.zaehler z
@@ -432,7 +447,10 @@ begin
     end if;
   end if;
 
-  if new.mietvertrag_id is not null and new.einheit_id is not null
+  if new.mietvertrag_id is not null and new.einheit_id is null then
+    raise exception 'Ein Zählerstand am Hausanschluss gehört zu keinem Mietvertrag.';
+  end if;
+  if new.mietvertrag_id is not null
      and (tg_op = 'INSERT' or new.mietvertrag_id is distinct from old.mietvertrag_id or new.einheit_id is distinct from old.einheit_id)
      and exists (select 1 from public.mietvertrag m where m.id = new.mietvertrag_id and m.einheit_id is distinct from new.einheit_id) then
     raise exception 'Der Mietvertrag gehört nicht zu dieser Einheit.';
@@ -454,19 +472,26 @@ set search_path to ''
 as $function$
 declare
   v_stand numeric;
+  v_zaehler uuid;
+  v_vorher numeric;
 begin
   if p_vertrag is null or p_anlass not in ('einzug', 'auszug') or p_typ not in ('kaltwasser', 'warmwasser', 'strom', 'gas') then
     return;
   end if;
   -- Gibt es mehrere, zählt die mit Protokoll, dann die zuletzt erfasste
-  select h.stand into v_stand
+  select h.stand, h.zaehler_id into v_stand, v_zaehler
   from public.zaehlerstand_historie h
   where h.mietvertrag_id = p_vertrag and h.zaehler_typ = p_typ and h.stand is not null and public.zaehlerablesung_anlass(h.quelle) = p_anlass
   order by (h.protokoll_pfad is not null) desc, h.erstellt_am desc nulls last, h.id desc
   limit 1;
   if not found then return; end if;
-  execute format('update public.mietvertrag set %1$I = $1 where id = $2 and %1$I is distinct from $1', p_typ || '_' || p_anlass)
-    using v_stand, p_vertrag;
+  execute format('select %I from public.mietvertrag where id = $1 for update', p_typ || '_' || p_anlass) into v_vorher using p_vertrag;
+  if v_vorher is not distinct from v_stand then return; end if;
+  execute format('update public.mietvertrag set %I = $1 where id = $2', p_typ || '_' || p_anlass) using v_stand, p_vertrag;
+  if v_vorher is not null then
+    perform public.zaehler_protokollieren('vertragszaehlerstand_ersetzt', v_zaehler,
+      jsonb_build_object('mietvertrag_id', p_vertrag, 'feld', p_typ || '_' || p_anlass, 'vorher', v_vorher, 'nachher', v_stand));
+  end if;
 end;
 $function$;
 
@@ -478,6 +503,9 @@ set search_path to 'public'
 as $function$
 declare
   v_nummer text;
+  -- Eine andere Nummer oder ein anderer Tag ändert keinen Vertragswert. Weicht der Vertrag von seiner Ablesung ab
+  -- (Altbestand), entscheidet das ein Mensch und nicht nebenbei das Berichtigen der Nummer (Review 23.12.2026)
+  v_vertrag boolean := tg_op <> 'UPDATE' or (new.stand, new.mietvertrag_id, new.quelle, new.zaehler_typ) is distinct from (old.stand, old.mietvertrag_id, old.quelle, old.zaehler_typ);
 begin
   -- Nur anders geschriebene Nummer (alter Weg über die Historie): gilt für den Zähler und damit überall
   if tg_op = 'UPDATE' and new.zaehler_nummer is distinct from old.zaehler_nummer and new.zaehler_nummer is not null then
@@ -490,11 +518,11 @@ begin
 
   if tg_op in ('UPDATE', 'DELETE') then
     perform zaehlerstand_aktuell_nachziehen(old.einheit_id, old.immobilie_id, old.zaehler_typ);
-    perform vertragszaehlerstand_nachziehen(old.mietvertrag_id, old.zaehler_typ, zaehlerablesung_anlass(old.quelle));
+    if v_vertrag then perform vertragszaehlerstand_nachziehen(old.mietvertrag_id, old.zaehler_typ, zaehlerablesung_anlass(old.quelle)); end if;
   end if;
   if tg_op in ('INSERT', 'UPDATE') then
     perform zaehlerstand_aktuell_nachziehen(new.einheit_id, new.immobilie_id, new.zaehler_typ);
-    perform vertragszaehlerstand_nachziehen(new.mietvertrag_id, new.zaehler_typ, zaehlerablesung_anlass(new.quelle));
+    if v_vertrag then perform vertragszaehlerstand_nachziehen(new.mietvertrag_id, new.zaehler_typ, zaehlerablesung_anlass(new.quelle)); end if;
   end if;
 
   -- Geänderte und gelöschte Ablesungen bleiben nachvollziehbar; bis zum 23.12.2026 war der alte Wert weg
@@ -682,6 +710,56 @@ end;
 $function$;
 
 /**
+ * Alle Ablesungen eines Zählers im Zeitraum einem anderen zuordnen. Steht dort dieselbe Ablesung schon (Tag, Stand, Anlass,
+ * Vertrag), bleibt eine übrig, und zwar die mit Protokoll oder Foto; die gestrichene steht im Protokoll.
+ */
+create or replace function public.zaehler_ablesungen_umhaengen(p_von uuid, p_nach uuid, p_nach_tag date default '-infinity', p_vor_tag date default 'infinity')
+returns void
+language plpgsql
+security definer
+set search_path to ''
+as $function$
+declare
+  v record;
+begin
+  for v in
+    select a.id as quelle, b.id as ziel, (a.protokoll_pfad is not null or a.foto_pfad is not null) as quelle_belegt, (b.protokoll_pfad is not null or b.foto_pfad is not null) as ziel_belegt
+    from public.zaehlerstand_historie a join public.zaehlerstand_historie b
+      on b.zaehler_id = p_nach and b.datum = a.datum and b.stand = a.stand and coalesce(b.quelle, '') = coalesce(a.quelle, '') and b.mietvertrag_id is not distinct from a.mietvertrag_id
+    where a.zaehler_id = p_von and a.datum > p_nach_tag and a.datum < p_vor_tag
+  loop
+    if v.quelle_belegt and v.ziel_belegt then
+      raise exception 'Beide Zähler haben dieselbe Ablesung mit eigenem Beleg. Bitte eine davon zuerst in der Historie löschen.';
+    end if;
+    delete from public.zaehlerstand_historie where id = case when v.quelle_belegt then v.ziel else v.quelle end;
+  end loop;
+  update public.zaehlerstand_historie set zaehler_id = p_nach where zaehler_id = p_von and datum > p_nach_tag and datum < p_vor_tag;
+end;
+$function$;
+
+/** Aus- oder Einbaustand am Wechseltag eintragen; ein zweiter Aufruf ergänzt einen fehlenden, ersetzt aber keinen */
+create or replace function public.zaehler_wechselstand(p_zaehler uuid, p_datum date, p_stand numeric, p_anlass text)
+returns void
+language plpgsql
+security definer
+set search_path to ''
+as $function$
+declare
+  v_z public.zaehler%rowtype;
+  v_da numeric;
+begin
+  if p_stand is null or exists (select 1 from public.zaehlerstand_historie h where h.zaehler_id = p_zaehler and h.datum = p_datum and h.stand = p_stand) then return; end if;
+  select h.stand into v_da from public.zaehlerstand_historie h where h.zaehler_id = p_zaehler and h.datum = p_datum and public.zaehlerablesung_anlass(h.quelle) = p_anlass limit 1;
+  if found then
+    raise exception 'Der Wechsel ist schon mit dem Stand % erfasst. Bitte in der Historie berichtigen.', replace(v_da::text, '.', ',');
+  end if;
+  select * into v_z from public.zaehler where id = p_zaehler;
+  insert into public.zaehlerstand_historie (einheit_id, immobilie_id, zaehler_typ, zaehler_id, stand, datum, quelle)
+  values (v_z.einheit_id, v_z.immobilie_id, v_z.zaehler_typ, v_z.id, p_stand, p_datum, case p_anlass when 'ausbau' then 'Zählerwechsel (Ausbau)' else 'Zählerwechsel (Einbau)' end);
+end;
+$function$;
+
+/**
  * Nummer eines Zählers berichtigen. Gilt überall: Übersicht, Einheit, jede Ablesung. Der Zähler bleibt derselbe.
  * Trägt ein anderer Zähler am Platz schon diese Nummer, kommt `konflikt` zurück; erst mit p_zusammenfuehren werden beide
  * zu einem (alle Ablesungen bleiben erhalten).
@@ -712,13 +790,13 @@ begin
     and z.einheit_id is not distinct from v_zaehler.einheit_id and z.immobilie_id is not distinct from v_zaehler.immobilie_id;
   if found then
     select count(*) into v_anzahl from public.zaehlerstand_historie where zaehler_id = v_anderer.id;
-    if not p_zusammenfuehren then
+    if not coalesce(p_zusammenfuehren, false) then
       return jsonb_build_object('konflikt', 'nummer_vorhanden', 'zaehler_id', v_anderer.id, 'nummer', v_anderer.nummer, 'ablesungen', v_anzahl, 'status', v_anderer.status);
     end if;
     if v_anderer.status = 'eingebaut' then v_bleibt := v_anderer; v_geht := v_zaehler; else v_bleibt := v_zaehler; v_geht := v_anderer; end if;
     -- Zeitraum erst öffnen, dann die Ablesungen umhängen, dann wieder eng setzen
     update public.zaehler set eingebaut_am = null, ausgebaut_am = null where id = v_bleibt.id;
-    update public.zaehlerstand_historie set zaehler_id = v_bleibt.id where zaehler_id = v_geht.id;
+    perform public.zaehler_ablesungen_umhaengen(v_geht.id, v_bleibt.id);
     delete from public.zaehler where id = v_geht.id;
     update public.zaehler z
     set nummer = v_neu,
@@ -780,6 +858,8 @@ begin
     select * into v_jetzt from public.zaehler z where z.zaehler_typ = v_alt.zaehler_typ and z.status = 'eingebaut'
       and z.einheit_id is not distinct from v_alt.einheit_id and z.immobilie_id is not distinct from v_alt.immobilie_id;
     if v_jetzt.nummer_norm = v_norm and v_jetzt.eingebaut_am = p_datum then
+      perform public.zaehler_wechselstand(v_alt.id, p_datum, p_ausbaustand, 'ausbau');
+      perform public.zaehler_wechselstand(v_jetzt.id, p_datum, p_einbaustand, 'einbau');
       return jsonb_build_object('bereits', true, 'zaehler_id', v_jetzt.id, 'alter_zaehler_id', v_alt.id);
     end if;
     raise exception 'Dieser Zähler ist schon ausgebaut. Bitte die Seite neu laden.';
@@ -793,7 +873,7 @@ begin
 
   select jsonb_agg(jsonb_build_object('id', h.id, 'datum', h.datum, 'stand', h.stand, 'quelle', h.quelle) order by h.datum)
     into v_spaeter from public.zaehlerstand_historie h where h.zaehler_id = v_alt.id and h.datum > p_datum;
-  if v_spaeter is not null and not p_spaetere_umhaengen then
+  if v_spaeter is not null and not coalesce(p_spaetere_umhaengen, false) then
     return jsonb_build_object('konflikt', 'spaetere_ablesungen', 'ablesungen', v_spaeter);
   end if;
 
@@ -815,17 +895,11 @@ begin
   else
     update public.zaehler set status = 'eingebaut', eingebaut_am = p_datum, ausgebaut_am = null, nummer = v_nummer where id = v_neu.id returning * into v_neu;
   end if;
-  update public.zaehlerstand_historie set zaehler_id = v_neu.id where zaehler_id = v_alt.id and datum > p_datum;
+  perform public.zaehler_ablesungen_umhaengen(v_alt.id, v_neu.id, p_datum);
   update public.zaehler set ausgebaut_am = p_datum where id = v_alt.id;
 
-  if p_ausbaustand is not null and not exists (select 1 from public.zaehlerstand_historie h where h.zaehler_id = v_alt.id and h.datum = p_datum and h.stand = p_ausbaustand) then
-    insert into public.zaehlerstand_historie (einheit_id, immobilie_id, zaehler_typ, zaehler_id, stand, datum, quelle)
-    values (v_alt.einheit_id, v_alt.immobilie_id, v_alt.zaehler_typ, v_alt.id, p_ausbaustand, p_datum, 'Zählerwechsel (Ausbau)');
-  end if;
-  if p_einbaustand is not null and not exists (select 1 from public.zaehlerstand_historie h where h.zaehler_id = v_neu.id and h.datum = p_datum and h.stand = p_einbaustand) then
-    insert into public.zaehlerstand_historie (einheit_id, immobilie_id, zaehler_typ, zaehler_id, stand, datum, quelle)
-    values (v_neu.einheit_id, v_neu.immobilie_id, v_neu.zaehler_typ, v_neu.id, p_einbaustand, p_datum, 'Zählerwechsel (Einbau)');
-  end if;
+  perform public.zaehler_wechselstand(v_alt.id, p_datum, p_ausbaustand, 'ausbau');
+  perform public.zaehler_wechselstand(v_neu.id, p_datum, p_einbaustand, 'einbau');
 
   perform public.zaehler_protokollieren('zaehler_gewechselt', v_neu.id, jsonb_build_object(
     'alt', jsonb_build_object('zaehler_id', v_alt.id, 'nummer', v_alt.nummer, 'stand', p_ausbaustand),
@@ -863,6 +937,8 @@ begin
   delete from public.zaehler where id = v_neu.id;
   update public.zaehler set status = 'eingebaut', ausgebaut_am = null where id = v_alt.id;
   -- Der abgelesene Stand bleibt, nur war es kein Ausbau
+  delete from public.zaehlerstand_historie h where h.zaehler_id = v_alt.id and public.zaehlerablesung_anlass(h.quelle) = 'ausbau'
+    and exists (select 1 from public.zaehlerstand_historie x where x.zaehler_id = h.zaehler_id and x.datum = h.datum and x.stand = h.stand and x.quelle = 'manuell' and x.mietvertrag_id is null);
   update public.zaehlerstand_historie set quelle = 'manuell' where zaehler_id = v_alt.id and public.zaehlerablesung_anlass(quelle) = 'ausbau';
   perform public.zaehler_protokollieren('zaehlerwechsel_zurueckgenommen', v_alt.id, jsonb_build_object('entfernt', to_jsonb(v_neu), 'wieder_eingebaut', to_jsonb(v_alt)));
   return jsonb_build_object('zaehler_id', v_alt.id, 'nummer', v_alt.nummer);
@@ -901,6 +977,7 @@ begin
     and z.einheit_id is not distinct from v_jetzt.einheit_id and z.immobilie_id is not distinct from v_jetzt.immobilie_id;
   if found then
     if v_alt.id <> v_jetzt.id and v_alt.status = 'ausgebaut' and v_alt.ausgebaut_am is not distinct from p_ausgebaut_am then
+      perform public.zaehler_wechselstand(v_alt.id, p_ausgebaut_am, p_ausbaustand, 'ausbau');
       return jsonb_build_object('bereits', true, 'zaehler_id', v_alt.id);
     end if;
     raise exception 'Zähler % ist hier schon erfasst.', v_alt.nummer;
@@ -911,7 +988,7 @@ begin
   if p_ausgebaut_am is not null then
     select jsonb_agg(jsonb_build_object('id', h.id, 'datum', h.datum, 'stand', h.stand, 'quelle', h.quelle) order by h.datum)
       into v_aeltere from public.zaehlerstand_historie h where h.zaehler_id = v_jetzt.id and h.datum < p_ausgebaut_am;
-    if v_aeltere is not null and not p_aeltere_umhaengen then
+    if v_aeltere is not null and not coalesce(p_aeltere_umhaengen, false) then
       return jsonb_build_object('konflikt', 'aeltere_ablesungen', 'ablesungen', v_aeltere);
     end if;
   end if;
@@ -919,14 +996,10 @@ begin
   insert into public.zaehler (einheit_id, immobilie_id, zaehler_typ, nummer, status, ausgebaut_am)
   values (v_jetzt.einheit_id, v_jetzt.immobilie_id, v_jetzt.zaehler_typ, p_nummer, 'ausgebaut', p_ausgebaut_am) returning * into v_alt;
   if p_ausgebaut_am is not null then
-    update public.zaehlerstand_historie set zaehler_id = v_alt.id where zaehler_id = v_jetzt.id and datum < p_ausgebaut_am;
+    perform public.zaehler_ablesungen_umhaengen(v_jetzt.id, v_alt.id, '-infinity', p_ausgebaut_am);
     update public.zaehler set eingebaut_am = coalesce(eingebaut_am, p_ausgebaut_am) where id = v_jetzt.id;
   end if;
-  if p_ausbaustand is not null then
-    insert into public.zaehlerstand_historie (einheit_id, immobilie_id, zaehler_typ, zaehler_id, stand, datum, quelle)
-    values (v_alt.einheit_id, v_alt.immobilie_id, v_alt.zaehler_typ, v_alt.id, p_ausbaustand, p_ausgebaut_am, 'Zählerwechsel (Ausbau)')
-    on conflict do nothing;
-  end if;
+  perform public.zaehler_wechselstand(v_alt.id, p_ausgebaut_am, p_ausbaustand, 'ausbau');
   perform public.zaehler_protokollieren('zaehler_nachgetragen', v_alt.id, jsonb_build_object(
     'nummer', v_alt.nummer, 'ausgebaut_am', p_ausgebaut_am, 'stand', p_ausbaustand, 'umgehaengt', coalesce(v_aeltere, '[]'::jsonb)));
   return jsonb_build_object('zaehler_id', v_alt.id, 'umgehaengt', coalesce(jsonb_array_length(v_aeltere), 0));
@@ -936,7 +1009,7 @@ $function$;
 /**
  * Ein- oder Auszugsstand eines Mietvertrags festhalten: eine Ablesung mit Tag und Zähler, der Wert am Vertrag folgt ihr.
  * Bis zum 23.12.2026 stand der Wert ohne Tag und Zähler am Vertrag, und die Historie bekam den Mietbeginn als Ablesedatum —
- * auch wenn die Übergabe Wochen später war. Ohne Stand wird der Eintrag entfernt (nicht der einer Übergabe).
+ * auch wenn die Übergabe Wochen später war. Ohne Stand wird er vom Vertrag gelöst (nicht der einer Übergabe).
  */
 create or replace function public.vertragszaehlerstand_speichern(
   p_vertrag_id uuid,
@@ -971,8 +1044,17 @@ begin
     if v_ablesung.protokoll_pfad is not null then
       raise exception 'Dieser Stand stammt aus dem Übergabeprotokoll. Bitte korrigieren statt entfernen.';
     end if;
-    delete from public.zaehlerstand_historie h
-    where h.mietvertrag_id = p_vertrag_id and h.zaehler_typ = p_typ and public.zaehlerablesung_anlass(h.quelle) = p_anlass;
+    -- Nur die Verknüpfung lösen: Abgelesen wurde der Stand trotzdem. Löschen geht in der Historie, mit Rückfrage
+    for v_ablesung in select h.* from public.zaehlerstand_historie h
+      where h.mietvertrag_id = p_vertrag_id and h.zaehler_typ = p_typ and public.zaehlerablesung_anlass(h.quelle) = p_anlass
+    loop
+      if exists (select 1 from public.zaehlerstand_historie x where x.zaehler_id = v_ablesung.zaehler_id and x.datum = v_ablesung.datum
+                 and x.stand = v_ablesung.stand and x.quelle = 'manuell' and x.mietvertrag_id is null) then
+        delete from public.zaehlerstand_historie where id = v_ablesung.id;
+      else
+        update public.zaehlerstand_historie set mietvertrag_id = null, quelle = 'manuell' where id = v_ablesung.id;
+      end if;
+    end loop;
     execute format('update public.mietvertrag set %1$I = null where id = $1', p_typ || '_' || p_anlass) using p_vertrag_id;
     return jsonb_build_object('entfernt', true);
   end if;
@@ -1033,6 +1115,7 @@ $function$;
 revoke execute on function
   public.zaehler_protokollieren(text, uuid, jsonb), public.zaehler_spiegeln(), public.zaehler_vorbereiten(), public.zaehlerablesung_zuordnen(),
   public.vertragszaehlerstand_nachziehen(uuid, text, text), public.zaehlerstand_historie_nachziehen(), public.zaehlernummer_direkt_uebernehmen(),
+  public.zaehler_ablesungen_umhaengen(uuid, uuid, date, date), public.zaehler_wechselstand(uuid, date, numeric, text),
   public.zaehler_recht_pruefen(boolean), public.zaehler_sperren(uuid), public.zaehler_am_tag(uuid, uuid, text, date),
   public.zaehlernummer_korrigieren(uuid, text, boolean), public.zaehler_wechseln(uuid, text, date, numeric, numeric, boolean),
   public.zaehlerwechsel_zuruecknehmen(uuid), public.zaehler_frueheren_nachtragen(uuid, text, date, numeric, boolean),

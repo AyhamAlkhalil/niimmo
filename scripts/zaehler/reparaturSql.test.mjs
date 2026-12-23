@@ -27,6 +27,11 @@ describe("Zählerreparatur: was ein Plan darf", () => {
     expect(planFehler([mit({ stand: 1301, am_vertrag: 694, ersetzt: 694 })])[0]).toMatch(/nur eine Null/);
   });
 
+  it("nimmt einen neuen Stand nur im dafür vorgesehenen Schritt an", () => {
+    expect(planFehler([{ ...nummer, neu: { ersetzt: 1234 } }])[0]).toMatch(/nur zum Schritt protokollstand/);
+    expect(planFehler([{ ...protokoll, neu: null }])[0]).toMatch(/nur zum Schritt protokollstand/);
+  });
+
   it("rät keinen Zähler: ohne eindeutigen nur an einem Platz ganz ohne Zähler", () => {
     expect(planFehler([mit({}, { zaehler_id: null })])[0]).toMatch(/nicht eindeutig/);
     expect(planFehler([mit({ platz_leer: true }, { zaehler_id: null })])).toEqual([]);

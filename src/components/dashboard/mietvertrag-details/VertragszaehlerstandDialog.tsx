@@ -55,7 +55,7 @@ export const VertragszaehlerstandDialog = ({ vertragId, typ, anlass, stand: bish
     try {
       await vertragszaehlerstandSpeichern({ vertragId, typ, anlass, stand: neu, datum: neu === null ? null : datum, zaehlerId: neu === null ? null : zaehlerId });
       await zaehlerAnsichtenAktualisieren(queryClient);
-      toast.success(neu === null ? "Zählerstand entfernt" : "Zählerstand gespeichert");
+      toast.success(neu === null ? "Vom Vertrag entfernt, eine Ablesung bleibt in der Historie" : "Zählerstand gespeichert");
       onClose();
     } catch (f) {
       setFehler(zaehlerFehlerText(f));

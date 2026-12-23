@@ -93,7 +93,9 @@ export function planFehler(plan) {
     if (!p.beleg) fehler.push(`${wo}: Der Beleg passt nicht zum Bestand (anderer Vertrag oder schon geändert)`);
     // Ohne Zähler am Platz legt die erste Ablesung ihn an (Trigger zaehlerablesung_zuordnen)
     if (!UUID.test(p.zaehler_id ?? "") && !p.neu?.platz_leer) fehler.push(`${wo}: Welcher Zähler eingebaut war, ist nicht eindeutig`);
-    if (p.schritt === "protokollstand") {
+    if ((p.schritt === "protokollstand") !== !!p.neu) {
+      fehler.push(`${wo}: Ein neuer Stand gehört nur zum Schritt protokollstand`);
+    } else if (p.schritt === "protokollstand") {
       const n = p.neu ?? {};
       if (!n.protokoll_pfad) fehler.push(`${wo}: Das Protokoll gehört nicht zu diesem Vertrag oder fehlt`);
       if (n.ersetzt !== null && n.ersetzt !== undefined && Number(n.ersetzt) !== 0) fehler.push(`${wo}: Ersetzt wird nur eine Null, kein erfasster Stand`);
@@ -178,6 +180,10 @@ begin
       end if;
       if p ->> 'schritt' = 'nummer_uebersicht' then
         perform public.zaehlerstand_aktuell_nachziehen((p ->> 'einheit_id')::uuid, (p ->> 'immobilie_id')::uuid, p ->> 'zaehler_typ');
+        execute format('select to_jsonb(t) from public.%I t where id = $1', p ->> 'tabelle') into v_neu using (p ->> 'zeile')::uuid;
+        if v_neu - array[p ->> 'spalte', 'aktualisiert_am', 'updated_at'] is distinct from v_alt - array[p ->> 'spalte', 'aktualisiert_am', 'updated_at'] then
+          raise exception 'Nr. %: Mit der Nummer hätte sich auch der Stand der Übersicht geändert. Das zeigt der Plan nicht.', v_nr;
+        end if;
       else
         execute format('update public.zaehlerstand_historie set %1$I = ($1 #>> ''{}'')::%2$s where id = $2', p ->> 'spalte', case p ->> 'spalte' when 'mietvertrag_id' then 'uuid' when 'datum' then 'date' else 'text' end)
           using v_soll, (p ->> 'zeile')::uuid;
@@ -228,6 +234,15 @@ begin
     if v_ist -> r.spalte is distinct from r.nachher -> r.spalte then raise exception 'Nr. %: Der Wert wurde seit der Reparatur geändert.', r.nr; end if;
     execute format('update public.%I set %I = ($1 ->> $2)::%s where id = $3', r.tabelle, r.spalte, case r.spalte when 'mietvertrag_id' then 'uuid' when 'datum' then 'date' else 'text' end) using r.vorher, r.spalte, r.zeile;
     v_anzahl := v_anzahl + 1;
+  end loop;
+  -- Der aktuelle Stand folgt wieder der Historie; über den Trigger ginge die alte Nummer gleich wieder verloren
+  for r in select distinct case when tabelle = 'einheiten' then zeile else (nachher ->> 'einheit_id')::uuid end as einheit_id,
+                  case when tabelle = 'einheiten' then replace(spalte, '_zaehler', '') else nachher ->> 'zaehler_typ' end as typ
+    from sicherung.zaehler_reparatur where lauf = '${lauf}' and zurueckgenommen_am is null and tabelle in ('einheiten', 'zaehlerstand_historie') loop
+    if r.einheit_id is null then continue; end if;
+    execute format('update public.einheiten e set %1$I = (select h.stand from public.zaehlerstand_historie h join public.zaehler z on z.id = h.zaehler_id where z.einheit_id = e.id and z.zaehler_typ = $2 and z.status = ''eingebaut'' and h.stand is not null order by h.datum desc, h.erstellt_am desc nulls last, h.id desc limit 1),
+      %2$I = (select h.datum from public.zaehlerstand_historie h join public.zaehler z on z.id = h.zaehler_id where z.einheit_id = e.id and z.zaehler_typ = $2 and z.status = ''eingebaut'' and h.stand is not null order by h.datum desc, h.erstellt_am desc nulls last, h.id desc limit 1) where e.id = $1',
+      r.typ || '_stand_aktuell', r.typ || '_stand_datum') using r.einheit_id, r.typ;
   end loop;
   alter table public.einheiten enable trigger zaehlernummer_direkt_uebernehmen;
   alter table public.immobilien enable trigger zaehlernummer_direkt_uebernehmen;

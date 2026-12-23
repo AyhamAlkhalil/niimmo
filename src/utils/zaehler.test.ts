@@ -145,7 +145,7 @@ describe("Zähler an einem Tag", () => {
 describe("Verbrauch eines Mietverhältnisses", () => {
   const alt = zaehler("alt", "8 DEL23 47164356", { status: "ausgebaut", ausgebaut_am: "2026-04-18" });
   const neu = zaehler("neu", "07 DWZ03 31477352", { eingebaut_am: "2026-04-18" });
-  const basis = { vertragId: "v", typ: "kaltwasser", beendet: false, einzugAmVertrag: null, auszugAmVertrag: null, heute: "2026-12-23" };
+  const basis = { vertragId: "v", typ: "kaltwasser", beendet: false, einzugAmVertrag: null, auszugAmVertrag: null, heute: "2026-12-23", mietbeginn: null };
   const einzug = ablesung("alt", "2026-04-17", 198.01, { quelle: "Übergabe (Einzug)", mietvertrag_id: "v", protokoll_pfad: "p.pdf" });
   const ausbau = ablesung("alt", "2026-04-18", 198.066, { quelle: "Zählerwechsel (Ausbau)" });
   const einbau = ablesung("neu", "2026-04-18", 0.05, { quelle: "Zählerwechsel (Einbau)" });
@@ -185,6 +185,32 @@ describe("Verbrauch eines Mietverhältnisses", () => {
   it("eine abgelesene 0 beim Einzug gilt", () => {
     const e = ablesung("neu", "2026-05-01", 0, { quelle: "einzug", mietvertrag_id: "v" });
     expect(vertragsverbrauch({ ...basis, zaehler: [neu], ablesungen: [e, ablesung("neu", "2026-06-01", 4)] }).verbrauch).toBe(4);
+  });
+  // QA 23.12.2026: Bei gleichem Beginn entschied die ID über die Reihenfolge, der Verbrauch fehlte trotz vollständiger Daten
+  it.each(["a", "z"])("zwei Wechsel, der erste Zähler ohne Ablesung: die ID entscheidet nichts (%s)", (id) => {
+    const erster = zaehler(id, "1", { status: "ausgebaut", ausgebaut_am: "2020-03-01" });
+    const b = zaehler("b", "2", { status: "ausgebaut", eingebaut_am: "2020-03-01", ausgebaut_am: "2025-03-01" });
+    const m = zaehler("m", "3", { eingebaut_am: "2025-03-01" });
+    const l = [ablesung("b", "2021-01-01", 10, { quelle: "einzug", mietvertrag_id: "v" }), ablesung("b", "2025-03-01", 100), ablesung("m", "2025-03-01", 0)];
+    expect(vertragsverbrauch({ ...basis, zaehler: [m, b, erster], ablesungen: l })).toMatchObject({ verbrauch: 90, wechsel: 1 });
+    expect(zaehlerAmTag([m, b, erster], l, "2019-01-01").map((z) => z.id)).toEqual([id]);
+  });
+  it("nach dem Wechsel noch nichts abgelesen: unvollständig, der belegte Teil wird genannt", () => {
+    const o = zaehler("o", "1", { status: "ausgebaut", ausgebaut_am: "2025-06-01" });
+    const n = zaehler("n", "2", { eingebaut_am: "2025-06-01" });
+    const l = [ablesung("o", "2025-01-01", 100, { quelle: "einzug", mietvertrag_id: "v" }), ablesung("o", "2025-06-01", 160)];
+    expect(vertragsverbrauch({ ...basis, zaehler: [o, n], ablesungen: l })).toMatchObject({ verbrauch: null, mindestens: 60, wechsel: 1, gruende: [{ art: "wechsel_unvollstaendig" }] });
+  });
+  it("eingebauter Zähler ohne jede Angabe wird am heutigen Tag gefunden", () => {
+    expect(zaehlerAmTag([zaehler("o", "1", { status: "ausgebaut" }), zaehler("n", "2")], [], "2026-12-01").map((z) => z.id)).toEqual(["n"]);
+  });
+  it("Einzugsstand nur am Vertrag: Auszug des Vormieters und Stände bis zum Mietbeginn sind kein späterer Stand", () => {
+    const z = zaehler("z", "S");
+    const vormieter = ablesung("z", "2026-04-02", 620, { quelle: "auszug", mietvertrag_id: "vor" });
+    const davor = ablesung("z", "2026-03-28", 620);
+    for (const a of [vormieter, davor]) {
+      expect(vertragsverbrauch({ ...basis, einzugAmVertrag: 617, mietbeginn: "2026-04-01", zaehler: [z], ablesungen: [a] })).toMatchObject({ verbrauch: null, gruende: [{ art: "keine_spaetere_ablesung" }] });
+    }
   });
   it("beendet ohne Auszugsstand: nichts aus der Zeit danach", () => {
     const r = vertragsverbrauch({ ...basis, beendet: true, zaehler: [alt, neu], ablesungen: [einzug, ausbau, einbau, ablesung("neu", "2026-12-01", 50)] });

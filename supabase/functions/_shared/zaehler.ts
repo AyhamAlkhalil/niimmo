@@ -143,8 +143,15 @@ const mitStand = (ablesungen: readonly Zaehlerablesung[], zaehlerId: string): Za
 /** Zähler eines Platzes in der Reihenfolge ihres Einbaus; der eingebaute steht zuletzt */
 export function zaehlerReihenfolge(amPlatz: readonly Zaehler[], ablesungen: readonly Zaehlerablesung[]): Zaehler[] {
   const beginn = (z: Zaehler) => z.eingebaut_am ?? mitStand(ablesungen, z.id)[0]?.datum ?? z.ausgebaut_am ?? "";
+  // Ohne Einbautag und Ablesungen fällt der Beginn auf den Ausbautag, also auf den Einbautag des Nachfolgers. Dann gilt:
+  // wer früher ausgebaut wurde, war früher da; am selben Tag der mit unbekanntem Einbau (QA 23.12.2026, vorher entschied die ID)
   return [...amPlatz].sort(
-    (a, b) => Number(a.status === "eingebaut") - Number(b.status === "eingebaut") || beginn(a).localeCompare(beginn(b)) || a.id.localeCompare(b.id)
+    (a, b) =>
+      Number(a.status === "eingebaut") - Number(b.status === "eingebaut") ||
+      beginn(a).localeCompare(beginn(b)) ||
+      (a.ausgebaut_am ?? "").localeCompare(b.ausgebaut_am ?? "") ||
+      Number(a.eingebaut_am !== null) - Number(b.eingebaut_am !== null) ||
+      a.id.localeCompare(b.id)
   );
 }
 
@@ -157,7 +164,8 @@ export function zaehlerAmTag(amPlatz: readonly Zaehler[], ablesungen: readonly Z
   if (reihe.length <= 1) return reihe;
   return reihe.filter((z, i) => {
     const eigene = mitStand(ablesungen, z.id);
-    const von = z.eingebaut_am ?? (i === 0 ? "" : eigene[0]?.datum ?? "9999-12-31");
+    // Ohne eigene Angabe beginnt er frühestens mit dem Ausbau des Vorgängers
+    const von = z.eingebaut_am ?? (i === 0 ? "" : eigene[0]?.datum ?? reihe[i - 1].ausgebaut_am ?? "");
     const bis = z.status === "eingebaut" ? "9999-12-31" : z.ausgebaut_am ?? eigene.at(-1)?.datum ?? "";
     return datum >= von && datum <= bis;
   });
@@ -306,6 +314,8 @@ export function vertragsverbrauch(e: {
   ablesungen: readonly Zaehlerablesung[];
   /** yyyy-MM-dd */
   heute: string;
+  /** Vertraglicher Mietbeginn: Ohne Ablesetag des Einzugs zählt eine Ablesung bis dahin nicht als späterer Stand */
+  mietbeginn: string | null | undefined;
 }): Vertragsverbrauch {
   const amPlatz = e.zaehler.filter((z) => z.zaehler_typ === e.typ);
   const ablesungen = e.ablesungen.filter((a) => a.zaehler_typ === e.typ);
@@ -321,17 +331,41 @@ export function vertragsverbrauch(e: {
   if (e.beendet && !mitAuszug) return leer({ art: "auszug_fehlt" });
   const bis = auszug.art === "ablesung" ? auszug.ablesung : mitAuszug ? null : eingebaut ? juengsteAblesung(eingebaut.id, ablesungen, e.heute) : null;
 
+  const reihe = zaehlerReihenfolge(amPlatz, ablesungen);
+  const stelle = (zaehlerId: string) => reihe.findIndex((z) => z.id === zaehlerId);
+
   if (einzug.art === "ablesung" && bis) {
     if (bis.id === einzug.ablesung.id || (!mitAuszug && bis.datum <= einzug.ablesung.datum && bis.zaehler_id === einzug.ablesung.zaehler_id)) {
       return leer({ art: "keine_spaetere_ablesung" }, bis);
     }
     const r = verbrauchZwischen(einzug.ablesung, bis, amPlatz, ablesungen);
-    return { verbrauch: r.verbrauch, mindestens: r.mindestens, ohneDatum: false, einzug, bis, wechsel: Math.max(0, new Set(r.abschnitte.map((a) => a.zaehler.id)).size - 1), gruende: r.gruende };
+    return { verbrauch: r.verbrauch, mindestens: r.mindestens, ohneDatum: false, einzug, bis, wechsel: Math.max(0, stelle(bis.zaehler_id) - stelle(einzug.ablesung.zaehler_id)), gruende: r.gruende };
+  }
+
+  // Nach einem Wechsel hat der eingebaute Zähler noch gar keinen Stand: belegt ist nur der Teil am Vorgänger
+  if (einzug.art === "ablesung" && !mitAuszug && eingebaut && stelle(einzug.ablesung.zaehler_id) < stelle(eingebaut.id)) {
+    const abgelesen = reihe
+      .slice(stelle(einzug.ablesung.zaehler_id), -1)
+      .map((z) => ({ zaehler: z, letzter: mitStand(ablesungen, z.id).filter((a) => a.datum <= e.heute).at(-1) ?? null }))
+      .filter((x) => x.letzter !== null)
+      .at(-1);
+    if (abgelesen?.letzter) {
+      const r = verbrauchZwischen(einzug.ablesung, abgelesen.letzter, amPlatz, ablesungen);
+      return {
+        verbrauch: null, mindestens: r.mindestens || null, ohneDatum: false, einzug, bis: null,
+        wechsel: stelle(eingebaut.id) - stelle(einzug.ablesung.zaehler_id),
+        gruende: [...r.gruende, { art: "wechsel_unvollstaendig", alt: abgelesen.zaehler, neu: eingebaut, letzter: abgelesen.letzter, erster: null }],
+      };
+    }
   }
 
   // Mindestens ein Stand ohne Ablesung: rechnen lässt sich das nur, wenn es hier immer derselbe Zähler war
   const endstand = bis ? zahl(bis.stand) : auszug.art === "ohne_ablesung" ? auszug.stand : null;
   if (endstand === null) return leer({ art: "keine_spaetere_ablesung" });
+  // Der Auszugsstand des Vormieters oder eine Ablesung bis zum Mietbeginn liegt nicht nach dem Einzug
+  if (!mitAuszug && bis && ((bis.mietvertrag_id && bis.mietvertrag_id !== e.vertragId) || (e.mietbeginn && bis.datum <= e.mietbeginn))) {
+    return leer({ art: "keine_spaetere_ablesung" }, bis);
+  }
   if (amPlatz.length > 1) return leer({ art: "zaehler_unbekannt", anlass: einzug.art === "ohne_ablesung" ? "einzug" : "auszug" }, bis);
   if (endstand < einzug.stand) return leer({ art: "ende_vor_beginn" }, bis);
   const menge = gerundet(endstand - einzug.stand);
