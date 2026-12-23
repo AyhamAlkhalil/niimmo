@@ -1,0 +1,26 @@
+{
+  "hinweis": "Am 23.12.2026 aus unterschriebenen Übergabeprotokollen abgelesen. ablesungen: Stände, die bisher nur am Vertrag stehen; ersetzt nennt den Vertragswert, den das Protokoll widerlegt (nur Nullen aus der alten Vertragsbearbeitung). zaehlernummer nur, wo am Platz noch kein Zähler erfasst ist. ablesetage: vorhandene Ablesungen, deren Tag das Protokoll widerlegt. Passt ein Beleg nicht zum Bestand, bricht der Probelauf ab.",
+  "ablesungen": [
+    { "mietvertrag_id": "c2fa1ea8-2151-44ef-ab28-84a3f309a8f5", "zaehler_typ": "kaltwasser", "anlass": "einzug", "stand": 198.01, "datum": "2026-04-17", "dokument_id": "45a542d0-d599-4991-b221-4d70d4c161ad" },
+    { "mietvertrag_id": "c2fa1ea8-2151-44ef-ab28-84a3f309a8f5", "zaehler_typ": "strom", "anlass": "einzug", "stand": 7917, "datum": "2026-04-17", "dokument_id": "45a542d0-d599-4991-b221-4d70d4c161ad" },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000000905001", "zaehler_typ": "strom", "anlass": "einzug", "stand": 0, "datum": "2024-03-15", "dokument_id": "8544013e-3708-4b4b-9b7c-fd239a9177f0" },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000000905001", "zaehler_typ": "kaltwasser", "anlass": "einzug", "stand": 0.041, "datum": "2024-03-15", "dokument_id": "8544013e-3708-4b4b-9b7c-fd239a9177f0", "ersetzt": 0 },
+    { "mietvertrag_id": "1bdeddce-722c-4c61-8c5e-ee31a2081566", "zaehler_typ": "strom", "anlass": "einzug", "stand": 617, "datum": "2026-04-17", "dokument_id": "79ca0ced-9365-4ef9-9776-9c50118f4133" },
+    { "mietvertrag_id": "4717b475-ff8c-4b95-b6a9-ab87c4583060", "zaehler_typ": "strom", "anlass": "einzug", "stand": 783, "datum": "2025-11-15", "dokument_id": "ca995052-c91f-415c-996c-9a86c5e3d875" },
+    { "mietvertrag_id": "401a3d54-07fd-4075-8c93-38ad172d5a6c", "zaehler_typ": "strom", "anlass": "einzug", "stand": 16410, "datum": "2026-02-13", "dokument_id": "bbc82072-c891-4f4d-9660-2671f8539c68" },
+    { "mietvertrag_id": "65865722-322c-40ca-aa07-2c4d177264b2", "zaehler_typ": "strom", "anlass": "einzug", "stand": 1225.85, "datum": "2025-09-26", "dokument_id": "375fbb2e-c129-44e4-bf31-c5ff90bd4f4b" },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000000310001", "zaehler_typ": "strom", "anlass": "auszug", "stand": 791.53, "datum": "2025-09-01", "dokument_id": "eba4f66a-26a9-4f18-8bc6-12a8620b321a" },
+    { "mietvertrag_id": "1fdb3e81-94a8-4bb0-ad1e-5d782f65a9eb", "zaehler_typ": "strom", "anlass": "einzug", "stand": 791.53, "datum": "2025-09-01", "dokument_id": "fb6cbd7e-cad3-42a0-a061-7704fb0376c0" },
+    { "mietvertrag_id": "1c11dfa9-cd82-4b8b-81f7-3ad1f75acf33", "zaehler_typ": "kaltwasser", "anlass": "einzug", "stand": 48.501, "datum": "2026-01-13", "dokument_id": "bafffe88-c168-4dde-bb8d-211e1114343b", "zaehlernummer": "8EMTB118764774" },
+    { "mietvertrag_id": "1c11dfa9-cd82-4b8b-81f7-3ad1f75acf33", "zaehler_typ": "strom", "anlass": "einzug", "stand": 133.07, "datum": "2026-01-13", "dokument_id": "bafffe88-c168-4dde-bb8d-211e1114343b", "zaehlernummer": "605276-D2", "anmerkung": "Protokoll 133,067; am Vertrag auf zwei Stellen gerundet" },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000001109001", "zaehler_typ": "strom", "anlass": "einzug", "stand": 5127, "datum": "2025-05-20", "dokument_id": "7a750d08-96ea-4076-a841-7d38154a9665" },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000001109001", "zaehler_typ": "gas", "anlass": "einzug", "stand": 43189.998, "datum": "2025-05-20", "dokument_id": "7a750d08-96ea-4076-a841-7d38154a9665", "anmerkung": "Protokoll 43189,99; am Vertrag eine Stelle genauer" },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000000701001", "zaehler_typ": "kaltwasser", "anlass": "einzug", "stand": 484, "datum": "2023-04-11", "dokument_id": "4179b404-900e-410c-8627-862f7af73e6c", "zaehlernummer": "67331" },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000000202001", "zaehler_typ": "strom", "anlass": "einzug", "stand": 3259, "datum": "2023-06-23", "dokument_id": "af7c5568-2986-498f-96d6-d63ed362c2e6", "ersetzt": 0 },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000000202001", "zaehler_typ": "kaltwasser", "anlass": "einzug", "stand": 2, "datum": "2023-06-23", "dokument_id": "af7c5568-2986-498f-96d6-d63ed362c2e6", "ersetzt": 0 },
+    { "mietvertrag_id": "00000000-0000-0000-0000-000000509001", "zaehler_typ": "strom", "anlass": "einzug", "stand": 765, "datum": "2024-04-30", "dokument_id": "c1f7f6cb-c1b5-4b26-ba08-38290e1244ff", "ersetzt": 0 }
+  ],
+  "ablesetage": [
+    { "ablesung_id": "e47f2809-256f-4431-baf5-7f842f86d025", "von": "2026-07-03", "auf": "2026-01-27", "dokument_id": "d38d4734-14e5-4970-98c3-3a7a3df73f40" }
+  ]
+}
