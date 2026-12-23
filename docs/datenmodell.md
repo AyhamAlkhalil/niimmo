@@ -68,7 +68,7 @@ Es gibt **keinen** Statuswert an der Einheit. „Leer" wird an zehn Stellen unte
 |---|---|
 | `einheitentyp` | Wohnung, Gewerbe, Stellplatz, Garage, Haus, Lager, Sonstiges |
 | `einbaukueche` | bool — löst im Vertrag den (nicht angeschlossenen) Küchen-Leihvertrag aus |
-| Zählerstände | `strom_/gas_/kaltwasser_/warmwasser_stand_aktuell` + `_datum` + Nummer |
+| Zählerstände | `strom_/gas_/kaltwasser_/warmwasser_stand_aktuell` + `_datum` + Nummer — Spiegel des eingebauten Zählers (`zaehler`), siehe [zaehlerverwaltung.md](zaehlerverwaltung.md) |
 
 ### Forderung — `mietforderungen`
 
@@ -128,7 +128,8 @@ Stellen, an denen dieselbe Aussage mehrfach gespeichert ist und auseinanderlaufe
 | Aussage | Ablagen | Führend | Zustand |
 |---|---|---|---|
 | Vertragsende | `ende_datum`, `kuendigungsdatum` | `ende_datum` | manueller Kündigungsweg füllt es nicht |
-| Zählerstand | `einheiten.*_stand_aktuell`, `zaehlerstand_historie`, `mietvertrag.*_einzug/_auszug` | keine | kein Schreibweg bedient alle drei |
+| Zählerstand | `einheiten.*_stand_aktuell`, `zaehlerstand_historie`, `mietvertrag.*_einzug/_auszug` | `zaehlerstand_historie` | seit 23.12.2026 folgen die anderen per Trigger |
+| Zählernummer | `zaehler.nummer`, `einheiten.*_zaehler`, `immobilien.allgemein_*_zaehler*`, `zaehlerstand_historie.zaehler_nummer` | `zaehler.nummer` | seit 23.12.2026 folgen die anderen per Trigger |
 | Restschuld Darlehen | `darlehen.restschuld` + `restschuld_stichtag`, Analytics-Berechnung, Chatbot | `restschuld` zum Stichtag | seit 22.10.2026 rechnen Objektansicht, Darlehensverwaltung und Suche über `utils/darlehenBerechnung.ts` bis heute fort; Analytics und Chatbot lesen weiter eigene Werte |
 | Betriebskosten | `betriebskosten`, `betriebskosten_positionen` | `betriebskosten` | Summengleichheit nur beim PDF-Druck geprüft |
 | Kaution | `kaution_betrag`, `kaution_ist`, `kaution_status` | Beträge | Status wird nie nachgezogen |

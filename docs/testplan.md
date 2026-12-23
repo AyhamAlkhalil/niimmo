@@ -73,7 +73,9 @@ Einstieg: Dashboard → „Übergabe"
 - [ ] Foto je Zähler aufnehmen
 - [ ] Beide Unterschriften setzen
 - [ ] PDF-Vorschau, dann speichern → Protokoll liegt unter den Dokumenten
-- [ ] Zählerstände stehen danach am Vertrag (`strom_einzug` etc.)
+- [ ] Zählerstände stehen danach am Vertrag (`strom_einzug` etc.), in der Historie und in der Einheit-Historie, mit dem
+      Tag der Übergabe (nicht dem Mietbeginn)
+- [ ] Andere Zählernummer eintippen → die App fragt „derselbe Zähler“ oder „gewechselt“; ohne Antwort kein Speichern
 - [ ] E-Mail an Mieter versenden (bewusster zweiter Klick)
 - [ ] Versorgerbenachrichtigung — ⚠️ Absender muss „NiImmo Wohnungsbaugesellschaft mbH" sein
 - [ ] Dialog nach dem Speichern **ohne Versand** schließen → in der Übergabe-Liste den Vertrag erneut wählen →
@@ -230,6 +232,11 @@ Einstieg: Objekt → Nebenkosten
 - [ ] Darlehen anlegen, Objekt zuordnen, Restschuld pflegen
 - [ ] ❓ Restschuld in Dashboard, Auswertung und Chatbot vergleichen — bekannter Widerspruch (C8)
 - [ ] Zählerverwaltung: Stand erfassen, Historie zeigt Verbrauchsdifferenz
+- [ ] Zählernummer berichtigen (nur Leerzeichen) → Übersicht und Historie zeigen sofort dieselbe Nummer
+- [ ] Zähler wechseln mit Aus- und Einbaustand → alte Stände bleiben beim alten Zähler, Verbrauch im Vertrag rechnet
+      über den Wechsel
+- [ ] Einzugsstand am Vertrag nachtragen → Ablesedatum ist Pflicht; ein späterer Stand ändert ihn nicht
+- [ ] Vertrag ohne Einzugsstand → „Nicht erfasst“ und kein Verbrauch, keine Null
 - [ ] Dokument am Vertrag hochladen, Kategorie setzen, Vorschau öffnen, löschen
 - [ ] ⚠️ Als Hausmeister: Dokumente sind gesperrt
 

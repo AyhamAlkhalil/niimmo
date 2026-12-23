@@ -37,6 +37,14 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "1.35.0",
+    datum: "2026-12-23",
+    aenderungen: [
+      { art: "neu", titel: "Zählerwechsel erfassen: alter und neuer Zähler bleiben getrennt, der Verbrauch rechnet über den Wechsel" },
+      { art: "neu", titel: "Ein- und Auszugsstände am Vertrag mit Ablesetag; fehlende Angaben werden benannt" },
+    ],
+  },
+  {
     version: "1.34.0",
     datum: "2026-12-19",
     aenderungen: [

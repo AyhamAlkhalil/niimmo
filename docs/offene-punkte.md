@@ -7,6 +7,14 @@ am Code kartiert, jeder Befund von einem zweiten Durchgang gegengeprüft (32 ver
 Dieses Dokument ordnet und priorisiert. Die vollständige Liste zum Abarbeiten steht in
 [befundliste.md](befundliste.md), die Regeln zur Vermeidung in [architektur.md](architektur.md).
 
+## Stand der Umsetzung (23.12.2026)
+
+**23.12.2026 — Zähler mit eigener Identität** ([zaehlerverwaltung.md](zaehlerverwaltung.md)), **noch nicht live**: Nummer
+in Übersicht und Historie lief auseinander, Einzugsstände standen ohne Datum und Zähler am Vertrag, Verbräuche
+rechneten über Zählerwechsel hinweg. Prüf- und Reparaturskripte in `scripts/zaehler/`. Offen: Freigabe und Einführung,
+Fälle der Kategorie B und C (dieselbe Prüfung listet sie mit Einheit und Vorschlag), Übergabedatum als eigenes Feld,
+Verbräuche der Abrechnung aus den Zählern vorschlagen.
+
 ## Stand der Umsetzung (17.12.2026)
 
 **17.12.2026 — Bankimport idempotent und prüfbar** ([bankimport.md](bankimport.md)): Ein Reimport am 14.12.2026

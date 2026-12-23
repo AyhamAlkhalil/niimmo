@@ -46,6 +46,7 @@ die häufigste Fehlerquelle dieses Projekts.
 | Betriebskosten verteilen? | `utils/nebenkostenBerechnung.ts` | Rechnen in einer Step-Komponente |
 | Zahleneingabe? | `components/ui/input.tsx` (normalisiert über `decimalInput.ts`) | rohes `<input type="number">` |
 | Zählerstand lesen? | `utils/zaehlerstandUtils.ts` | `parseFloat` auf der Rohkette |
+| Welcher Zähler, welcher Verbrauch? | `_shared/zaehler.ts` (`utils/zaehler.ts`), Regeln in [zaehlerverwaltung.md](zaehlerverwaltung.md) | Nummern als Text vergleichen, Differenz zweier Stände ohne Blick auf den Zähler |
 | Name anzeigen? | `utils/benutzerName.ts` | lokale Zusammensetzung |
 | Briefseite setzen? | `utils/pdf/briefLayout.ts` (`createLayout`) | eigene `checkPageBreak`/`drawJustifiedText`-Kopie |
 | Bild ins PDF? | `blobToPdfImage()` aus `utils/pdfImageUtils.ts` | Blob oder DataURL direkt an `addImage` |
