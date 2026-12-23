@@ -747,6 +747,7 @@ export const HausmeisterDashboard = () => {
                                   {hasUnsavedChanges(einheit.id) && (
                                     <Button
                                       size="sm"
+                                      aria-label="Zählerstände speichern"
                                       onClick={() => saveUnitChanges(einheit.id)}
                                       disabled={savingUnits.has(einheit.id)}
                                       className="h-6 px-2 text-xs bg-green-600 hover:bg-green-700"

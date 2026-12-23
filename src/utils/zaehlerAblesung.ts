@@ -1,4 +1,4 @@
-import { parseZaehlerstand } from "@/utils/zaehlerstandUtils";
+import { parseZaehlerstand, zaehlerstandAnzeige } from "@/utils/zaehlerstandUtils";
 
 /**
  * Was das Speichern eines Zählers in einer Erfassungsmaske bedeutet (Zählerverwaltung,
@@ -72,12 +72,24 @@ export function ablesungAktion(
   return { art: "neu", stand, datum, wirdAktuell: !altDatum || datum >= altDatum };
 }
 
-/** Kurztext für die Rückmeldung nach dem Speichern */
+/**
+ * Kurztext für die Rückmeldung nach dem Speichern. Gespeichert ist die Ablesung in jedem Fall; der Hinweis nennt,
+ * was daran auffällt. Seit 23.12.2026 auch ein kleinerer Stand (so blieb ein Zählerwechsel unbemerkt: 198 m³, dann
+ * 0,05 m³ am vermeintlich selben Zähler) und ein zweiter Stand am selben Tag.
+ */
 export function ablesungHinweis(aktion: AblesungAktion, aktuell: AktuelleAblesung): string | null {
-  if (aktion.art === "neu" && !aktion.wirdAktuell) {
-    const datum = tag(aktuell.datum);
-    const [j, m, t] = (datum ?? "").split("-");
-    return `Nur in der Historie gespeichert: Der aktuelle Stand${datum ? ` vom ${t}.${m}.${j}` : ""} ist neuer.`;
+  if (aktion.art !== "neu") return null;
+  const altDatum = tag(aktuell.datum);
+  const altStand = alsZahl(aktuell.stand);
+  const [j, m, t] = (altDatum ?? "").split("-");
+  const am = altDatum ? ` vom ${t}.${m}.${j}` : "";
+  if (!aktion.wirdAktuell) return `Nur in der Historie gespeichert: Der aktuelle Stand${am} ist neuer.`;
+  if (altStand === null || !altDatum) return null;
+  if (aktion.datum === altDatum) {
+    return `Am ${t}.${m}.${j} stehen jetzt zwei Stände: ${zaehlerstandAnzeige(altStand)} und ${zaehlerstandAnzeige(aktion.stand)}. Den falschen bitte in der Historie löschen.`;
+  }
+  if (aktion.stand < altStand) {
+    return `Der Stand ist kleiner als der${am} (${zaehlerstandAnzeige(altStand)}). Wurde der Zähler gewechselt, bitte an der Zählernummer erfassen, sonst den Stand in der Historie berichtigen.`;
   }
   return null;
 }

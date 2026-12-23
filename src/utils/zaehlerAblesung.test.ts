@@ -56,8 +56,26 @@ describe("ablesungAktion", () => {
   });
 
   it("kein Hinweis, wenn die Ablesung aktuell wird oder nur das Datum korrigiert wird", () => {
-    expect(ablesungHinweis({ art: "neu", stand: 1, datum: HEUTE, wirdAktuell: true }, aktuell)).toBeNull();
+    expect(ablesungHinweis({ art: "neu", stand: 22000, datum: HEUTE, wirdAktuell: true }, aktuell)).toBeNull();
+    expect(ablesungHinweis({ art: "neu", stand: 1, datum: HEUTE, wirdAktuell: true }, { stand: null, datum: null })).toBeNull();
     expect(ablesungHinweis({ art: "datum_korrigieren", stand: 1, vonDatum: "2026-11-07", aufDatum: "2026-10-29" }, aktuell)).toBeNull();
+  });
+});
+
+describe("Hinweise auf auffällige Stände (23.12.2026)", () => {
+  it("kleinerer Stand: Zählerwechsel oder Tippfehler", () => {
+    // Kundenfall Bennigsen: 198,066 m³, danach 0,05 m³ am vermeintlich selben Zähler
+    const vorher = { stand: 198.066, datum: "2026-04-17" };
+    const hinweis = ablesungHinweis(ablesungAktion({ stand: "0,05", datum: "2026-04-18" }, vorher, HEUTE), vorher);
+    expect(hinweis).toContain("kleiner als der vom 17.04.2026 (198,066)");
+    expect(hinweis).toContain("gewechselt");
+  });
+
+  it("zweiter Stand am selben Tag", () => {
+    const vorher = { stand: 0.75, datum: HEUTE };
+    expect(ablesungHinweis(ablesungAktion({ stand: "0,9", datum: "" }, vorher, HEUTE), vorher)).toBe(
+      "Am 26.11.2026 stehen jetzt zwei Stände: 0,75 und 0,9. Den falschen bitte in der Historie löschen."
+    );
   });
 });
 
