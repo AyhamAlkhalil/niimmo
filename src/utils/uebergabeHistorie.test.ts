@@ -29,6 +29,26 @@ describe("uebergabeArt", () => {
 });
 
 describe("uebergabenJeVertrag", () => {
+  // 23.12.2026: Ein am Vertrag nachgetragener Einzugsstand fehlte hier, die Karte sagte „ohne Zählerstände“
+  it("zeigt am Vertrag nachgetragene Ein- und Auszugsstände, auch beim Protokoll desselben Termins", () => {
+    const m = uebergabenJeVertrag([ALT, NEU], [
+      ablesung({ mietvertrag_id: "neu", quelle: "einzug", datum: "2026-10-03", stand: 7 }),
+      ablesung({ mietvertrag_id: "alt", quelle: "auszug", datum: "2026-09-30", stand: 5 }),
+    ]);
+    const mitProtokoll = protokolleErgaenzen(m, [{ mietvertrag_id: "neu", art: "einzug", datum: "2026-10-03", pfad: "p/scan.pdf" }]);
+    expect(mitProtokoll.get("neu")).toMatchObject([{ art: "einzug", datum: "2026-10-03", protokollPfad: "p/scan.pdf", ablesungen: [{ stand: 7 }] }]);
+    expect(mitProtokoll.get("alt")).toMatchObject([{ art: "auszug", ablesungen: [{ stand: 5 }] }]);
+  });
+
+  it("rät bei nachgetragenen Ständen ohne Vertrag nicht nach dem Datum und nimmt keine Zählerwechsel auf", () => {
+    const m = uebergabenJeVertrag([ALT, NEU], [
+      ablesung({ mietvertrag_id: null, quelle: "einzug" }),
+      ablesung({ mietvertrag_id: "neu", quelle: "Zählerwechsel (Einbau)" }),
+      ablesung({ mietvertrag_id: "neu", quelle: "manuell" }),
+    ]);
+    expect([...m.values()].flat()).toEqual([]);
+  });
+
   it("ordnet nach dem eingetragenen Vertrag und gruppiert je Übergabe", () => {
     const m = uebergabenJeVertrag(
       [ALT, NEU],

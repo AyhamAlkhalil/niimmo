@@ -8,6 +8,8 @@
  * beginnt, ein Auszug zum Vertrag, der um diesen Tag endet.
  */
 
+import { ablesungAnlass } from "@/utils/zaehler";
+
 export interface UebergabeAblesung {
   id: string;
   zaehler_typ: string;
@@ -50,6 +52,16 @@ export function uebergabeArt(quelle: string | null): UebergabeArt | null {
   return null;
 }
 
+/**
+ * Ein Ein- oder Auszugsstand, der am Vertrag nachgetragen wurde (seit 23.12.2026): Er steht nicht im
+ * Übergabedialog, gehört aber zu demselben Einzug — sonst stand hier „ohne Zählerstände“, obwohl der
+ * Vertrag sie zeigt. Nur mit Vertragsbezug, ohne ihn wird nicht nach dem Datum geraten.
+ */
+function nachgetragen(a: UebergabeAblesung): UebergabeArt | null {
+  const anlass = a.mietvertrag_id ? ablesungAnlass(a.quelle) : null;
+  return anlass === "einzug" || anlass === "auszug" ? anlass : null;
+}
+
 const tage = (a: string, b: string) => Math.abs(Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86_400_000;
 
 /** Liegen zwei Verträge gleich nah, wird nicht geraten — der Eintrag bleibt ohne Zuordnung. */
@@ -81,7 +93,7 @@ export function uebergabenJeVertrag(
 ): Map<string | null, UebergabeEreignis[]> {
   const gruppen = new Map<string, { vertrag: string | null; ereignis: UebergabeEreignis }>();
   for (const a of ablesungen) {
-    const art = uebergabeArt(a.quelle);
+    const art = uebergabeArt(a.quelle) ?? nachgetragen(a);
     if (!art) continue;
     const vertrag = a.mietvertrag_id ?? vertragNachDatum(art, a.datum, vertraege);
     const schluessel = `${vertrag ?? "-"}|${art}|${a.datum}`;
