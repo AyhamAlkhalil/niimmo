@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ablesungAktion, ablesungHinweis } from "./zaehlerAblesung";
+import { ablesungAktion, ablesungHinweis, entwurfNachfuehren } from "./zaehlerAblesung";
 
 const HEUTE = "2026-11-26";
 const aktuell = { stand: 21936.049, datum: "2026-11-07" };
@@ -125,4 +125,17 @@ describe("Verdrahtung: Masken schreiben nur Ablesungen", () => {
     expect(sql).toMatch(/create trigger zaehlerstand_direkt_als_ablesung\s+after update of kaltwasser_stand_aktuell/);
     expect(sql).toMatch(/on public\.immobilien/);
   });
+});
+
+describe("offener Entwurf nach einer Berichtigung in der Historie (Review 24.12.2026)", () => {
+  const basis = { strom_zaehler: "1 ABC", strom_stand: "500", strom_datum: "2026-12-01", gas_stand: "20" };
+  it("unberührte Felder folgen, Eingetipptes bleibt", () => {
+    expect(entwurfNachfuehren({ ...basis, gas_stand: "25" }, basis, { ...basis, strom_zaehler: "1ABC", strom_stand: "450", gas_stand: "21" }))
+      .toEqual({ strom_zaehler: "1ABC", strom_stand: "450", strom_datum: "2026-12-01", gas_stand: "25" });
+  });
+  it("danach schreibt das Speichern den alten Stand nicht mehr zurück", () => {
+    const entwurf = entwurfNachfuehren(basis, basis, { ...basis, strom_stand: "450" });
+    expect(ablesungAktion({ stand: entwurf.strom_stand, datum: entwurf.strom_datum }, { stand: 450, datum: "2026-12-01" }, "2026-12-24")).toEqual({ art: "keine" });
+  });
+  it("ohne Änderung bleibt es dasselbe Objekt (kein neues Zeichnen)", () => expect(entwurfNachfuehren(basis, { ...basis }, { ...basis })).toBe(basis));
 });

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /**
  * SQL der Zählerreparatur (23.12.2026). Getrennt vom Aufruf, damit Vitest Plan und Schutzregeln prüfen kann.
  *
@@ -5,6 +7,9 @@
  * (Kategorie A). Kein Stand einer vorhandenen Ablesung wird verändert, ein Ablesetag nur mit Beleg, gelöscht wird nichts.
  * Alles andere meldet pruefung.sql.
  */
+
+/** Prüfsumme des Plans: Ausgeführt wird genau, was der Probelauf gezeigt hat */
+export const planPruefsumme = (plan) => createHash("sha256").update(JSON.stringify(plan)).digest("hex");
 
 /** JSON als SQL-Text. Die Dollar-Marke kommt in keinem Plan vor; täte sie es, wäre der Text zu Ende — deshalb die Prüfung. */
 export function alsJson(wert) {
@@ -213,11 +218,16 @@ begin;
 set local lock_timeout = '10s';
 set local client_min_messages = warning;
 do $zurueck$
-declare r record; v_ist jsonb; v_anzahl integer := 0;
+declare r record; v_ist jsonb; v_wert numeric; v_anzahl integer := 0;
 begin
   for r in select * from sicherung.zaehler_reparatur where lauf = '${lauf}' and zurueckgenommen_am is null and spalte is null order by nr desc loop
     select to_jsonb(t) into v_ist from public.zaehlerstand_historie t where id = r.zeile for update;
     if v_ist is distinct from r.nachher then raise exception 'Nr. %: Die Ablesung wurde seit der Reparatur geändert.', r.nr; end if;
+    execute format('select %I from public.mietvertrag where id = $1 for update', r.vorher ->> 'spalte') into v_wert using (r.vorher ->> 'mietvertrag_id')::uuid;
+    if v_wert is distinct from (r.nachher ->> 'stand')::numeric or exists (select 1 from public.zaehlerstand_historie h where h.id <> r.zeile
+         and h.mietvertrag_id = (r.vorher ->> 'mietvertrag_id')::uuid and h.zaehler_typ = r.nachher ->> 'zaehler_typ' and public.zaehlerablesung_anlass(h.quelle) = public.zaehlerablesung_anlass(r.nachher ->> 'quelle')) then
+      raise exception 'Nr. %: Der Stand am Vertrag wurde seit der Reparatur geändert.', r.nr;
+    end if;
     delete from public.zaehlerstand_historie where id = r.zeile;
     execute format('update public.mietvertrag set %1$I = $1 where id = $2 and %1$I is distinct from $1', r.vorher ->> 'spalte') using (r.vorher ->> 'wert')::numeric, (r.vorher ->> 'mietvertrag_id')::uuid;
     if (r.vorher ->> 'zaehler_angelegt')::boolean then delete from public.zaehler where id = r.zaehler_id; end if;

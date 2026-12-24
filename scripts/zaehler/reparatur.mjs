@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ausfuehrenSql, fuerObjekt, planFehler, planSql, UUID, zuruecknehmenSql } from "./reparaturSql.mjs";
+import { ausfuehrenSql, fuerObjekt, planFehler, planPruefsumme, planSql, UUID, zuruecknehmenSql } from "./reparaturSql.mjs";
 
 const args = process.argv.slice(2);
 const wert = (name) => {
@@ -68,7 +68,8 @@ if (args.includes("--zuruecknehmen")) {
 } else if (args.includes("--ausfuehren")) {
   if (args.includes("--objekt")) ende("--objekt gehört zum Probelauf: Ausgeführt wird immer der ganze gezeigte Plan.");
   const datei = wert("--plan") ?? ende("Zum Ausführen gehört der Plan aus dem Probelauf: --plan <datei>");
-  const { plan } = JSON.parse(readFileSync(datei, "utf-8"));
+  const { plan, pruefsumme } = JSON.parse(readFileSync(datei, "utf-8"));
+  if (pruefsumme !== planPruefsumme(plan)) ende("Nichts geändert. Der Plan weicht vom Probelauf ab. Bitte einen neuen Probelauf machen.");
   const fehler = planFehler(plan);
   if (fehler.length > 0) ende(`Nichts geändert.\n${fehler.join("\n")}`);
   const lauf = randomUUID();
@@ -86,7 +87,7 @@ if (args.includes("--zuruecknehmen")) {
   if (plan.length > 0) {
     mkdirSync(".tmp", { recursive: true });
     const datei = join(".tmp", `zaehler-reparatur-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-    writeFileSync(datei, JSON.stringify({ erstellt: new Date().toISOString(), plan }, null, 2), { mode: 0o600 });
+    writeFileSync(datei, JSON.stringify({ erstellt: new Date().toISOString(), pruefsumme: planPruefsumme(plan), plan }, null, 2), { mode: 0o600 });
     console.log(`\nPlan: ${datei}\nAusführen: node scripts/zaehler/reparatur.mjs --ausfuehren --plan ${datei}`);
   }
 }

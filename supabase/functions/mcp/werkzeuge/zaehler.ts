@@ -333,12 +333,21 @@ const zaehlerWechseln: Werkzeug = {
   schreibt: true,
   idempotent: true,
   async ausfuehren(e, ctx) {
-    const { spalten, eingebaut } = await platz(e, ctx);
+    const { spalten, eingebaut, amPlatz } = await platz(e, ctx);
     if (!eingebaut) throw new Fachfehler('Hier ist noch kein Zähler erfasst. Die Nummer des neuen mit zaehlernummer_aendern hinterlegen.');
     const nummer = (e.neue_nummer as string).trim();
     const tag = e.gewechselt_am as string;
     // Zweiter Aufruf: Der neue ist schon eingebaut. Die Funktion erkennt das am alten Zähler.
     const schon = eingebaut.eingebaut_am === tag && normalisiereZaehlernummer(eingebaut.nummer) === normalisiereZaehlernummer(nummer);
+    const vorgaenger = schon ? amPlatz.find((z) => z.status === 'ausgebaut' && z.ausgebaut_am === tag) : undefined;
+    if (schon && vorgaenger && (e.endstand_alt !== undefined || e.anfangsstand_neu !== undefined)) {
+      // Nachgereichte Stände ergänzen; steht dort schon ein anderer, lehnt die Funktion ab
+      await funktion(ctx, 'zaehler_wechseln', {
+        p_zaehler_id: vorgaenger.id, p_neue_nummer: nummer, p_datum: tag,
+        p_ausbaustand: (e.endstand_alt as number | undefined) ?? null, p_einbaustand: (e.anfangsstand_neu as number | undefined) ?? null, p_spaetere_umhaengen: false,
+      }, 'Stände zum Zählerwechsel ergänzen');
+      return { ok: true, geaendert: true, hinweis: 'Der Wechsel war schon erfasst; die genannten Stände sind dort eingetragen.', zaehler: spalten.typ, zaehler_id: eingebaut.id, alter_zaehler_id: vorgaenger.id };
+    }
     if (schon) return { ok: true, geaendert: false, hinweis: 'Dieser Wechsel ist schon erfasst. Fehlende Stände mit zaehlerstand_erfassen nachtragen (zaehler_id, Tag des Wechsels).', zaehler: spalten.typ, zaehler_id: eingebaut.id };
     const r = await funktion<{ konflikt?: string; ablesungen?: { datum: string; stand: number }[]; zaehler_id: string; alter_zaehler_id: string }>(
       ctx, 'zaehler_wechseln', {

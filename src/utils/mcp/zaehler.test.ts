@@ -140,6 +140,14 @@ describe('zaehlernummer_aendern und zaehler_wechseln', () => {
     await expect(rufe('zaehler_wechseln', { einheit_id: E1, zaehler: 'kaltwasser', neue_nummer: 'NEU-1', gewechselt_am: '2026-05-08' }, spaeter.db)).rejects.toThrow(/22\.12\.2026 64\.056/);
   });
 
+  it('reicht Stände zu einem schon erfassten Wechsel am alten Zähler nach', async () => {
+    const { db, geschrieben } = datenbank(basis(GEWECHSELT), () => ({ data: { zaehler_id: NEU, alter_zaehler_id: ALT } }));
+    const r = await rufe('zaehler_wechseln', { einheit_id: E1, zaehler: 'kaltwasser', neue_nummer: '07DWZ033147', gewechselt_am: '2026-04-18', endstand_alt: 198.02 }, db);
+    expect(geschrieben).toHaveLength(1);
+    expect(geschrieben[0]).toMatchObject({ ziel: 'zaehler_wechseln', daten: { p_zaehler_id: ALT, p_ausbaustand: 198.02, p_einbaustand: null } });
+    expect(r).toMatchObject({ geaendert: true, zaehler_id: NEU, alter_zaehler_id: ALT });
+  });
+
   it('gibt die Meldung der Datenbank weiter, auch mit Hinweiscode', async () => {
     const { db } = datenbank(basis([zaehler(ALT)]), () => ({ error: { message: 'Zähler 8 DEL23 wurde am 18.04.2026 ausgebaut.', code: 'P0001', hint: 'ZAEHLER_ZEITRAUM' } }));
     await expect(rufe('zaehlerstand_erfassen', { einheit_id: E1, zaehler: 'kaltwasser', stand: 1 }, db)).rejects.toThrow(/ausgebaut/);

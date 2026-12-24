@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { MOBILE_BREAKPOINT } from "@/hooks/use-mobile";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -96,6 +97,7 @@ import {
   type Zaehlerplatz,
 } from "@/utils/uebergabeZaehler";
 import { ablesungAnlass, type Zaehler } from "@/utils/zaehler";
+import { zaehlerAnsichtenAktualisieren } from "@/lib/zaehlerAblesung";
 import { ladeZaehler, zaehlerFehlerText, zaehlernummerKorrigieren, zaehlerWechseln, type AblesungMitBeleg } from "@/lib/zaehler";
 import type { TablesInsert, TablesUpdate } from "@/integrations/supabase/types";
 import {
@@ -461,6 +463,7 @@ export const UebergabeDialog = ({
 
   // Protokoll wurde gespeichert
   const [isSaved, setIsSaved] = useState(false);
+  const queryClient = useQueryClient();
   const [gespeichertAm, setGespeichertAm] = useState<Date | null>(null);
 
   // Email dialog
@@ -1869,6 +1872,8 @@ export const UebergabeDialog = ({
   };
 
   const handleClose = () => {
+    // Zählerstände der Übergabe sofort in allen Ansichten (Review 24.12.2026); erst beim Schließen, damit der Dialog nicht neu lädt
+    if (gespeichertAm) void zaehlerAnsichtenAktualisieren(queryClient);
     onSuccess?.();
     schliessen();
   };

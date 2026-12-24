@@ -185,7 +185,9 @@ create index idx_zaehlerstand_historie_zaehler on public.zaehlerstand_historie (
 create index idx_zaehlerstand_historie_einheit on public.zaehlerstand_historie (einheit_id, zaehler_typ) where einheit_id is not null;
 -- Doppelt abgeschickt ist nicht doppelt abgelesen: dieselbe Ablesung (Zähler, Tag, Stand, Anlass, Vertrag) nur einmal
 create unique index zaehlerstand_historie_ohne_dubletten on public.zaehlerstand_historie
-  (zaehler_id, datum, stand, coalesce(quelle, ''), coalesce(mietvertrag_id, '00000000-0000-0000-0000-000000000000'::uuid));
+  (zaehler_id, datum, stand, coalesce(quelle, ''), coalesce(mietvertrag_id, '00000000-0000-0000-0000-000000000000'::uuid))
+  -- Ein- und Auszugsstände gelöschter Verträge ausgenommen: Sonst scheiterte das Löschen des zweiten Vertrags mit demselben Stand
+  where mietvertrag_id is not null or public.zaehlerablesung_anlass(quelle) is null or public.zaehlerablesung_anlass(quelle) in ('ausbau', 'einbau');
 
 comment on column public.zaehlerstand_historie.zaehler_id is 'Der abgelesene Zähler';
 comment on column public.zaehlerstand_historie.zaehler_nummer is 'Spiegel von zaehler.nummer, nie selbst pflegen';
@@ -337,7 +339,8 @@ as $function$
     where anzahl = 1
        or (p_datum >= coalesce(eingebaut_am, case when exists (select 1 from platz y where y.id <> platz.id and coalesce(y.letzte, '-infinity') < coalesce(platz.erste, 'infinity')) then
              -- ohne eigene Ablesung frühestens ab dem Ausbau des Vorgängers
-             coalesce(erste, (select max(coalesce(y.ausgebaut_am, y.letzte)) from platz y where y.id <> platz.id)) end, '-infinity'::date)
+             coalesce(erste, (select max(coalesce(y.ausgebaut_am, y.letzte)) from platz y where y.id <> platz.id
+               and coalesce(y.ausgebaut_am, y.letzte) < coalesce(platz.ausgebaut_am, 'infinity'))) end, '-infinity'::date)
            and p_datum <= case when status = 'eingebaut' then 'infinity'::date else coalesce(ausgebaut_am, letzte, '-infinity'::date) end)
   )
   select case when count(*) = 1 then (array_agg(id))[1] end from passend
@@ -372,6 +375,16 @@ begin
     perform pg_advisory_xact_lock(hashtextextended('zaehler:' || coalesce(v_einheit, v_immobilie)::text || ':' || new.zaehler_typ, 0));
   end if;
 
+  if tg_op = 'UPDATE' and (new.datum is distinct from old.datum or new.zaehler_id is distinct from old.zaehler_id) then
+    -- Auch der Ablesetag eines Ein- oder Auszugsstands gehört zum Vertrag, selbst wenn der Hausmeister abgelesen hat
+    if new.datum is distinct from old.datum and old.mietvertrag_id is not null
+       and (select auth.uid()) is not null and not public.is_admin((select auth.uid())) then
+      raise exception 'Ein- und Auszugsstände ändert nur die Verwaltung.' using errcode = '42501';
+    end if;
+    -- Ein gleichzeitiger Zählerwechsel muss erst fertig sein, sonst bliebe die Ablesung am ausgebauten Zähler
+    perform pg_advisory_xact_lock(hashtextextended('zaehler:' || coalesce(v_einheit, v_immobilie)::text || ':' || new.zaehler_typ, 0));
+  end if;
+
   if tg_op = 'UPDATE' and new.zaehler_id is not distinct from old.zaehler_id
      and (new.einheit_id is distinct from old.einheit_id or new.zaehler_typ is distinct from old.zaehler_typ
           or (new.einheit_id is null and new.immobilie_id is distinct from old.immobilie_id)) then
@@ -380,6 +393,11 @@ begin
   elsif tg_op = 'UPDATE' and new.zaehler_id is not distinct from old.zaehler_id and new.zaehler_nummer is distinct from old.zaehler_nummer and v_norm is not null then
     if v_norm = public.zaehlernummer_norm(old.zaehler_nummer) then
       -- Nur anders geschrieben: gilt für den Zähler, der AFTER-Trigger trägt es weiter
+      v_nur_schreibweise := true;
+    elsif exists (select 1 from public.zaehler z where z.id = new.zaehler_id and z.nummer is null)
+      and not exists (select 1 from public.zaehler z where z.zaehler_typ = new.zaehler_typ and z.nummer_norm = v_norm
+                      and z.einheit_id is not distinct from v_einheit and z.immobilie_id is not distinct from v_immobilie) then
+      -- Der Zähler hatte noch keine Nummer: Der AFTER-Trigger trägt sie ein (hier träfe das diese Zeile ein zweites Mal)
       v_nur_schreibweise := true;
     elsif v_norm is distinct from (select z.nummer_norm from public.zaehler z where z.id = new.zaehler_id) then
       new.zaehler_id := null;
@@ -418,6 +436,7 @@ begin
         raise exception 'Die Zählernummer „%“ gibt es an diesem Platz noch nicht. Bitte die Seite neu laden und angeben, ob die Nummer berichtigt oder der Zähler gewechselt wurde.', btrim(new.zaehler_nummer)
           using errcode = 'P0001', hint = 'ZAEHLER_UNBEKANNT';
       end if;
+      perform public.zaehler_protokollieren('zaehlernummer_korrigiert', v_zaehler.id, jsonb_build_object('vorher', null, 'nachher', v_zaehler.nummer));
     end if;
     if v_zaehler.id is null then
       select z.* into v_zaehler from public.zaehler z where z.id = public.zaehler_am_tag(v_einheit, v_immobilie, new.zaehler_typ, new.datum);
@@ -510,7 +529,7 @@ begin
   -- Nur anders geschriebene Nummer (alter Weg über die Historie): gilt für den Zähler und damit überall
   if tg_op = 'UPDATE' and new.zaehler_nummer is distinct from old.zaehler_nummer and new.zaehler_nummer is not null then
     select z.nummer into v_nummer from zaehler z where z.id = new.zaehler_id;
-    if v_nummer is distinct from new.zaehler_nummer and zaehlernummer_norm(v_nummer) = zaehlernummer_norm(new.zaehler_nummer) then
+    if v_nummer is distinct from new.zaehler_nummer and (v_nummer is null or zaehlernummer_norm(v_nummer) = zaehlernummer_norm(new.zaehler_nummer)) then
       update zaehler set nummer = new.zaehler_nummer where id = new.zaehler_id;
       perform zaehler_protokollieren('zaehlernummer_korrigiert', new.zaehler_id, jsonb_build_object('vorher', v_nummer, 'nachher', new.zaehler_nummer));
     end if;
@@ -775,6 +794,7 @@ declare
   v_anderer public.zaehler%rowtype;
   v_bleibt public.zaehler%rowtype;
   v_geht public.zaehler%rowtype;
+  v_dritter public.zaehler%rowtype;
   v_neu text := nullif(btrim(p_nummer), '');
   v_anzahl integer;
 begin
@@ -792,6 +812,21 @@ begin
     select count(*) into v_anzahl from public.zaehlerstand_historie where zaehler_id = v_anderer.id;
     if not coalesce(p_zusammenfuehren, false) then
       return jsonb_build_object('konflikt', 'nummer_vorhanden', 'zaehler_id', v_anderer.id, 'nummer', v_anderer.nummer, 'ablesungen', v_anzahl, 'status', v_anderer.status);
+    end if;
+    -- War dazwischen ein dritter Zähler eingebaut, kann es nicht durchgehend derselbe gewesen sein
+    select z.* into v_dritter from public.zaehler z
+    cross join (select least(min(h.datum), v_zaehler.eingebaut_am, v_anderer.eingebaut_am, v_zaehler.ausgebaut_am, v_anderer.ausgebaut_am) as von,
+                       -- Ist einer davon eingebaut, reicht die gemeinsame Zeit bis heute
+                       case when 'eingebaut' in (v_zaehler.status, v_anderer.status) then 'infinity'::date
+                            else greatest(max(h.datum), v_zaehler.ausgebaut_am, v_anderer.ausgebaut_am) end as bis
+                from public.zaehlerstand_historie h where h.zaehler_id in (v_zaehler.id, v_anderer.id)) s
+    where z.zaehler_typ = v_zaehler.zaehler_typ and z.id not in (v_zaehler.id, v_anderer.id)
+      and z.einheit_id is not distinct from v_zaehler.einheit_id and z.immobilie_id is not distinct from v_zaehler.immobilie_id
+      and ((z.ausgebaut_am > s.von and z.ausgebaut_am < s.bis)
+           or exists (select 1 from public.zaehlerstand_historie h where h.zaehler_id = z.id and h.datum > s.von and h.datum < s.bis))
+    limit 1;
+    if v_dritter.id is not null then
+      raise exception 'Zwischen den Ablesungen beider Zähler war Zähler % eingebaut. Zusammenführen geht so nicht; bitte erst dessen Ablesungen prüfen.', coalesce(v_dritter.nummer, 'ohne Nummer');
     end if;
     if v_anderer.status = 'eingebaut' then v_bleibt := v_anderer; v_geht := v_zaehler; else v_bleibt := v_zaehler; v_geht := v_anderer; end if;
     -- Zeitraum erst öffnen, dann die Ablesungen umhängen, dann wieder eng setzen
@@ -926,7 +961,9 @@ begin
   if v_neu.status <> 'eingebaut' then raise exception 'Nur der letzte Zählerwechsel lässt sich zurücknehmen.'; end if;
   select z.* into v_alt from public.zaehler z
   where z.id <> v_neu.id and z.zaehler_typ = v_neu.zaehler_typ and z.einheit_id is not distinct from v_neu.einheit_id and z.immobilie_id is not distinct from v_neu.immobilie_id
-  order by coalesce(z.ausgebaut_am, (select max(h.datum) from public.zaehlerstand_historie h where h.zaehler_id = z.id)) desc nulls last, z.erstellt_am desc
+  order by coalesce(z.ausgebaut_am, (select max(h.datum) from public.zaehlerstand_historie h where h.zaehler_id = z.id)) desc nulls last,
+           -- am selben Tag ausgebaut: der zuletzt eingebaute, sonst der ältere Datensatz (ein nachgetragener lag davor)
+           z.eingebaut_am desc nulls last, z.erstellt_am, z.id
   limit 1;
   if not found then raise exception 'Vor diesem Zähler war hier keiner eingebaut.'; end if;
   select count(*) into v_weitere from public.zaehlerstand_historie h where h.zaehler_id = v_neu.id and public.zaehlerablesung_anlass(h.quelle) is distinct from 'einbau';
@@ -966,6 +1003,7 @@ declare
   v_jetzt public.zaehler%rowtype;
   v_alt public.zaehler%rowtype;
   v_aeltere jsonb;
+  v_dritter public.zaehler%rowtype;
 begin
   perform public.zaehler_recht_pruefen(true);
   if public.zaehlernummer_norm(p_nummer) is null then raise exception 'Bitte die Nummer des früheren Zählers angeben.'; end if;
@@ -984,6 +1022,17 @@ begin
   end if;
   if v_jetzt.eingebaut_am is not null and p_ausgebaut_am is not null and p_ausgebaut_am > v_jetzt.eingebaut_am then
     raise exception 'Der jetzige Zähler ist seit % eingebaut; der frühere kann nicht später ausgebaut worden sein.', to_char(v_jetzt.eingebaut_am, 'DD.MM.YYYY');
+  end if;
+  if v_jetzt.ausgebaut_am < p_ausgebaut_am then
+    raise exception 'Dieser Zähler wurde selbst schon am % ausgebaut; der frühere muss davor ausgebaut worden sein.', to_char(v_jetzt.ausgebaut_am, 'DD.MM.YYYY');
+  end if;
+  select z.* into v_dritter from public.zaehler z
+  where z.id <> v_jetzt.id and z.zaehler_typ = v_jetzt.zaehler_typ and z.einheit_id is not distinct from v_jetzt.einheit_id and z.immobilie_id is not distinct from v_jetzt.immobilie_id
+    and coalesce(z.eingebaut_am, (select min(h.datum) from public.zaehlerstand_historie h where h.zaehler_id = z.id)) < p_ausgebaut_am
+    and coalesce(z.ausgebaut_am, (select max(h.datum) from public.zaehlerstand_historie h where h.zaehler_id = z.id)) >= p_ausgebaut_am
+  limit 1;
+  if v_dritter.id is not null then
+    raise exception 'Am % war Zähler % eingebaut. Der frühere Zähler muss davor ausgebaut worden sein.', to_char(p_ausgebaut_am, 'DD.MM.YYYY'), coalesce(v_dritter.nummer, 'ohne Nummer');
   end if;
   if p_ausgebaut_am is not null then
     select jsonb_agg(jsonb_build_object('id', h.id, 'datum', h.datum, 'stand', h.stand, 'quelle', h.quelle) order by h.datum)
@@ -1029,6 +1078,7 @@ declare
   v_ablesung public.zaehlerstand_historie%rowtype;
   v_zaehler uuid := p_zaehler_id;
   v_id uuid;
+  v_vorher numeric;
 begin
   perform public.zaehler_recht_pruefen(true);
   if p_anlass not in ('einzug', 'auszug') or p_typ not in ('kaltwasser', 'warmwasser', 'strom', 'gas') then raise exception 'Unbekannter Zählerstand.'; end if;
@@ -1055,7 +1105,13 @@ begin
         update public.zaehlerstand_historie set mietvertrag_id = null, quelle = 'manuell' where id = v_ablesung.id;
       end if;
     end loop;
+    -- Der Wert kann nur am Vertrag gestanden haben (Altbestand): dann ist das hier seine einzige Spur
+    execute format('select %I from public.mietvertrag where id = $1', p_typ || '_' || p_anlass) into v_vorher using p_vertrag_id;
     execute format('update public.mietvertrag set %1$I = null where id = $1', p_typ || '_' || p_anlass) using p_vertrag_id;
+    if v_vorher is not null then
+      perform public.zaehler_protokollieren('vertragszaehlerstand_ersetzt', v_ablesung.zaehler_id,
+        jsonb_build_object('mietvertrag_id', p_vertrag_id, 'feld', p_typ || '_' || p_anlass, 'vorher', v_vorher, 'nachher', null));
+    end if;
     return jsonb_build_object('entfernt', true);
   end if;
 
@@ -1067,6 +1123,8 @@ begin
     update public.zaehlerstand_historie
     set stand = p_stand, datum = p_datum, zaehler_id = coalesce(p_zaehler_id, public.zaehler_am_tag(v_vertrag.einheit_id, null, p_typ, p_datum), zaehler_id)
     where id = v_ablesung.id returning id, zaehler_id into v_id, v_zaehler;
+    -- Auch bei unverändertem Stand: Weicht der Vertrag ab, gilt der eben bestätigte Wert
+    perform public.vertragszaehlerstand_nachziehen(p_vertrag_id, p_typ, p_anlass);
     return jsonb_build_object('ablesung_id', v_id, 'zaehler_id', v_zaehler, 'geaendert', true);
   end if;
 

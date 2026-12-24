@@ -93,3 +93,13 @@ export function ablesungHinweis(aktion: AblesungAktion, aktuell: AktuelleAblesun
   }
   return null;
 }
+
+/**
+ * Offener Bearbeitungsentwurf nach neu geladenen Daten: Felder, die niemand angefasst hat, folgen dem neuen Stand,
+ * Eingetipptes bleibt. Sonst schriebe das Speichern eine inzwischen berichtigte Nummer oder einen berichtigten Stand
+ * auf den alten Wert zurück (Review 24.12.2026). Dieselbe Referenz, wenn sich nichts ändert.
+ */
+export function entwurfNachfuehren(entwurf: Record<string, string>, basis: Record<string, string>, neu: Record<string, string>): Record<string, string> {
+  const folgt = Object.keys(neu).filter((k) => entwurf[k] === basis[k] && entwurf[k] !== neu[k]);
+  return folgt.length === 0 ? entwurf : { ...entwurf, ...Object.fromEntries(folgt.map((k) => [k, neu[k]])) };
+}

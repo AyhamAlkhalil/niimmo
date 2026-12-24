@@ -212,6 +212,19 @@ describe("Verbrauch eines Mietverhältnisses", () => {
       expect(vertragsverbrauch({ ...basis, einzugAmVertrag: 617, mietbeginn: "2026-04-01", zaehler: [z], ablesungen: [a] })).toMatchObject({ verbrauch: null, gruende: [{ art: "keine_spaetere_ablesung" }] });
     }
   });
+  // Review 24.12.2026: Der größte Stand des Tages galt als Endstand, aus dem Tippfehler 950 wurden 880 Verbrauch
+  it("am Wechseltag gilt der Ausbaustand, nicht der größte Stand des Tages", () => {
+    const o = zaehler("o", "1", { status: "ausgebaut", ausgebaut_am: "2025-05-01" });
+    const n = zaehler("n", "2", { eingebaut_am: "2025-05-01" });
+    const l = [ablesung("o", "2025-01-01", 100, { quelle: "einzug", mietvertrag_id: "v" }), ablesung("o", "2025-05-01", 950), ablesung("o", "2025-05-01", 150, { quelle: "Zählerwechsel (Ausbau)" }),
+      ablesung("n", "2025-05-01", 0, { quelle: "Zählerwechsel (Einbau)" }), ablesung("n", "2025-09-01", 30)];
+    expect(vertragsverbrauch({ ...basis, zaehler: [o, n], ablesungen: l })).toMatchObject({ verbrauch: 80, wechsel: 1 });
+  });
+  it("jüngste Ablesung liegt vor dem Einzug: noch keine spätere Ablesung", () => {
+    const o = zaehler("o", "1", { status: "ausgebaut" });
+    const l = [ablesung("n", "2025-01-01", 5), ablesung("o", "2025-03-01", 100, { quelle: "einzug", mietvertrag_id: "v" })];
+    expect(vertragsverbrauch({ ...basis, zaehler: [o, zaehler("n", "2")], ablesungen: l })).toMatchObject({ verbrauch: null, gruende: [{ art: "keine_spaetere_ablesung" }] });
+  });
   it("beendet ohne Auszugsstand: nichts aus der Zeit danach", () => {
     const r = vertragsverbrauch({ ...basis, beendet: true, zaehler: [alt, neu], ablesungen: [einzug, ausbau, einbau, ablesung("neu", "2026-12-01", 50)] });
     expect(r).toMatchObject({ verbrauch: null, gruende: [{ art: "auszug_fehlt" }] });

@@ -133,9 +133,11 @@ const zahl = (stand: number | string | null | undefined): number | null => {
 const gerundet = (n: number): number => Math.round((n + Number.EPSILON) * 1000) / 1000;
 const tage = (von: string, bis: string): number => Math.round((Date.parse(`${bis}T00:00:00Z`) - Date.parse(`${von}T00:00:00Z`)) / 86_400_000);
 
+/** Am Wechseltag gilt der ausdrücklich erfasste Einbau- bzw. Ausbaustand, nicht der kleinste oder größte des Tages */
+const tagesrang = (a: Zaehlerablesung): number => ({ einbau: -1, ausbau: 1 } as Record<string, number>)[ablesungAnlass(a.quelle) ?? ""] ?? 0;
 /** Zeitlich, am selben Tag nach Stand: Ein Zähler läuft nur vorwärts */
 const zeitlich = (a: Zaehlerablesung, b: Zaehlerablesung): number =>
-  a.datum.localeCompare(b.datum) || (zahl(a.stand) ?? 0) - (zahl(b.stand) ?? 0) || (a.erstellt_am ?? "").localeCompare(b.erstellt_am ?? "");
+  a.datum.localeCompare(b.datum) || tagesrang(a) - tagesrang(b) || (zahl(a.stand) ?? 0) - (zahl(b.stand) ?? 0) || (a.erstellt_am ?? "").localeCompare(b.erstellt_am ?? "");
 
 const mitStand = (ablesungen: readonly Zaehlerablesung[], zaehlerId: string): Zaehlerablesung[] =>
   ablesungen.filter((a) => a.zaehler_id === zaehlerId && zahl(a.stand) !== null).sort(zeitlich);
@@ -335,7 +337,7 @@ export function vertragsverbrauch(e: {
   const stelle = (zaehlerId: string) => reihe.findIndex((z) => z.id === zaehlerId);
 
   if (einzug.art === "ablesung" && bis) {
-    if (bis.id === einzug.ablesung.id || (!mitAuszug && bis.datum <= einzug.ablesung.datum && bis.zaehler_id === einzug.ablesung.zaehler_id)) {
+    if (bis.id === einzug.ablesung.id || (!mitAuszug && (bis.datum < einzug.ablesung.datum || (bis.datum === einzug.ablesung.datum && bis.zaehler_id === einzug.ablesung.zaehler_id)))) {
       return leer({ art: "keine_spaetere_ablesung" }, bis);
     }
     const r = verbrauchZwischen(einzug.ablesung, bis, amPlatz, ablesungen);

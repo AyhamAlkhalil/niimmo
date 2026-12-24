@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { Input } from "@/components/ui/input";
@@ -30,7 +30,7 @@ import { einheitZaehlerarten, hausanschlussZaehlerarten, hausanschlussZweiterZae
 import { ZaehlerartenAuswahl } from "@/components/dashboard/ZaehlerartenAuswahl";
 import { getLaufenderVertrag } from "@/utils/contractUtils";
 import { parseZaehlerstand, zaehlerstandAnzeige } from "@/utils/zaehlerstandUtils";
-import { ablesungAktion, ablesungHinweis } from "@/utils/zaehlerAblesung";
+import { ablesungAktion, ablesungHinweis, entwurfNachfuehren } from "@/utils/zaehlerAblesung";
 import { ablesungSpeichern, zaehlerAnsichtenAktualisieren } from "@/lib/zaehlerAblesung";
 import { zaehlerFehlerText } from "@/lib/zaehler";
 import { zaehlernummerEnthaelt } from "@/utils/zaehler";
@@ -87,6 +87,30 @@ export function standImEntwurf(
   return naechster;
 }
 
+/** Bearbeitungsentwurf einer Einheit bzw. eines Hausanschlusses, wie er aus den geladenen Daten entsteht */
+const einheitEntwurf = (einheit: Record<string, unknown>): Record<string, string> => {
+  const draft: Record<string, string> = {};
+  for (const t of UNIT_TYPES) {
+    draft[`${t}_zaehler`] = String(einheit[`${t}_zaehler`] ?? '');
+    draft[`${t}_stand`] = String(einheit[`${t}_stand_aktuell`] ?? '');
+    draft[`${t}_datum`] = String(einheit[`${t}_stand_datum`] ?? '');
+  }
+  return draft;
+};
+const objektEntwurf = (immobilie: Record<string, unknown>): Record<string, string> => {
+  const draft: Record<string, string> = {};
+  for (const t of ['wasser', 'strom', 'gas'] as const) {
+    for (const suffix of ['', '_2'] as const) {
+      draft[`${t}${suffix}_zaehler`] = String(immobilie[`allgemein_${t}_zaehler${suffix}`] ?? '');
+      draft[`${t}${suffix}_stand`] = String(immobilie[`allgemein_${t}_stand${suffix}`] ?? '');
+      draft[`${t}${suffix}_datum`] = String(immobilie[`allgemein_${t}_datum${suffix}`] ?? '');
+    }
+    draft[`versorger_${t}_name`] = String(immobilie[`versorger_${t}_name`] ?? '');
+    draft[`versorger_${t}_email`] = String(immobilie[`versorger_${t}_email`] ?? '');
+  }
+  return draft;
+};
+
 export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
   const queryClient = useQueryClient();
   const [expandedImmobilien, setExpandedImmobilien] = useState<Set<string>>(new Set());
@@ -95,6 +119,8 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
   // Edit-Modus: eine Einheit oder eine Immobilie gleichzeitig
   const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
   const [unitDraft, setUnitDraft] = useState<Record<string, string>>({});
+  // Stand der Daten, aus dem der offene Entwurf entstanden ist: daran erkennt man, was eingetippt wurde
+  const entwurfBasis = useRef<Record<string, string>>({});
   const [savingUnit, setSavingUnit] = useState(false);
 
   const [editingPropertyId, setEditingPropertyId] = useState<string | null>(null);
@@ -173,6 +199,21 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
     },
   });
 
+  // Wird während des Bearbeitens in der Historie oder im Zählerdialog etwas berichtigt, folgen die unberührten Felder
+  useEffect(() => {
+    const einheit = editingUnitId ? immobilien?.flatMap((i) => i.einheiten).find((e) => e.id === editingUnitId) : null;
+    const objekt = editingPropertyId ? immobilien?.find((i) => i.id === editingPropertyId) : null;
+    if (!einheit && !objekt) return;
+    const neu = einheit ? einheitEntwurf(einheit as Record<string, unknown>) : objektEntwurf(objekt as Record<string, unknown>);
+    const basis = entwurfBasis.current;
+    entwurfBasis.current = neu;
+    (einheit ? setUnitDraft : setPropertyDraft)((entwurf) => entwurfNachfuehren(entwurf, basis, neu));
+  }, [immobilien, editingUnitId, editingPropertyId]);
+
+  /** Nummer berichtigt oder Zähler gewechselt: Eingetipptes zu diesem Zähler gilt nicht mehr, das zu den anderen schon */
+  const zaehlerEingabeVerwerfen = (setze: typeof setUnitDraft, schluessel: string) =>
+    setze((entwurf) => ({ ...entwurf, ...Object.fromEntries(['zaehler', 'stand', 'datum'].map((f) => [`${schluessel}_${f}`, entwurfBasis.current[`${schluessel}_${f}`] ?? ''])) }));
+
   const updateUnitMutation = useMutation({
     mutationFn: async ({ einheitId, updates }: { einheitId: string; updates: Record<string, unknown> }) => {
       const { data, error } = await supabase.from('einheiten').update(updates).eq('id', einheitId).select('id');
@@ -198,12 +239,8 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
   const startEditUnit = (einheit: any) => {
     // Gleichzeitig nur eine Einheit bearbeiten — anderen abbrechen
     if (editingPropertyId) cancelEditProperty();
-    const draft: Record<string, string> = {};
-    for (const t of UNIT_TYPES) {
-      draft[`${t}_zaehler`] = einheit[`${t}_zaehler`] ?? '';
-      draft[`${t}_stand`]   = einheit[`${t}_stand_aktuell`]?.toString() ?? '';
-      draft[`${t}_datum`]   = einheit[`${t}_stand_datum`] ?? '';
-    }
+    const draft = einheitEntwurf(einheit);
+    entwurfBasis.current = draft;
     setUnitDraft(draft);
     setEditingUnitId(einheit.id);
   };
@@ -266,17 +303,8 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
 
   const startEditProperty = (immobilie: any) => {
     if (editingUnitId) cancelEditUnit();
-    const draft: Record<string, string> = {};
-    for (const t of ['wasser', 'strom', 'gas'] as const) {
-      draft[`${t}_zaehler`]   = immobilie[`allgemein_${t}_zaehler`] ?? '';
-      draft[`${t}_stand`]     = immobilie[`allgemein_${t}_stand`]?.toString() ?? '';
-      draft[`${t}_datum`]     = immobilie[`allgemein_${t}_datum`] ?? '';
-      draft[`${t}_2_zaehler`] = immobilie[`allgemein_${t}_zaehler_2`] ?? '';
-      draft[`${t}_2_stand`]   = immobilie[`allgemein_${t}_stand_2`]?.toString() ?? '';
-      draft[`${t}_2_datum`]   = immobilie[`allgemein_${t}_datum_2`] ?? '';
-      draft[`versorger_${t}_name`]  = immobilie[`versorger_${t}_name`] ?? '';
-      draft[`versorger_${t}_email`] = immobilie[`versorger_${t}_email`] ?? '';
-    }
+    const draft = objektEntwurf(immobilie);
+    entwurfBasis.current = draft;
     setPropertyDraft(draft);
     setEditingPropertyId(immobilie.id);
   };
@@ -591,7 +619,7 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
                                               nummer={dbZ}
                                               wert={propertyDraft[`${draftKey}_zaehler`] ?? ''}
                                               onChange={(wert) => setPropertyDraft(prev => ({ ...prev, [`${draftKey}_zaehler`]: wert }))}
-                                              onGeaendert={cancelEditProperty}
+                                              onGeaendert={() => zaehlerEingabeVerwerfen(setPropertyDraft, draftKey)}
                                               className={`h-6 text-xs px-1.5${matchesSearch(dbZ) ? ' ring-2 ring-red-500' : ''}`}
                                             />
                                             <Input
@@ -693,7 +721,7 @@ export const ZaehlerVerwaltung = ({ onBack }: ZaehlerVerwaltungProps) => {
                                                 nummer={currentZaehler}
                                                 wert={unitDraft[`${type}_zaehler`] ?? ''}
                                                 onChange={(wert) => setUnitDraft(prev => ({ ...prev, [`${type}_zaehler`]: wert }))}
-                                                onGeaendert={cancelEditUnit}
+                                                onGeaendert={() => zaehlerEingabeVerwerfen(setUnitDraft, type)}
                                                 className={`h-6 text-xs px-1.5${matchesSearch(currentZaehler) ? ' ring-2 ring-red-500' : ''}`}
                                               />
                                               <Input

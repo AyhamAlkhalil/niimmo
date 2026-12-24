@@ -43,7 +43,9 @@ export const VertragszaehlerstandDialog = ({ vertragId, typ, anlass, stand: bish
   const amPlatz = zaehlerReihenfolge(daten.zaehler.filter((z) => z.zaehler_typ === typ), daten.ablesungen);
   const kandidaten = datum ? zaehlerAmTag(amPlatz, daten.ablesungen, datum) : [];
   // Genau einer war an dem Tag eingebaut: Dann steht er fest. Am Wechseltag oder in einer Lücke entscheidet der Mensch.
-  const zaehlerId = kandidaten.length === 1 ? kandidaten[0].id : gewaehlt;
+  const auswahl = kandidaten.length > 0 ? kandidaten : amPlatz;
+  // Eine frühere Wahl gilt nur, solange sie am eingetragenen Tag noch in Frage kommt
+  const zaehlerId = kandidaten.length === 1 ? kandidaten[0].id : auswahl.some((z) => z.id === gewaehlt) ? gewaehlt : null;
   const zahl = parseZaehlerstand(stand);
   const lesbar = istGueltigeZaehlerstandEingabe(stand);
   const bereit = zahl !== null && !!datum && datum <= heute && (amPlatz.length <= 1 || !!zaehlerId);
@@ -96,10 +98,10 @@ export const VertragszaehlerstandDialog = ({ vertragId, typ, anlass, stand: bish
             ) : (
               <div className="space-y-1.5">
                 <Label htmlFor="vertragsstand-zaehler">Zähler</Label>
-                <Select value={gewaehlt ?? ""} onValueChange={setGewaehlt}>
+                <Select value={zaehlerId ?? ""} onValueChange={setGewaehlt}>
                   <SelectTrigger id="vertragsstand-zaehler"><SelectValue placeholder="Welcher Zähler wurde abgelesen?" /></SelectTrigger>
                   <SelectContent>
-                    {(kandidaten.length > 0 ? kandidaten : amPlatz).map((z) => (
+                    {auswahl.map((z) => (
                       <SelectItem key={z.id} value={z.id}>Nr. {z.nummer ?? "ohne Nummer"} ({zaehlerZeitraumText(z)})</SelectItem>
                     ))}
                   </SelectContent>

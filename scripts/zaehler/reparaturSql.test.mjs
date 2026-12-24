@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { alsJson, ausfuehrenSql, fuerObjekt, planFehler, planSql } from "./reparaturSql.mjs";
+import { alsJson, ausfuehrenSql, fuerObjekt, planFehler, planPruefsumme, planSql } from "./reparaturSql.mjs";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 const LAUF = "22222222-2222-4222-8222-222222222222";
@@ -30,6 +30,11 @@ describe("Zählerreparatur: was ein Plan darf", () => {
   it("nimmt einen neuen Stand nur im dafür vorgesehenen Schritt an", () => {
     expect(planFehler([{ ...nummer, neu: { ersetzt: 1234 } }])[0]).toMatch(/nur zum Schritt protokollstand/);
     expect(planFehler([{ ...protokoll, neu: null }])[0]).toMatch(/nur zum Schritt protokollstand/);
+  });
+
+  it("erkennt einen nach dem Probelauf bearbeiteten Plan", () => {
+    expect(planPruefsumme(JSON.parse(JSON.stringify([nummer, protokoll])))).toBe(planPruefsumme([nummer, protokoll]));
+    expect(planPruefsumme([nummer, mit({ stand: 99999 })])).not.toBe(planPruefsumme([nummer, protokoll]));
   });
 
   it("rät keinen Zähler: ohne eindeutigen nur an einem Platz ganz ohne Zähler", () => {

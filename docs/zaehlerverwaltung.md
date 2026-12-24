@@ -32,7 +32,8 @@ Ein- und Auszugsstände darf nur die Verwaltung setzen, auch nicht auf dem Umweg
 vom Vertrag zu entfernen löst nur die Verknüpfung, die Ablesung bleibt.
 
 Eine unbekannte Nummer über einen anderen Weg lehnt die Datenbank ab (`ZAEHLER_UNBEKANNT`). Jede Änderung an Nummer,
-Stand, Datum oder Zuordnung steht mit altem und neuem Wert in `activity_logs`.
+Stand, Datum oder Zuordnung steht mit altem und neuem Wert in `activity_logs`, auch das Entfernen eines Werts, der nur am
+Vertrag stand. Zwei Zähler lassen sich nicht zusammenführen, wenn dazwischen ein dritter eingebaut war.
 
 ## Datumsarten
 
@@ -69,7 +70,8 @@ node scripts/zaehler/reparatur.mjs --zuruecknehmen <lauf>                       
 ```
 
 Beide Skripte brauchen die Migration `20261223180000`. `--objekt "<Name>"` begrenzt auf ein Objekt. Ausgeführt wird nur
-ein gezeigter Plan, in einer Transaktion; weicht der Bestand inzwischen ab, bricht er ohne Änderung ab. Sicherung:
+ein gezeigter, unveränderter Plan (Prüfsumme), in einer Transaktion; weicht der Bestand inzwischen ab, bricht er ohne
+Änderung ab. Auch die Rücknahme bricht ab, wenn ein betroffener Vertragswert seither geändert wurde. Sicherung:
 `sicherung.zaehler_reparatur`.
 
 Kategorien: **A** eindeutig, repariert das Skript · **B** fachlich zu entscheiden · **C** ohne Beleg nicht zu
